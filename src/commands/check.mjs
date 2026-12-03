@@ -328,7 +328,7 @@ export async function check({ pretty = false } = {}) {
   const warnings = result.warnings
   if (pretty) {
     if (result.ok) console.log(`✓ all checks passed${warnings.length ? ` (${warnings.length} warning)` : ''}`)
-    if (result.probe.ran) console.log(`  probe: ${result.probe.routes} routes in ${result.probe.files} files called; leak test on ${result.probe.seeded.join(', ') || 'no tables'}`)
+    if (result.probe.ran) console.log(`  probe: ${result.probe.routes} routes in ${result.probe.files} files called; leak test on ${result.probe.seeded.join(', ') || 'no tables'}${result.probe.shared?.length ? `; visitor test on ${result.probe.shared.join(', ')}` : ''}`)
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)
     for (const e of [...result.errors, ...warnings]) {
       console.log(`✗ [${e.check}] ${e.file ?? ''}${e.line ? ':' + e.line : ''} ${e.message}${e.fix ? `\n    fix: ${e.fix}` : ''}`)

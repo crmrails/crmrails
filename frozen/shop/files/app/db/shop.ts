@@ -1,5 +1,7 @@
 // Shop: a catalog (shared: every staff member sees it, admins edit it), stock with a movement log,
 // and orders. An order belongs to the customer's contact and is handled by one manager (ownerId).
+// The storefront shows the catalog to visitors:
+// crmrails:public-read: products, product_images
 import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core'
 import { users } from './auth'
 import { contacts } from './crm'

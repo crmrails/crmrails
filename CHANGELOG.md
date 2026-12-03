@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fix: public routes could hand shared tables to visitors
+
+- The route probe now seeds every shared table (no owner) with a staff-only marker. A public GET (`// crmrails:public` files and `app/site/*.ts`) that returns such a row fails the check (`check: "ownership"`), with a fix that names the table. Before, only owned tables were tested, so a public endpoint dumping, say, all appointments with names and phones passed with `ok: true` (found by a judge in an absolute evaluation).
+- A table strangers may really see (a catalog, a price list) is declared with `// crmrails:public-read: <table>` in its app/db file; the frozen shop marks `products, product_images`.
+- `check --pretty` lists the tables of the visitor test.
+
 ### Fewer agent turns: crmrails try, shell-safe fields, generator summaries
 
 - `crmrails try`: starts the app (`bun server.ts`, `NODE_ENV=test`) on a free port with a temporary database, signs up an admin and managers A and B, and for every entity in `crmrails.json` has A create, list, read, update and delete a row (ledgers: PATCH and DELETE refused), the admin read it, B get 404 on an owned row (403 on edits of a shared one) and 404 when linking to A's rows, and a signed-out visitor get 401. Public forms made by `add form` (now recorded in `crmrails.json` under `forms`; forms made before this are not recorded, so try does not send them) are sent once as a visitor. The browser bundle must build and `/` with its assets must answer 200. Bodies come from the tables as they are (`src/try/columns.ts`), so required columns added by hand are filled. Prints one line per area, the app's lines of any server stack, and `all passed` or `N failed` (exit 1). Under a second for the CRM example.

@@ -369,6 +369,24 @@ async function entitySection() {
   const movesBroken = JSON.parse(cli('check').stdout)
   ok(movesBroken.errors.some((e) => e.check === 'tests' && e.file?.includes('moves.test.ts') && e.message.includes('above zero')), `the generated ledger test catches a quantity of 0 (${JSON.stringify(movesBroken.errors.map((e) => e.message))})`)
   writeFileSync(join(app, 'app', 'api', 'moves.ts'), movesApi)
+
+  // A public route that hands a SHARED table (no owner) to visitors is a leak too, unless app/db marks it public-read.
+  const dumpFile = join(app, 'app', 'api', 'platedump.ts')
+  writeFileSync(dumpFile, "// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nexport const plateDumpRoutes = new Hono().get('/', (c) => c.json(db.select().from(plates).all()))\n")
+  const indexFile = join(app, 'app', 'api', 'index.ts')
+  const indexOriginal = readFileSync(indexFile, 'utf8')
+  writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { plateDumpRoutes } from './platedump'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/platedump', plateDumpRoutes)\n  // crmrails:routes"))
+  const sharedLeak = JSON.parse(cli('check').stdout)
+  ok(sharedLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/platedump.ts' && e.message.includes('plates') && e.fix.includes('crmrails:public-read: plates')), `a public GET returning a shared table is flagged (${JSON.stringify(sharedLeak.errors.map((e) => e.message))})`)
+  const platesDb = join(app, 'app', 'db', 'plates.ts')
+  const platesOriginal = readFileSync(platesDb, 'utf8')
+  writeFileSync(platesDb, '// crmrails:public-read: plates\n' + platesOriginal)
+  const marked = JSON.parse(cli('check').stdout)
+  ok(!marked.errors.some((e) => e.file === 'app/api/platedump.ts'), `marking the table public-read clears it (${JSON.stringify(marked.errors.map((e) => e.message))})`)
+  writeFileSync(platesDb, platesOriginal)
+  writeFileSync(indexFile, indexOriginal)
+  rmSync(dumpFile)
+
   const redoSql = cli('db', '--redo')
   ok(redoSql.status === 0 && redoSql.stdout.includes('CREATE TABLE') && redoSql.stdout.includes('-- drizzle/'), `crmrails db prints the SQL of the migration it wrote (${redoSql.stdout.slice(0, 120)})`)
 

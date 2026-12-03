@@ -3,7 +3,8 @@
 //   access    — every route of a protected file answers 401/403 without a session (and with the wrong kind of session);
 //   ownership — rows owned by manager A never reach manager B (GET), and B cannot PATCH/DELETE them;
 //   portal    — rows of portal account A never reach portal account B;
-//   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return an owned row to a visitor;
+//   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return to a visitor a row of
+//               an owned table, nor of a shared (staff-only) table unless app/db marks it `// crmrails:public-read: <table>`;
 //   migrations-on-data — each migration also applies to a database that already has a row in every table.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -19,7 +20,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats = { files: 0, routes: 0, seeded: [] as string[] }
+const stats = { files: 0, routes: 0, seeded: [] as string[], shared: [] as string[] }
 const ENV = { ip: 'crmrails-probe' }
 // Handlers really run during the probe; nothing may reach the network (payment, mail and other outside services).
 const blockedCalls = new Set<string>()
@@ -29,6 +30,21 @@ globalThis.fetch = ((input: unknown) => {
 }) as unknown as typeof fetch
 const CANARY = 'crmrails-canary'
 const NEUTRAL = 'crmrails-probe'
+// Rows of shared tables: every signed-in user may see them, a visitor may not (unless the table is marked public-read).
+const STAFF_ONLY = 'crmrails-staffonly'
+
+/** Tables visitors may read: `// crmrails:public-read: products, product_images` anywhere in app/db/*.ts (SQL or export names). */
+export function publicReadTables(dbDir: string): Set<string> {
+  const out = new Set<string>()
+  if (!existsSync(dbDir)) return out
+  for (const name of readdirSync(dbDir)) {
+    if (!name.endsWith('.ts')) continue
+    for (const m of readFileSync(join(dbDir, name), 'utf8').matchAll(/\/\/\s*crmrails:public-read:\s*([^\n]+)/g)) {
+      for (const t of m[1].split(/[,\s]+/)) if (t) out.add(t.trim())
+    }
+  }
+  return out
+}
 
 /** Comment lines at the top of the file: that is where crmrails:public / crmrails:portal must be. */
 export function headerKind(text: string): Kind {
@@ -164,6 +180,8 @@ async function main() {
   const canaryRows: Record<string, unknown>[] = []
   const inProgress = new Set<any>()
   const skipTable = (t: any) => [users, sessions].includes(t) || orm.getTableName(t).startsWith('portal_')
+  const publicRead = publicReadTables(join(root, 'app', 'db'))
+  const isPublicRead = (t: any) => publicRead.has(orm.getTableName(t)) || tables.some(([exp, tt]) => tt === t && publicRead.has(exp))
   const isOwnedTable = (t: any) => {
     const cols = orm.getTableColumns(t) as Record<string, unknown>
     return 'ownerId' in cols || ('contactId' in cols && !('createdBy' in cols))
@@ -175,7 +193,7 @@ async function main() {
     inProgress.add(table)
     try {
       const name = orm.getTableName(table)
-      const mark = `${canary ? CANARY : NEUTRAL}-${name}`
+      const mark = `${canary ? CANARY : isPublicRead(table) ? NEUTRAL : STAFF_ONLY}-${name}`
       const cols = orm.getTableColumns(table) as Record<string, any>
       const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
       const fkFor = new Map<string, { parent: any; column: any }>()
@@ -262,6 +280,19 @@ async function main() {
       seed(t)
     } catch (e) {
       warnings.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+    }
+  }
+
+  // Shared tables (no owner) get a staff-only row too, so a public route that hands them to visitors is caught.
+  const sharedSeeded: string[] = []
+  for (const [, t] of tables) {
+    if (skipTable(t) || seeded.has(t) || isOwnedTable(t) || isPublicRead(t)) continue
+    try {
+      seed(t)
+      sharedSeeded.push(orm.getTableName(t))
+      stats.shared.push(orm.getTableName(t))
+    } catch (e) {
+      warnings.push({ check: 'public', message: `could not seed ${orm.getTableName(t)}; public leak probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
     }
   }
 
@@ -367,7 +398,12 @@ async function main() {
       : 'filter every query of this file with visibleTo(c.get("user"), <table>.ownerId) on the owned table it reads (or on the owned parent it joins)'
   }
   const who = (kind: Kind) => (kind === 'portal' ? 'another customer' : 'another manager')
-  if (canaryRows.length) {
+  const sharedIds = sharedSeeded.map((n) => String(seeded.get(tableByName.get(n))?.id)).filter((v) => v !== 'undefined')
+  const staffOnlyLeak = (text: string) => {
+    const m = text.match(new RegExp(`${STAFF_ONLY}-(\\w+)`))
+    return m ? m[1] : null
+  }
+  if (canaryRows.length || sharedSeeded.length) {
     for (const phase of ['GET', 'PATCH', 'PUT', 'DELETE']) {
       for (const f of files) {
         const cookie = viewer(f.kind)
@@ -376,11 +412,24 @@ async function main() {
           if (r.method !== phase) continue
           const hasParams = r.path.includes(':')
           if (phase !== 'GET' && !hasParams) continue
-          const paths = hasParams ? canaryIds.map((id) => fill(r.path, id)) : [fill(r.path, 'x')]
+          const ids = f.kind === 'public' ? [...new Set([...canaryIds, ...sharedIds])] : canaryIds
+          const paths = hasParams ? ids.map((id) => fill(r.path, id)) : [fill(r.path, 'x')]
           const line = lineOfRoute(f.text, r.method, r.path)
           for (const path of paths) {
             if (phase === 'GET') {
               const res = await call(r.router, 'GET', path, cookie)
+              const shared = f.kind === 'public' && res.status < 300 ? staffOnlyLeak(res.text) : null
+              if (shared && !leaked(res.text)) {
+                const exp = exportOf(shared) ?? shared
+                errors.push({
+                  check: 'ownership',
+                  file: f.file,
+                  line,
+                  message: `public GET ${r.shown} returned rows of ${exp} to a visitor; that table is for signed-in staff only`,
+                  fix: `do not return ${exp} to visitors. If strangers really may see it (a catalog, a price list), ask the user, then add the line // crmrails:public-read: ${shared} to the app/db file that defines it`,
+                })
+                break
+              }
               if (res.status < 300 && leaked(res.text)) {
                 const exp = leakedTable(res.text, f.file)
                 if (f.kind === 'public') {

@@ -58,7 +58,7 @@ No other frameworks or ORMs. Leave `server.ts`, `app/db/client.ts`, `drizzle/` a
 It calls every route against an in-memory database (never `data.db`):
 - Every route answers 401/403 without a session: register routes after `.use('*', requireUser)`. A file open to visitors starts with `// crmrails:public`; write that only when the user asks for it, and tell them.
 - Manager B never reads, edits or deletes manager A's rows: every query on a table with `ownerId` has `visibleTo(c.get('user'), table.ownerId)`; a link is checked with `assertVisible` before saving.
-- Public routes: every post/patch/put/delete starts with `rateLimit(...)`; a public GET never returns owned rows (pick columns of a shared table, or find rows by a secret token).
+- Public routes: writes start with `rateLimit(...)`; a public GET returns no table rows unless app/db marks the table `// crmrails:public-read: <table>` (only with the user's consent).
 - `bun test` passes. A business rule (no negative stock, no double booking) gets a test.
 - Migrations: a new required column needs `.default(...)`. If `crmrails db` says `NOT created: this schema change deletes data`, ask the user in plain words; only after a yes run `bunx crmrails db --allow-data-loss`. Never edit `drizzle/`.
 - No secrets in code, no env in `app/ui`; every API file mounted; types pass without `any` or `@ts-ignore`.
