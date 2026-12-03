@@ -1,0 +1,61 @@
+import { existsSync, readdirSync, mkdirSync } from 'node:fs'
+import { join, resolve, basename } from 'node:path'
+import { TEMPLATE_DIR, FRAMEWORK_ROOT, RUNNING_FROM_SOURCE, VERSION } from '../lib/paths.mjs'
+import { copyDir, readJSON, writeJSON, saveConfig } from '../lib/project.mjs'
+import { applyPack, renderAgents } from '../lib/packs.mjs'
+import { hasBun, run } from '../lib/run.mjs'
+import { generateMigration } from './db.mjs'
+
+export async function create(dir, { bare = false, install = true } = {}) {
+  if (!dir) throw new Error('usage: crmrails create <dir>')
+  const root = resolve(dir)
+  if (existsSync(root) && readdirSync(root).length > 0) throw new Error(`${dir} exists and is not empty`)
+  mkdirSync(root, { recursive: true })
+
+  copyDir(TEMPLATE_DIR, root)
+
+  const pkgPath = join(root, 'package.json')
+  const pkg = readJSON(pkgPath)
+  pkg.name = basename(root).toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+  // From a source checkout, link the local framework so "crmrails check" works before it is published.
+  pkg.devDependencies.crmrails = RUNNING_FROM_SOURCE ? `file:${FRAMEWORK_ROOT}` : `^${VERSION}`
+  writeJSON(pkgPath, pkg)
+
+  saveConfig(root, { version: VERSION, packs: [] })
+  renderAgents(root)
+  const report = bare ? { added: [] } : applyPack(root, 'crm')
+
+  const lines = [`created ${dir} (crmrails ${VERSION})`, `packs: base${report.added.length ? ', ' + report.added.join(', ') : ''}`]
+
+  if (!install) {
+    lines.push('skipped install. Next: cd ' + dir + ' && bun install && bunx crmrails db && bun run dev')
+    console.log(lines.join('\n'))
+    return 0
+  }
+  if (!hasBun()) {
+    lines.push('Bun is required to run the app. Install it: npm install -g bun   (or see https://bun.sh)')
+    lines.push(`Then: cd ${dir} && bun install && bunx crmrails db && bun run dev`)
+    console.log(lines.join('\n'))
+    return 0
+  }
+
+  const inst = run('bun', ['install'], { cwd: root })
+  if (inst.status !== 0) {
+    console.log(lines.join('\n'))
+    console.error(inst.stderr || inst.stdout)
+    throw new Error('bun install failed')
+  }
+  const mig = generateMigration(root)
+  if (!mig.ok) lines.push(`migration: ${mig.message}`)
+
+  lines.push(
+    '',
+    'Next:',
+    `  cd ${dir}`,
+    '  bun run dev            # http://localhost:3000 — the first account you register becomes admin',
+    '',
+    'For AI agents: read AGENTS.md first. Run "bunx crmrails check" after every change.',
+  )
+  console.log(lines.join('\n'))
+  return 0
+}

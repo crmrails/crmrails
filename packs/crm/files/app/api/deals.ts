@@ -1,0 +1,64 @@
+import { Hono } from 'hono'
+import { z } from 'zod'
+import { and, desc, eq, getTableColumns } from 'drizzle-orm'
+import { db } from '../db/client'
+import { companies, contacts, deals, DEAL_STAGES } from '../db/schema'
+import { requireUser, type Env } from './_guard'
+import { body } from './_validate'
+import { assertCompany, assertContact, logActivity, notFound, visibleTo } from './_crm'
+
+const input = z.object({
+  title: z.string().trim().min(1),
+  amountCents: z.number().int().min(0).default(0),
+  stage: z.enum(DEAL_STAGES).default('lead'),
+  contactId: z.number().int().nullable().optional(),
+  companyId: z.number().int().nullable().optional(),
+})
+
+export const dealRoutes = new Hono<Env>()
+  .use('*', requireUser)
+  .get('/', (c) => {
+    const rows = db
+      .select({ ...getTableColumns(deals), contactName: contacts.name, companyName: companies.name })
+      .from(deals)
+      .leftJoin(contacts, eq(contacts.id, deals.contactId))
+      .leftJoin(companies, eq(companies.id, deals.companyId))
+      .where(visibleTo(c.get('user'), deals.ownerId))
+      .orderBy(desc(deals.updatedAt))
+      .all()
+    return c.json(rows)
+  })
+  .post('/', body(input), (c) => {
+    const user = c.get('user')
+    const data = c.req.valid('json')
+    assertContact(user, data.contactId)
+    assertCompany(user, data.companyId)
+    const row = db.insert(deals).values({ ...data, ownerId: user.id }).returning().get()
+    logActivity(user, 'deal', row.id, 'created', row.title)
+    return c.json(row)
+  })
+  .patch('/:id', body(input.partial()), (c) => {
+    const user = c.get('user')
+    const id = Number(c.req.param('id'))
+    const data = c.req.valid('json')
+    assertContact(user, data.contactId)
+    assertCompany(user, data.companyId)
+    const before = db.select({ stage: deals.stage }).from(deals).where(and(eq(deals.id, id), visibleTo(user, deals.ownerId))).get()
+    if (!before) notFound('deal')
+    const row = db.update(deals).set(data).where(eq(deals.id, id)).returning().get()
+    const moved = data.stage && data.stage !== before.stage ? ` → ${data.stage}` : ''
+    logActivity(user, 'deal', id, 'updated', `${row.title}${moved}`)
+    return c.json(row)
+  })
+  .delete('/:id', (c) => {
+    const user = c.get('user')
+    const id = Number(c.req.param('id'))
+    const row = db
+      .delete(deals)
+      .where(and(eq(deals.id, id), visibleTo(user, deals.ownerId)))
+      .returning()
+      .get()
+    if (!row) notFound('deal')
+    logActivity(user, 'deal', id, 'deleted', row.title)
+    return c.json({ ok: true })
+  })

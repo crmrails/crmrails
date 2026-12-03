@@ -1,0 +1,43 @@
+import { applyPack, availablePacks } from '../lib/packs.mjs'
+import { findRoot, loadConfig } from '../lib/project.mjs'
+import { hasBun, run } from '../lib/run.mjs'
+import { takeSnapshot } from './snapshot.mjs'
+import { generateMigration } from './db.mjs'
+
+export function listPacks() {
+  let installed = []
+  try {
+    installed = loadConfig(findRoot()).packs
+  } catch {}
+  for (const p of availablePacks()) {
+    console.log(`${installed.includes(p.name) ? '*' : ' '} ${p.name.padEnd(10)} ${p.description}`)
+  }
+  return 0
+}
+
+export async function add(name) {
+  if (!name) throw new Error('usage: crmrails add <pack>   (list: crmrails packs)')
+  const root = findRoot()
+  if (loadConfig(root).packs.includes(name)) {
+    console.log(`${name} is already installed`)
+    return 0
+  }
+  const snap = takeSnapshot(root, `before add ${name}`)
+  const report = applyPack(root, name)
+  const out = [`added: ${report.added.join(', ')}`, `snapshot: ${snap} (undo with "crmrails undo")`]
+  if (report.files.length) out.push(`files: ${report.files.join(', ')}`)
+  if (report.skipped.length) out.push(`kept your existing files (not overwritten): ${report.skipped.join(', ')}`)
+  if (report.inserts.length) out.push(`wired: ${report.inserts.join(' | ')}`)
+
+  if (hasBun()) {
+    const inst = run('bun', ['install'], { cwd: root })
+    if (inst.status !== 0) out.push('bun install failed: ' + (inst.stderr || inst.stdout).trim())
+    const mig = generateMigration(root)
+    out.push(`migration: ${mig.message}`)
+  } else {
+    out.push('next: bun install && bunx crmrails db')
+  }
+  out.push('next: bunx crmrails check')
+  console.log(out.join('\n'))
+  return 0
+}

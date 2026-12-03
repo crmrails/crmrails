@@ -1,0 +1,45 @@
+{
+  "name": "crmrails",
+  "version": "0.1.0",
+  "description": "AI-first TypeScript framework for CRMs and admin apps. One command gives a working CRM (login, roles, contacts, companies, deals kanban, CSV, activity log); AI agents extend it by following the generated AGENTS.md.",
+  "type": "module",
+  "bin": {
+    "crmrails": "bin/crmrails.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "template",
+    "packs",
+    "llms.txt",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "keywords": [
+    "crm",
+    "admin-panel",
+    "internal-tools",
+    "ai-agents",
+    "vibe-coding",
+    "framework",
+    "starter",
+    "typescript",
+    "bun",
+    "hono",
+    "drizzle",
+    "react",
+    "sqlite"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crmrails/crmrails.git"
+  },
+  "homepage": "https://github.com/crmrails/crmrails#readme"
+}

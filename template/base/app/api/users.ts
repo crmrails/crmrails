@@ -1,0 +1,42 @@
+// Team management: admins list and add users.
+import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import { z } from 'zod'
+import { body } from './_validate'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { users, ROLES } from '../db/schema'
+import { requireRole, type Env } from './_guard'
+
+const publicFields = { id: users.id, email: users.email, name: users.name, role: users.role, createdAt: users.createdAt }
+
+export const teamRoutes = new Hono<Env>()
+  .use('*', requireRole('admin'))
+  .get('/', (c) => c.json(db.select(publicFields).from(users).all()))
+  .post(
+    '/',
+    body(z.object({ email: z.email().toLowerCase(), name: z.string().min(1), password: z.string().min(8), role: z.enum(ROLES) })),
+    async (c) => {
+      const { password, ...rest } = c.req.valid('json')
+      if (db.select({ id: users.id }).from(users).where(eq(users.email, rest.email)).get()) {
+        throw new HTTPException(409, { message: 'this email is already used' })
+      }
+      const user = db
+        .insert(users)
+        .values({ ...rest, passwordHash: await Bun.password.hash(password) })
+        .returning(publicFields)
+        .get()
+      return c.json(user)
+    },
+  )
+  .delete('/:id', (c) => {
+    const id = Number(c.req.param('id'))
+    if (id === c.get('user').id) throw new HTTPException(400, { message: 'you cannot remove yourself' })
+    try {
+      db.delete(users).where(eq(users.id, id)).run()
+    } catch (e) {
+      if (String(e).includes('FOREIGN KEY')) throw new HTTPException(409, { message: 'this person still owns records; reassign them first' })
+      throw e
+    }
+    return c.json({ ok: true })
+  })
