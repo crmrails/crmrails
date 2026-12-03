@@ -11,11 +11,13 @@ import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
 
-const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--signed a,b]] [--external]
+const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--kind in,out] [--signed a,b]] [--external]
                                     [--kanban] [--flow a:b,c/b:c] [--owner-from <field>|creator] [--singular <name>] [--title <label>] [--singular-title <label>]
   types: text email int money date datetime bool enum:a,b status:a,b,c ref:<table>
   status:a,b,c  = starts at a, changed by PATCH; --flow lists the allowed moves (a:b,c = from a to b or c); --kanban shows the list as lanes
   --external    = externalSource/externalId columns for crmrails import (updates rows it imported before)
+  --kind in,out = (with --ledger) a required kind column; in crmrails add total the first kind adds, the others subtract
+                  (in,return/out,writeoff: the kinds before / add, the ones after subtract)
   ref:<table>   = optional link (set null when the row goes); ref:<table>:required = required link (delete refused)
   :unique       = 409 on a second row with the same value of the same owner; :unique:global = across all owners (VIN, SKU)
   --owner-from  = which required link decides the owner of a new row (default: --parent, else the first required link
@@ -120,8 +122,31 @@ export function parseFlow(text, values) {
   return flow
 }
 
+/**
+ * Which values of an enum add and which subtract: "in,out" → { plus: ['in'], minus: ['out'] } (the first adds, the rest
+ * subtract); "in,return/out,writeoff" → the values before / add, the ones after subtract.
+ */
+export function parseKinds(text, flag, known = null) {
+  const groups = text.split('/')
+  const list = (s) => s.split(',').map((v) => v.trim()).filter(Boolean)
+  if (groups.length > 2) throw new Error(`${flag} ${text}: one / at most (adding kinds / subtracting kinds)`)
+  const [plus, minus] = groups.length === 2 ? [list(groups[0]), list(groups[1])] : [list(groups[0]).slice(0, 1), list(groups[0]).slice(1)]
+  if (!plus.length || !minus.length) throw new Error(`${flag} ${text}: name a kind that adds and one that subtracts, e.g. ${flag} in,out`)
+  const all = [...plus, ...minus]
+  if (new Set(all).size !== all.length) throw new Error(`${flag} ${text}: a kind is listed twice`)
+  for (const v of all) {
+    if (!/^[A-Za-z0-9_ -]+$/.test(v)) throw new Error(`${flag}: kinds must be letters, digits, space, _ or -`)
+    if (known && !known.includes(v)) throw new Error(`${flag}: "${v}" is not one of ${known.join(', ')}`)
+  }
+  if (known) {
+    const left = known.filter((v) => !all.includes(v))
+    if (left.length) throw new Error(`${flag} ${text}: say whether ${left.join(', ')} adds or subtracts (the values before / add, the ones after subtract)`)
+  }
+  return { plus, minus }
+}
+
 function parseArgs(argv) {
-  const out = { plural: null, fields: [], parent: null, shared: false, singular: null, ledger: false, signed: [], title: null, singularTitle: null, kanban: false, flow: null, external: false, ownerFrom: null }
+  const out = { plural: null, fields: [], parent: null, shared: false, singular: null, ledger: false, signed: [], kind: null, title: null, singularTitle: null, kanban: false, flow: null, external: false, ownerFrom: null }
   const value = (a, i, name) => (a.includes('=') ? [a.slice(name.length + 3), i] : [argv[i + 1], i + 1])
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -135,7 +160,7 @@ function parseArgs(argv) {
     else if (opt === 'shared') out.shared = true
     else if (opt === 'kanban') out.kanban = true
     else if (opt === 'external') out.external = true
-    else if (['signed', 'title', 'singular-title', 'parent', 'singular', 'flow', 'owner-from'].includes(opt)) {
+    else if (['signed', 'kind', 'title', 'singular-title', 'parent', 'singular', 'flow', 'owner-from'].includes(opt)) {
       let v
       ;[v, i] = value(a, i, opt)
       if (opt === 'signed') out.signed = (v ?? '').split(',').filter(Boolean)
@@ -149,6 +174,12 @@ function parseArgs(argv) {
   if (out.parent !== null && !/^[a-z][a-zA-Z0-9]*$/.test(out.parent ?? '')) throw new Error(`--parent needs a table name, e.g. --parent contacts`)
   for (const n of out.signed) if (!out.fields.some((f) => f.name === n)) throw new Error(`--signed ${n}: there is no field "${n}"`)
   if (out.signed.length && !out.ledger) throw new Error('--signed only makes sense with --ledger')
+  if (out.kind !== null) {
+    if (!out.ledger) throw new Error('--kind only makes sense with --ledger; on other entities use kind:enum:in,out and crmrails add total --sign kind')
+    if (out.fields.some((f) => f.name === 'kind')) throw new Error('--kind adds the field "kind"; remove kind from the fields')
+    out.kind = parseKinds(out.kind ?? '', '--kind')
+    out.fields.push(parseField(`kind:enum:${[...out.kind.plus, ...out.kind.minus].join(',')}:required`))
+  }
   if (out.title !== null && !out.title?.trim()) throw new Error('--title needs a label, e.g. --title Автомобили')
   if (out.singularTitle !== null && !out.singularTitle?.trim()) throw new Error('--singular-title needs a label, e.g. --singular-title Автомобиль')
   if (out.ownerFrom !== null && !/^[a-z][a-zA-Z0-9]*$/.test(out.ownerFrom)) throw new Error('--owner-from needs a link field name (e.g. --owner-from client) or creator')
@@ -1368,6 +1399,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
       label: e.labelField?.key ?? null,
       shared: e.shared,
       ledger: e.ledger,
+      ...(opts.kind ? { kind: { key: 'kind', ...opts.kind } } : {}),
       parent: e.parent?.table ?? null,
       // crmrails try checks that a row the admin links to manager A's record is A's.
       ownerFrom: e.ownerLink?.key ?? null,
@@ -1376,7 +1408,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   }
   saveConfig(root, fresh)
 
-  const out = entitySummary(e, Object.keys(files), tabs, activity.installed)
+  const out = entitySummary(e, Object.keys(files), tabs, activity.installed, opts.kind)
   if (pagerAdded) out.push('app/ui/kit.tsx: added Pager (the list pages use it)')
   if (snap) out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
@@ -1410,7 +1442,7 @@ function jsonOf(f) {
  * What `add entity` made, in a few lines, so an agent need not open the files to learn it:
  * routes with methods, the JSON body, pages, files, and where business rules go.
  */
-function entitySummary(e, files, tabs, activityAdded) {
+function entitySummary(e, files, tabs, activityAdded, kinds = null) {
   const T = e.url
   const O = e.ownerLink
   const kind = e.shared
@@ -1419,7 +1451,7 @@ function entitySummary(e, files, tabs, activityAdded) {
   const out = [`added ${e.plural} (${kind}${e.ledger ? '; ledger: rows are only added' : ''})`]
   const params = [...(e.fields.some(isSearched) ? ['q'] : []), ...e.links.map((L) => L.key), ...e.fields.filter(isChoice).map((f) => f.key), ...e.fields.filter((f) => f.type === 'date' || f.type === 'datetime').flatMap((f) => [`${f.key}From`, `${f.key}To`]), 'limit', 'offset']
   out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id; the list takes ${params.map((p) => `?${p}=`).join(' ')} and answers { rows, total }`)
-  const body = [...e.fields.map(jsonOf), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : [])]
+  const body = [...e.fields.map((f) => (kinds && f.name === 'kind' ? `${jsonOf(f)} (${kinds.plus.join(', ')} add${kinds.plus.length > 1 ? '' : 's'}, ${kinds.minus.join(', ')} subtract${kinds.minus.length > 1 ? '' : 's'})` : jsonOf(f))), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : [])]
   out.push(`  json   ${body.join(', ')}${body.some((b) => /^\w+\*/.test(b)) ? ' (* required)' : ''}`)
   const pages = [`/#/${T} (list${e.kanban ? ', lanes' : ''})`, `/#/${T}/:id (record)`, ...tabs.map((t) => `tab on ${t}`)]
   if (activityAdded) pages.push('/#/activity (activity log, new)')
