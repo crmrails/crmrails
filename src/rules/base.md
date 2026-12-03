@@ -15,6 +15,7 @@ The person you work for usually does not read code. Talk to them about what the 
 | Before a risky or large change | `bunx crmrails snapshot` |
 | Change went wrong | `bunx crmrails undo` — restores code and the local database to the last snapshot (`--code` keeps data) |
 | Add a ready-made feature | `bunx crmrails packs`, then `bunx crmrails add <pack>` |
+| Data from a spreadsheet or another service | `bunx crmrails import <table> <file or imports/<service>.json> --dry-run`, then without `--dry-run` (recipe below) |
 | Put the app online / update it | `bunx crmrails ship` — runs check, deploys, checks the live app, rolls code and data back by itself if anything fails. First time: `bunx crmrails ship init root@<ip> --domain <domain>` (the user gives the server and adds an SSH key) |
 | Live data must go back | `bunx crmrails ship rollback --data` loses everything entered since the deploy — ask the user first |
 
@@ -74,6 +75,14 @@ A business rule (no negative stock, no double booking) gets a test in `app/test/
 
 The file type is decided by the file's first bytes, never by its name. Never serve `uploads/` as static files.
 
+## Recipe: move data out of a SaaS (or a spreadsheet)
+
+1. `bunx crmrails add external <table>...` for each table you fill (`add entity ... --external` for new ones): rows keep the source's id, so a second import updates them instead of adding them again.
+2. From the service's API docs write `imports/<service>.json`: `baseUrl`; `auth` (`{ "type": "bearer", "env": "NAME" }`; `header`/`query` also take `"name"`, `basic` takes `userEnv` + `passwordEnv`; the user puts the key in `.env`, never in the config); per table `endpoint`, `items` (path to the list in the answer), `pagination` (`{ "style": "page" | "offset" | "cursor" | "link", "param", "sizeParam", "size", "next" }`, `"next": "header"` = Link header), `id`, `fields`. A field is a path (`org.name`, `emails.0.value`) or `{ "path", "transform": "trim|lower|upper|number|int|cents|date|bool|digits|first|join", "map": { "open": "lead" }, "default" }`, `{ "template": "{first} {last}" }`, `{ "value": 1 }`; a link is `{ "ref": "companies", "path": "org_id" }` (found by the id that company was imported with). Optional: `rateLimit: { "perSecond" }`, `retry: { "times", "baseMs" }`, `query`, `headers`.
+3. A file: `"file": "data/x.xlsx"` (`"sheet"`, `"items"` for JSON) instead of `baseUrl`; columns named like the fields need no config: `bunx crmrails import contacts people.csv --id Email`.
+4. Import parents first (companies → contacts → deals). `--dry-run` first: fix the mapping until `rejects` are rows that are really bad, then run without it.
+5. Run again after a stop: it continues from the saved page. `bunx crmrails undo` reverts the last import. Full report: `.crmrails/imports/`.
+
 ## Shared data
 
 A table without `ownerId` is shared: every signed-in user sees all its rows, and the ownership check skips it. Use `createdBy` instead of `ownerId` when everyone on the team must see the rows (stock, assets, price lists); editing and deleting stay with the creator or an admin (`crmrails add entity ... --shared` writes that rule). Ask the user before making customer data shared.
@@ -112,7 +121,7 @@ test('stock never goes negative', async () => {
 - **Tests pass.** When `app/` has `*.test.ts` files, check runs `bun test`; each failing test is an error with its file and line.
 - **Public endpoints that change data are rate-limited** with `rateLimit(...)`.
 - **Every API file is mounted** in `app/api/index.ts`.
-- **No secrets in code, no env in the browser.**
+- **No secrets in code, no env in the browser.** Import configs (`imports/*.json`) hold no keys, tokens or passwords; they name the `.env` variable.
 - **Public GET routes return no owned rows.** Files marked `// crmrails:public` (and server-rendered pages in `app/site/*.ts`) are called without a session; a manager's row in the answer fails (`check: "ownership"`).
 - **Migrations must work on existing data:** check replays each migration on a database that already has rows. A new required column needs `.default(...)`. If a migration is wrong and not applied yet, fix app/db and run `bunx crmrails db --redo`.
 - **Migrations never silently delete data.** If `crmrails db` says `NOT created: this schema change deletes data`, stop and ask the user in plain words ("this removes the field X and everything stored in it — ok?"). Only after a yes run `bunx crmrails db --allow-data-loss`. Never edit files in `drizzle/` by hand.

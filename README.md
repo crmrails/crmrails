@@ -34,6 +34,7 @@ Open http://localhost:3000 — the first account you create is the admin.
   - a required column without a SQL default is refused, and every migration is replayed on a database that already has rows (`crmrails db --redo` replaces a wrong migration that is not applied yet).
 - **Deploy with automatic rollback** — `crmrails ship` checks the app, uploads a new release to your server, backs up the database, switches, and checks that the new release answers; if anything fails it puts the previous release and the database back by itself. See [Deploy](#deploy).
 - **Undo** — `crmrails snapshot` / `crmrails undo` for code and the local database.
+- **Import from files and SaaS APIs** — `crmrails import contacts imports/pipedrive.json` reads a REST API described by a short JSON config (base URL, auth from `.env`, endpoint, pagination, field mapping with nested paths, transforms and links between imported tables), or a CSV/XLSX/JSON file. One engine, no per-vendor code. See [Import](#import).
 - **Russian interface** — `crmrails create my-crm --lang ru`: every text goes through one `t()` dictionary (`app/locales/ru.ts`, packs bring their own), money in rubles and dates by locale; the check warns about texts without a translation.
 
 ## Deploy
@@ -51,6 +52,25 @@ bunx crmrails ship                                             # every update
 - `local:/abs/path` instead of `user@host` runs the same scripts in a local folder with a small `bin/svc` instead of systemd (unit files are written to `etc/` but not installed). The smoke test deploys this way. `--dry-run` prints the commands and scripts and connects to nothing.
 
 Limits: one server per target, Debian/Ubuntu with systemd (apt for Caddy); no zero-downtime switch (the service restarts, a few seconds of downtime); a migration that already ran is undone only by restoring the database copy, so data written by the failed release in those seconds is lost; the HTTPS check after a deploy is a warning, not a rollback (certificates can lag behind DNS); backups stay on the server unless you `--pull` them.
+
+## Import
+
+```bash
+bunx crmrails add external companies contacts          # once: externalSource + externalId columns, unique together
+bunx crmrails import companies imports/acme.json --dry-run
+bunx crmrails import companies imports/acme.json
+bunx crmrails import contacts people.csv --id Email     # a file whose columns are named like the fields
+```
+
+- The config (`imports/<service>.json`) has `baseUrl`, `auth` (`bearer`, `header`, `query` or `basic`, each naming an environment variable read from the app's `.env`), optional `rateLimit` and `retry`, and per table an `endpoint`, `items` (where the list is in the answer), `pagination` (`page`, `offset`, `cursor`, or `link` from the body or the `Link` header), `id` and `fields`. A field is a path (`org.name`, `emails.0.value`), a `template`, a constant `value`, with `transform` (`trim`, `lower`, `upper`, `number`, `int`, `cents`, `date`, `bool`, `digits`, `first`, `join`), `map` and `default`, or a link `{ "ref": "companies", "path": "org_id" }` resolved to the row imported earlier with that external id. `"file": "data/x.xlsx"` instead of `baseUrl` maps a file the same way.
+- Rows are upserted by `(externalSource, externalId)`: a second run updates changed rows and counts the rest as unchanged. Values are converted to the column type; a row is rejected (with the reason in the report) when a required column is empty, a value is not in the column's enum, a link is not imported yet, or the database refuses it.
+- `--dry-run` runs every row inside a transaction that is rolled back and reports what would be created, updated and rejected.
+- Requests are throttled with `rateLimit`, retried on network errors, 408, 425, 429 and 5xx with exponential backoff (or `Retry-After`), and the credentials are only sent to the `baseUrl` host.
+- Each page is one transaction; after it commits, the position is saved in `.crmrails/imports/`. If the import stops (the API keeps failing, the process is killed), the same command continues from the next page. The saved position is dropped when the config, the file or the snapshot changes.
+- Before a real run the code and the database are snapshotted; `crmrails undo` puts the database back. A run that changes nothing removes its snapshot. Every run writes a JSON report to `.crmrails/imports/`.
+- `crmrails check` fails on keys, tokens, passwords or credential headers written in `imports/*.json`.
+
+Limits: rows are written straight into the table, not through the API, so endpoint rules and the activity log do not apply (column types, required columns, enums, unique indexes and foreign keys do). All new rows get one owner (the first admin or `--owner`). Rows deleted in the source stay. A link can only point to a table imported earlier. Files are read whole into memory; XLSX takes the first row as column names and reads cached formula values; `.xls` is not read. A date given as a number is read as an Excel day number below 100000, Unix seconds below 10^11, milliseconds above. No OAuth token refresh, GraphQL or POST-based list endpoints. `X-RateLimit-*` headers are not read. While a page is being written (a few milliseconds), a write from the running app can fail with "database is locked". `undo` restores the whole database, including anything the app wrote after the snapshot (the replaced file is kept in `.crmrails/undone/`).
 
 ## When to use it — and when not
 
@@ -74,6 +94,8 @@ The generated code lives in your project and is yours.
 | `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
 | `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
 | `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — JSON for agents |
+| `crmrails add external <table>…` | `externalSource` / `externalId` columns (unique together) for imports; `add entity … --external` for new tables |
+| `crmrails import <table> <file \| imports/x.json> [--dry-run] [--restart] [--owner email]` | Upsert rows from a CSV/XLSX/JSON file or a REST API; resumable; snapshot before; JSON report |
 | `crmrails snapshot` / `crmrails undo [--code]` | Save / restore the code and the local database (`--code`: keep the data) |
 | `crmrails ship init <user@host> [--domain d]` | Set up a server once: bun, a systemd service, daily backups, Caddy with HTTPS |
 | `crmrails ship [--dry-run]` | Check, deploy, check the live app; roll back code and data by itself on failure |

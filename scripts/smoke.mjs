@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create an app from this checkout, check it, run it, exercise the CRM over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|ship|i18n runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|ship|i18n|import runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
+import { crc32, deflateRawSync } from 'node:zlib'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -108,6 +109,7 @@ try {
   if (runs('entity')) await entitySection()
   if (runs('ship')) await shipSection()
   if (runs('i18n')) await i18nSection()
+  if (runs('import')) await importSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -608,7 +610,7 @@ async function shipSection() {
     }
   }
   ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create a second app for deploys')
-  ok((readFileSync(join(sapp, 'AGENTS.md'), 'utf8').match(/\n/g) ?? []).length <= 165 + 4, 'AGENTS.md of a fresh app grew by 4 lines or fewer (165 before this round)')
+  ok((readFileSync(join(sapp, 'AGENTS.md'), 'utf8').match(/\n/g) ?? []).length <= 169 + 9, 'AGENTS.md of a fresh app grew by 9 lines or fewer (169 before the import recipe)')
   const SPORT = await freePort()
   const live = session(SPORT)
   const health = async () => (await fetchAgain(`http://127.0.0.1:${SPORT}/api/health`)).json()
@@ -780,4 +782,234 @@ async function i18nSection() {
   }
   const subjects = sqlite(join(ru, 'data.db'), "(db) => db.query('SELECT subject FROM mail_outbox').all().map((r) => r.subject)")
   ok(subjects.includes('Ваш доступ в личный кабинет клиента'), `the portal invite e-mail has a Russian subject (${JSON.stringify(subjects)})`)
+}
+
+/** A zip archive (deflated entries): enough to write a small .xlsx. */
+function zip(files) {
+  const locals = []
+  const central = []
+  let offset = 0
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content)
+    const packed = deflateRawSync(data)
+    const crc = crc32(data)
+    const nameBuf = Buffer.from(name)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(packed.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    const entry = Buffer.alloc(46)
+    entry.writeUInt32LE(0x02014b50, 0)
+    entry.writeUInt16LE(20, 4)
+    entry.writeUInt16LE(20, 6)
+    entry.writeUInt16LE(8, 10)
+    entry.writeUInt32LE(crc, 16)
+    entry.writeUInt32LE(packed.length, 20)
+    entry.writeUInt32LE(data.length, 24)
+    entry.writeUInt16LE(nameBuf.length, 28)
+    entry.writeUInt32LE(offset, 42)
+    locals.push(local, nameBuf, packed)
+    central.push(entry, nameBuf)
+    offset += 30 + nameBuf.length + packed.length
+  }
+  const dir = Buffer.concat(central)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(central.length / 2, 8)
+  end.writeUInt16LE(central.length / 2, 10)
+  end.writeUInt32LE(dir.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, dir, end])
+}
+
+/** An .xlsx with an empty first sheet "Notes" and the data on "Clients" (shared, inline and rich-text strings, numbers). */
+function clientsXlsx() {
+  const ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+  const s = (i, ref) => `<c r="${ref}" t="s"><v>${i}</v></c>`
+  const inline = (text, ref) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`
+  const sheet2 = [
+    `<row r="1">${s(0, 'A1')}${s(1, 'B1')}${s(2, 'C1')}${s(3, 'D1')}</row>`,
+    `<row r="2"><c r="A2"><v>5001</v></c>${s(4, 'B2')}${inline(' Olga@Example.com ', 'C2')}${s(5, 'D2')}</row>`,
+    `<row r="3"><c r="A3"><v>5002</v></c>${s(6, 'B3')}<c r="C3" s="1"/>${s(5, 'D3')}</row>`,
+    `<row r="4"><c r="A4"><v>5003</v></c>${inline('Nobody &amp; Co', 'B4')}${inline('C9', 'D4')}</row>`,
+  ].join('')
+  return zip({
+    '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>',
+    '_rels/.rels': '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?><workbook ${ns}><sheets><sheet name="Notes" sheetId="1" r:id="rId1"/><sheet name="Clients" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>',
+    'xl/sharedStrings.xml': `<?xml version="1.0" encoding="UTF-8"?><sst ${ns} count="7" uniqueCount="7"><si><t>Client ID</t></si><si><t>Full name</t></si><si><t>E-mail</t></si><si><t>Company</t></si><si><t>Olga Petrova</t></si><si><t>C1</t></si><si><r><t>Пёт</t></r><r><rPr><b/></rPr><t>р</t></r></si></sst>`,
+    'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?><worksheet ${ns}><sheetData/></worksheet>`,
+    'xl/worksheets/sheet2.xml': `<?xml version="1.0" encoding="UTF-8"?><worksheet ${ns}><sheetData>${sheet2}</sheetData></worksheet>`,
+  })
+}
+
+// ---- crmrails import: a fake SaaS (paged four ways, rate-limited, flaky), resume, undo, CSV/XLSX/JSON, the config guard ----
+async function importSection() {
+  const base = join(work, 'imp')
+  mkdirSync(base, { recursive: true })
+  const iapp = join(base, 'app')
+  const icli = (...args) => spawnSync('node', [CLI, ...args], { cwd: iapp, encoding: 'utf8' })
+  const out = (r) => {
+    try {
+      return lastJson(r.stdout)
+    } catch {
+      return { parseError: (r.stdout + r.stderr).slice(-800) }
+    }
+  }
+  const brief = (r) => JSON.stringify({ ...r, rejects: r.rejects?.map((x) => x.reason) }).slice(0, 900)
+  const db = (script) => sqlite(join(iapp, 'data.db'), script)
+  const count = (table, where = '1') => db(`(db) => db.query("SELECT count(*) AS n FROM ${table} WHERE ${where}").get().n`)
+  const snaps = () => (existsSync(join(iapp, '.crmrails', 'snapshots')) ? readdirSync(join(iapp, '.crmrails', 'snapshots')).length : 0)
+
+  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for imports')
+  const FPORT = await freePort()
+  const TOKEN = 'fake-' + Math.random().toString(36).slice(2)
+  const fake = spawn('node', [join(ROOT, 'scripts', 'fake-saas.mjs'), String(FPORT)], { env: { ...process.env, FAKE_SAAS_TOKEN: TOKEN }, stdio: 'ignore' })
+  const control = (cmd) => fetch(`http://127.0.0.1:${FPORT}/_control`, { method: 'POST', body: JSON.stringify(cmd) })
+  try {
+    for (let i = 0; i < 50; i++) {
+      try {
+        if ((await fetch(`http://127.0.0.1:${FPORT}/_stats`)).ok) break
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    mkdirSync(join(iapp, 'imports'), { recursive: true })
+    writeFileSync(join(iapp, '.env'), `FAKE_SAAS_TOKEN=${TOKEN}\n`)
+    const config = {
+      source: 'fake',
+      baseUrl: `http://127.0.0.1:${FPORT}/v1`,
+      auth: { type: 'bearer', env: 'FAKE_SAAS_TOKEN' },
+      retry: { times: 4, baseMs: 20 },
+      entities: {
+        companies: {
+          endpoint: '/organizations',
+          pagination: { style: 'offset', param: 'offset', sizeParam: 'limit', size: 5 },
+          rateLimit: { perSecond: 2 },
+          items: 'data',
+          id: 'id',
+          fields: { name: 'attributes.name', website: 'attributes.web.url', notes: { path: 'tags', transform: 'join' } },
+        },
+        contacts: {
+          endpoint: '/people',
+          pagination: { style: 'page', param: 'page', sizeParam: 'per_page', size: 5 },
+          items: 'results',
+          id: 'id',
+          fields: {
+            name: { template: '{first_name} {last_name}' },
+            email: { path: 'emails.0.value', transform: ['trim', 'lower'] },
+            phone: { path: 'phones[0]', transform: 'digits' },
+            companyId: { ref: 'companies', path: 'org.id' },
+          },
+        },
+        deals: {
+          endpoint: '/deals',
+          pagination: { style: 'cursor', param: 'cursor', next: 'next_cursor' },
+          query: { limit: 4 },
+          items: 'items',
+          id: 'id',
+          fields: { title: 'title', amountCents: { path: 'value', transform: 'cents' }, stage: { path: 'status', map: { open: 'lead', won: 'won', lost: 'lost' } }, contactId: { ref: 'contacts', path: 'person_id' } },
+        },
+        projects: {
+          endpoint: '/projects',
+          pagination: { style: 'link', next: 'header' },
+          id: 'id',
+          fields: { name: 'name', budgetCents: { path: 'budget', transform: 'cents' }, startsOn: 'start', companyId: { ref: 'companies', path: 'company' } },
+        },
+      },
+    }
+    writeFileSync(join(iapp, 'imports', 'fake.json'), JSON.stringify(config, null, 2) + '\n')
+
+    const noCols = out(icli('import', 'companies', 'imports/fake.json'))
+    ok(noCols.ok === false && noCols.error?.includes('bunx crmrails add external companies') && noCols.snapshot === null && snaps() === 0, `a table without external columns is refused with the command that adds them, and no snapshot is left (${brief(noCols)})`)
+    const ext = icli('add', 'external', 'companies', 'contacts', 'deals')
+    ok(ext.status === 0 && ext.stdout.includes('migration: created') && readFileSync(join(iapp, 'app', 'db', 'crm.ts'), 'utf8').includes("uniqueIndex('contacts_external').on(t.externalSource, t.externalId)"), `add external adds the columns, a unique index and a migration (${ext.stdout.trim()}${ext.stderr.trim()})`)
+    const proj = icli('add', 'entity', 'projects', 'name:text!', 'budget:money', 'startsOn:date', '--parent', 'companies', '--external')
+    ok(proj.status === 0 && readFileSync(join(iapp, 'app', 'db', 'projects.ts'), 'utf8').includes("externalId: text('external_id')"), `add entity --external writes the columns into the new table (${proj.stderr.trim()})`)
+    const extCheck = JSON.parse(icli('check').stdout)
+    ok(extCheck.ok, `check is green with external columns and an import config (${JSON.stringify(extCheck.errors)})`)
+
+    const noUsers = out(icli('import', 'companies', 'imports/fake.json'))
+    ok(noUsers.ok === false && noUsers.error?.includes('first account'), `without users the import says to create the first account (${brief(noUsers)})`)
+    const IPORT = await freePort()
+    await startServer({}, { cwd: iapp, port: IPORT })
+    await session(IPORT)('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
+    await stopServer()
+
+    const cos = out(icli('import', 'companies', 'imports/fake.json'))
+    ok(cos.ok && cos.created === 12 && cos.pages === 3 && cos.retries >= 1 && cos.rateLimited === 0 && cos.snapshot, `offset pages: 12 companies; a dropped call is retried; perSecond keeps it under the limit (${brief(cos)})`)
+    ok(db("(db) => db.query(\"SELECT website, notes FROM companies WHERE external_id = 'org_3'\").get()").website === 'https://org3.example', 'nested paths are read (attributes.web.url)')
+
+    const dry = out(icli('import', 'contacts', 'imports/fake.json', '--dry-run'))
+    const reasons = (dry.rejects ?? []).map((r) => r.reason).join(' | ')
+    ok(dry.ok && dry.dryRun && dry.created === 21 && dry.rejected === 2 && count('contacts') === 0 && dry.snapshot === null, `dry run reports 21 to create and 2 rejected, writes nothing (${brief(dry)})`)
+    ok(reasons.includes('external id org_999') && reasons.includes('name is required') && dry.rateLimited >= 1, `rejects say why (missing company, empty name); a 429 was waited out (${reasons}; rateLimited ${dry.rateLimited})`)
+
+    await control({ down: { path: '/v1/people', fromPage: 3 } })
+    const broken = icli('import', 'contacts', 'imports/fake.json')
+    const stopped = out(broken)
+    ok(broken.status === 1 && stopped.ok === false && stopped.stoppedAt === 'page 3' && stopped.next?.includes('continues from page 3') && count('contacts') === 9, `an API that keeps failing stops the import at page 3 with pages 1-2 saved (${brief(stopped)}; ${count('contacts')} contacts)`)
+    await control({ down: null })
+    const resumed = out(icli('import', 'contacts', 'imports/fake.json'))
+    ok(resumed.ok && resumed.resumedFrom === 'page 3' && resumed.created === 21 && resumed.rejected === 2 && count('contacts') === 21 && count('contacts', "external_source = 'fake'") === 21, `the same command again continues from page 3, no duplicates (${brief(resumed)})`)
+    const c1 = db("(db) => db.query(\"SELECT c.name, c.email, c.phone, co.external_id AS company FROM contacts c JOIN companies co ON co.id = c.company_id WHERE c.external_id = '1001'\").get()")
+    ok(c1?.name === 'First1 Last1' && c1.email === 'person1@example.com' && c1.phone === '+15550000001' && c1.company === 'org_1', `template, trim+lower, digits and the company link by external id (${JSON.stringify(c1)})`)
+    const snapsBefore = snaps()
+    const again = out(icli('import', 'contacts', 'imports/fake.json'))
+    ok(again.ok && again.created === 0 && again.updated === 0 && again.unchanged === 21 && again.snapshot === null && snaps() === snapsBefore, `a second import changes nothing and leaves no snapshot (${brief(again)})`)
+
+    const deals = out(icli('import', 'deals', 'imports/fake.json'))
+    const d1 = db("(db) => db.query(\"SELECT amount_cents AS cents, stage FROM deals WHERE external_id = 'd1'\").get()")
+    ok(deals.ok && deals.created === 7 && deals.rejected === 2 && d1?.cents === 100050 && d1.stage === 'won', `cursor pages: 7 deals, "1 000,50" → 100050 cents, status mapped to stage; the deal of a rejected person and an unknown status are rejected (${brief(deals)} ${JSON.stringify(d1)})`)
+    const projects = out(icli('import', 'projects', 'imports/fake.json'))
+    const p2 = db("(db) => db.query(\"SELECT budget_cents AS cents, starts_on AS starts FROM projects WHERE external_id = 'p2'\").get()")
+    ok(projects.ok && projects.created === 7 && projects.pages === 3 && p2?.cents === 200099 && p2.starts === Date.parse('2026-02-15') / 1000, `Link header pages: 7 projects into an entity made with --external (${brief(projects)} ${JSON.stringify(p2)})`)
+
+    await control({ set: { path: '/v1/people', id: 1001, field: 'first_name', value: 'Ivan' } })
+    const upd = out(icli('import', 'contacts', 'imports/fake.json'))
+    const nameOf1001 = () => db("(db) => db.query(\"SELECT name FROM contacts WHERE external_id = '1001'\").get().name")
+    ok(upd.ok && upd.updated === 1 && upd.unchanged === 20 && nameOf1001() === 'Ivan Last1', `a changed record is updated in place (${brief(upd)})`)
+    const undo1 = icli('undo')
+    ok(undo1.status === 0 && nameOf1001() === 'First1 Last1' && count('contacts') === 21, `undo reverts the last import (${undo1.stdout.trim().split('\n')[0]})`)
+    const undo2 = icli('undo')
+    ok(undo2.status === 0 && count('projects') === 0 && count('deals') === 7, `undo again reverts the import before it (${undo2.stdout.trim().split('\n')[0]})`)
+
+    // Files: CSV without a config, XLSX through a config, JSON with --items.
+    mkdirSync(join(iapp, 'data'), { recursive: true })
+    writeFileSync(join(iapp, 'data', 'companies.csv'), '﻿Code;Name;Website;Notes\r\nC1;"Acme; Inc";acme.example;"says ""hi"""\r\nC2;Beta;;\r\nC3;Гамма;;\r\n')
+    const csv = out(icli('import', 'companies', 'data/companies.csv', '--id', 'Code'))
+    const acme = db("(db) => db.query(\"SELECT id, name, notes, external_source AS src FROM companies WHERE external_id = 'C1'\").get()")
+    ok(csv.ok && csv.created === 3 && acme?.name === 'Acme; Inc' && acme.notes === 'says "hi"' && acme.src === 'companies', `CSV with ; quotes and a BOM, columns matched by name, source = file name (${brief(csv)} ${JSON.stringify(acme)})`)
+    ok(out(icli('import', 'companies', 'data/companies.csv', '--id', 'Code')).unchanged === 3, 'the same CSV again: 3 unchanged')
+    const noId = out(icli('import', 'companies', 'data/companies.csv'))
+    ok(noId.ok === false && noId.error?.includes('--id'), `a file without an id column asks for --id (${brief(noId)})`)
+    writeFileSync(join(iapp, 'data', 'clients.xlsx'), clientsXlsx())
+    writeFileSync(
+      join(iapp, 'imports', 'oldcrm.json'),
+      JSON.stringify({ source: 'oldcrm', file: 'data/clients.xlsx', sheet: 'Clients', entities: { contacts: { id: 'Client ID', fields: { name: 'Full name', email: { path: 'E-mail', transform: ['trim', 'lower'] }, companyId: { ref: 'companies', source: 'companies', path: 'Company' } } } } }, null, 2),
+    )
+    const xlsx = out(icli('import', 'contacts', 'imports/oldcrm.json'))
+    const olga = db("(db) => db.query(\"SELECT name, email, company_id AS co FROM contacts WHERE external_source = 'oldcrm' AND external_id = '5001'\").get()")
+    const petr = db("(db) => db.query(\"SELECT name FROM contacts WHERE external_source = 'oldcrm' AND external_id = '5002'\").get()")
+    ok(xlsx.ok && xlsx.created === 2 && xlsx.rejected === 1 && olga?.email === 'olga@example.com' && olga.co === acme?.id && petr?.name === 'Пётр', `XLSX: the named sheet, shared/inline/rich strings, a link to companies from another source (${brief(xlsx)} ${JSON.stringify({ olga, petr })})`)
+    writeFileSync(join(iapp, 'data', 'deals.json'), JSON.stringify({ records: [{ ref: 'J1', title: 'From JSON', amount: '12.5', stage: 'won' }, { ref: 'J2', title: 'Bad', stage: 'archived' }] }))
+    const jsonImp = out(icli('import', 'deals', 'data/deals.json', '--id', 'ref', '--items', 'records'))
+    const j1 = db("(db) => db.query(\"SELECT amount_cents AS cents FROM deals WHERE external_id = 'J1'\").get()")
+    ok(jsonImp.ok && jsonImp.created === 1 && jsonImp.rejected === 1 && j1?.cents === 1250 && jsonImp.rejects[0].reason.includes('not one of'), `JSON with --items: "amount" fills amountCents, an unknown stage is rejected (${brief(jsonImp)})`)
+
+    // Guard: credentials never in an import config.
+    writeFileSync(join(iapp, 'imports', 'leaky.json'), JSON.stringify({ baseUrl: 'https://api.example.com', auth: { type: 'bearer', token: 'abc123def456' }, headers: { 'X-Api-Key': 'k-123' }, entities: { contacts: { endpoint: '/people', id: 'id', fields: { name: 'name' } } } }, null, 2))
+    const leak = JSON.parse(icli('check').stdout)
+    const leakErrors = leak.errors.filter((e) => e.check === 'imports' && e.file === 'imports/leaky.json')
+    ok(!leak.ok && leakErrors.some((e) => e.message.includes('"token" holds a value') && e.line === 5) && leakErrors.some((e) => e.message.includes('X-Api-Key')) && leakErrors.some((e) => e.message.includes('"auth" of type bearer needs "env"')), `check flags a token and an API-key header written in imports/*.json (${JSON.stringify(leak.errors)})`)
+    const refused = icli('import', 'contacts', 'imports/leaky.json')
+    ok(refused.status === 1 && refused.stderr.includes('secrets never go in the config'), `import refuses a config with a credential (${refused.stderr.trim().slice(0, 200)})`)
+    rmSync(join(iapp, 'imports', 'leaky.json'))
+  } finally {
+    fake.kill()
+  }
 }

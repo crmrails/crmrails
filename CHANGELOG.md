@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Import from files and SaaS APIs
+
+- `crmrails import <table> <source>`: one engine for every source, no per-vendor code. The source is a CSV/TSV, XLSX or JSON file, or `imports/<service>.json` describing a REST API: `baseUrl`, `auth` (`bearer`, `header`, `query`, `basic`; values come from `.env`), `rateLimit`, `retry`, and per table `endpoint`, `query`, `headers`, `items`, `pagination` (`page`, `offset`, `cursor`, `link` from the body or the `Link` header), `id`, `fields` (paths, `template`, `value`, `transform`, `map`, `default`, `ref` to a table imported earlier). Rows are upserted by `(externalSource, externalId)` and converted to the column type; rejected rows are listed with the reason. `--dry-run` rolls every page back. Each page is a transaction; the position is saved after it, and the same command continues an interrupted run (`--restart` starts over). A real run takes a snapshot first (`crmrails undo` reverts it; removed again when nothing changed). Reports go to `.crmrails/imports/`. Requests are throttled, retried with exponential backoff or `Retry-After`, and credentials are sent only to the `baseUrl` host. The engine (`src/import/engine.ts`) runs with bun inside the app, like the probe.
+- `crmrails add external <table>...` adds `externalSource`, `externalId` and a unique index on the pair to existing tables and creates the migration; `add entity ... --external` writes them into a new table.
+- `crmrails check`: `imports/*.json` must be valid and must not contain secrets, credential keys (`token`, `apiKey`, `password`…), credential headers or credential query parameters (`check: "imports"`).
+- Rules text: "Recipe: move data out of a SaaS (or a spreadsheet)". `scripts/fake-saas.mjs`: a fake API (four pagination styles, bearer token, 429 with `Retry-After`, every 4th call failing) used by the smoke test (`SMOKE_ONLY=import`), which also imports CSV, XLSX and JSON files.
+- Fix: snapshots of a database whose `-shm` file was removed by a clean close failed with `SQLITE_CANTOPEN`; the copy now opens the source read-write (`VACUUM INTO` does not change it).
+
+Known limits: rows bypass the API (no endpoint rules, no activity log); one owner for all new rows; deletions in the source are not mirrored; links only to tables imported earlier; files are read whole; no `.xls`, OAuth refresh, GraphQL or POST list endpoints.
+
 ### Deploy, undo with data, Russian interface, add entity fixes
 
 - `crmrails ship`: `ship init <user@host | local:/abs/path> [--domain] [--port] [--name]` provisions a target (bun; Caddy with a domain; `releases/`, `shared/`, `backups/`; a systemd unit with `DATABASE_PATH`, `UPLOADS_DIR`, `TRUST_PROXY=1` and `EnvironmentFile`; a daily backup timer; `.env.production` uploaded with mode 600, never printed). `ship` runs check → local snapshot → upload + `bun install --production --frozen-lockfile` → `VACUUM INTO backups/pre-<id>.db` → switch `current` + restart → health (release id, migration count, `GET /`). Any failure after the check rolls code and database back and prints the last 30 log lines; `rolledBack: "failed"` if the previous release does not come back either. `ship rollback [--data]`, `ship backup [--pull]`, `ship status`, `--dry-run`. One generator of POSIX sh scripts (`src/deploy/plan.mjs`) for both the ssh and the `local:` transport.

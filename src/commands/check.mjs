@@ -5,22 +5,10 @@ import { findRoot, listFiles, loadConfig } from '../lib/project.mjs'
 import { hasBun, localBin, run } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { unapprovedDataLoss, ALLOW_MARKER } from './db.mjs'
+import { SECRET_PATTERNS } from '../lib/secrets.mjs'
+import { importConfigProblems, lineOfKey } from '../import/config.mjs'
 
 const MAX_ERRORS = 25
-
-const SECRET_PATTERNS = [
-  [/sk_live_[0-9a-zA-Z]{10,}/, 'Stripe live secret key'],
-  [/sk-ant-[0-9a-zA-Z_-]{10,}/, 'Anthropic API key'],
-  [/sk-(proj-)?[0-9a-zA-Z]{20,}/, 'OpenAI API key'],
-  [/AKIA[0-9A-Z]{16}/, 'AWS access key'],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'private key'],
-  [/xox[baprs]-[0-9a-zA-Z-]{10,}/, 'Slack token'],
-  [/\b\d{8,10}:[0-9A-Za-z_-]{35}\b/, 'Telegram bot token'],
-  [/whsec_[0-9a-zA-Z+/=]{20,}/, 'webhook signing secret'],
-  [/\bre_[0-9a-zA-Z]{8}_[0-9a-zA-Z]{20,}/, 'Resend API key'],
-  [/rk_live_[0-9a-zA-Z]{10,}/, 'Stripe live restricted key'],
-  [/\blive_[A-Za-z0-9_-]{20,}/, 'YooKassa live secret key'],
-]
 
 function lineOf(text, index) {
   return text.slice(0, index).split('\n').length
@@ -59,6 +47,27 @@ function secrets(root) {
     if (rel.startsWith('app/ui/')) {
       const m = text.match(/process\.env|Bun\.env|import\.meta\.env/)
       if (m) errors.push({ check: 'secrets', file: rel, line: lineOf(text, m.index), message: 'browser code reads environment variables', fix: 'read env only in app/api and return what the page needs from an endpoint' })
+    }
+  }
+  return errors
+}
+
+/** Import configs (imports/*.json): readable, and no credentials in them; those live in .env. */
+function importConfigs(root) {
+  const dir = join(root, 'imports')
+  const errors = []
+  for (const f of existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')) : []) {
+    const rel = `imports/${f}`
+    const text = readFileSync(join(dir, f), 'utf8')
+    let config
+    try {
+      config = JSON.parse(text)
+    } catch (e) {
+      errors.push({ check: 'imports', file: rel, message: `not valid JSON: ${e.message}`, fix: 'fix the JSON syntax' })
+      continue
+    }
+    for (const p of importConfigProblems(config, text)) {
+      errors.push({ check: 'imports', file: rel, line: p.at !== undefined ? lineOf(text, p.at) : lineOfKey(text, p.key), message: p.message, fix: p.fix })
     }
   }
   return errors
@@ -296,6 +305,7 @@ export function runCheck(root) {
     ...(probe?.errors ?? []),
     ...tests.errors,
     ...secrets(root),
+    ...importConfigs(root),
     ...migrations(root),
     ...migrationDrift(root),
   ]

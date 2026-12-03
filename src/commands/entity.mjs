@@ -7,16 +7,18 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
+import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
 
-const USAGE = `usage: crmrails add entity <plural> [field:type[!][,unique][=Label] ...] [--parent <table>] [--shared] [--ledger [--signed a,b]]
+const USAGE = `usage: crmrails add entity <plural> [field:type[!][,unique][=Label] ...] [--parent <table>] [--shared] [--ledger [--signed a,b]] [--external]
                                     [--singular <name>] [--title <plural label>] [--singular-title <label>]
   types: text, int, money, date, datetime (day and time), bool, enum(a|b|c); "!" = required
   ,unique  = no two rows with the same value (per owner on owned tables, global with --shared); a duplicate answers 409
   =Label   = what people see, e.g. make:text!=Марка (default: the field name in English words)
   --ledger = append-only rows (stock moves, payments): no edit or delete; int and money must be above zero unless listed in --signed
+  --external = externalSource/externalId columns for crmrails import (updates rows it imported before)
   example: crmrails add entity cars make:text! model:text vin:text,unique year:int price:money --parent contacts`
 
-const RESERVED = new Set(['id', 'ownerId', 'createdBy', 'createdAt', 'updatedAt'])
+const RESERVED = new Set(['id', 'ownerId', 'createdBy', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
 
 const snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
 const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
@@ -45,10 +47,11 @@ export function parseField(spec) {
 }
 
 function parseArgs(argv) {
-  const out = { plural: null, fields: [], parent: null, shared: false, singular: null, ledger: false, signed: [], title: null, singularTitle: null }
+  const out = { plural: null, fields: [], parent: null, shared: false, singular: null, ledger: false, signed: [], title: null, singularTitle: null, external: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--ledger') out.ledger = true
+    else if (a === '--external') out.external = true
     else if (a === '--signed') out.signed = (argv[++i] ?? '').split(',').filter(Boolean)
     else if (a.startsWith('--signed=')) out.signed = a.slice(9).split(',').filter(Boolean)
     else if (a === '--title') out.title = argv[++i]
@@ -131,6 +134,10 @@ function dbFile(e) {
     lines.push(`      .notNull()`)
     lines.push(`      .references(() => ${e.parent.table}.id, { onDelete: 'restrict' }),`)
   }
+  if (e.external) {
+    lines.push(`    ${EXTERNAL_COMMENT}`)
+    for (const c of EXTERNAL_COLUMNS) lines.push(`    ${c}`)
+  }
   lines.push(`    ${e.ownerKey}: integer('${snake(e.ownerKey)}')`)
   lines.push(`      .notNull()`)
   lines.push(`      .references(() => users.id),`)
@@ -144,6 +151,7 @@ function dbFile(e) {
     // Owned rows: unique per owner, so a 409 never tells a manager what another manager stored.
     idx.push(e.shared ? `uniqueIndex('${e.sql}_${f.column}').on(t.${f.key})` : `uniqueIndex('${e.sql}_${f.column}_owner').on(t.${e.ownerKey}, t.${f.key})`)
   }
+  if (e.external) idx.push(externalIndex(e.sql))
   if (idx.length > 2) {
     lines.push(`  (t) => [`)
     for (const i of idx) lines.push(`    ${i},`)
@@ -699,6 +707,7 @@ export async function addEntity(argv) {
     shared: opts.shared,
     ownerKey: opts.shared ? 'createdBy' : 'ownerId',
     ledger: opts.ledger,
+    external: opts.external,
     crm,
     title: opts.title ?? pascal(words(plural)),
     singularTitle: opts.singularTitle ?? opts.title ?? pascal(words(singular)),

@@ -19,14 +19,15 @@ export function databasePath(root) {
 }
 
 /**
- * A consistent copy of a SQLite database, also while the app runs (WAL): VACUUM INTO through bun,
- * with the source opened read-only.
+ * A consistent copy of a SQLite database, also while the app runs (WAL): VACUUM INTO through bun.
+ * The source is opened read-write (VACUUM INTO does not change it): a read-only open fails with
+ * SQLITE_CANTOPEN on a WAL database whose -shm file was removed by a clean close.
  */
 export function copyDatabase(src, dest) {
   if (!hasBun()) throw new Error('bun is needed to copy the database; install bun (https://bun.sh)')
   mkdirSync(dirname(dest), { recursive: true })
   rmSync(dest, { force: true })
-  const script = "import { Database } from 'bun:sqlite'; const [src, dest] = process.argv.slice(-2); const d = new Database(src, { readonly: true }); d.run('VACUUM INTO ?', [dest]); d.close()"
+  const script = "import { Database } from 'bun:sqlite'; const [src, dest] = process.argv.slice(-2); const d = new Database(src, { readwrite: true, create: false }); d.run('VACUUM INTO ?', [dest]); d.close()"
   const r = run('bun', ['-e', script, src, dest])
   if (r.status !== 0) throw new Error(`could not copy the database ${src}: ${(r.stderr || r.stdout).trim().split('\n').pop()}`)
 }

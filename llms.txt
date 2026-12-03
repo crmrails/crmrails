@@ -45,6 +45,8 @@ cd my-crm && bun run dev        # http://localhost:3000, first account = admin
 - `bunx crmrails ship init root@<ip> --domain <domain>` once (needs SSH key access: the user runs `ssh-copy-id`), then `bunx crmrails ship` — check, upload a release, back up the database, switch, health check; on failure the previous release and the database come back by themselves (JSON: `ok`, `release`, `step`, `rolledBack`, `error`, `logTail`). `ship rollback [--data]` (ask the user before `--data`: it loses data entered since the deploy), `ship backup [--pull]`, `ship status`, `--dry-run`. Server secrets go in `.env.production`.
 - `bunx crmrails packs` / `bunx crmrails add <pack>` (`crm`, `portal`, `helpdesk`, `shop`).
 - `bunx crmrails add entity <plural> field:type[!][,unique][=Label] ... [--parent <table>] [--shared] [--ledger [--signed a,b]] [--singular <name>] [--title <label>] [--singular-title <label>]` — types `text`, `int`, `money`, `date`, `datetime`, `bool`, `enum(a|b|c)`; `,unique` answers 409 on a duplicate (per owner unless `--shared`); rows under an owned parent get the parent's owner; `--ledger` = add-only (no PATCH/DELETE, int/money above zero); writes `app/db/<plural>.ts`, `app/api/<plural>.ts`, a list page, a record page and `app/test/<plural>.test.ts`, wires them, runs `crmrails db`.
+- `bunx crmrails add external <table>...` — adds `externalSource` / `externalId` (unique together) so imports update instead of duplicating; `add entity ... --external` for a new table.
+- `bunx crmrails import <table> <imports/<service>.json | file.csv|.xlsx|.json> [--dry-run] [--restart] [--owner <email>] [--id <column>] [--name <source>] [--sheet <name>] [--items <path>]` — upserts rows by external id from a REST API (config: `baseUrl`, `auth` naming a `.env` variable, per table `endpoint`, `items`, `pagination` page/offset/cursor/link, `id`, `fields` with paths, `template`, `transform`, `map`, `default`, `ref` to an imported table) or a file. Throttles, retries with backoff, continues an interrupted run from the saved page, snapshots before a real run (`crmrails undo` reverts it), prints JSON (`created`, `updated`, `unchanged`, `rejected`, `rejects`, `report`).
 - `bunx crmrails create <dir> --lang ru` — Russian interface; in such an app `crmrails check` lists texts without a translation in `warnings` (`check: "i18n"`).
 
 ## Rules enforced by the check
@@ -56,7 +58,7 @@ cd my-crm && bun run dev        # http://localhost:3000, first account = admin
 - Public writes (also in `app/site`) are rate-limited; portal files import `requirePortal`.
 - `bun test` passes when `app/` has `*.test.ts` files.
 - Every API file is mounted in `app/api/index.ts`.
-- No secrets in code; no `process.env` in `app/ui`.
+- No secrets in code; no `process.env` in `app/ui`; no keys, tokens, passwords or credential headers in `imports/*.json` (`check: "imports"`).
 - No unapproved data-deleting migrations; schema and migrations in sync.
 - TypeScript passes (no `any` / `@ts-ignore` workarounds).
 

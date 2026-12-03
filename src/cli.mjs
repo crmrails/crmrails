@@ -5,6 +5,8 @@ import { check } from './commands/check.mjs'
 import { db } from './commands/db.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
+import { importData } from './commands/import.mjs'
+import { addExternal } from './commands/external.mjs'
 import { VERSION } from './lib/paths.mjs'
 
 const HELP = `crmrails ${VERSION} — AI-first framework for CRMs and admin apps
@@ -13,9 +15,12 @@ Usage:
   crmrails create <dir> [--bare] [--no-install] [--lang ru]
                                                    new app (login + roles + CRM; --bare = without CRM; --lang ru = Russian UI)
   crmrails add <pack>                              add a pack (see: crmrails packs)
-  crmrails add entity <plural> [field:type[!][,unique][=Label]...] [--parent <table>] [--shared] [--ledger]
+  crmrails add entity <plural> [field:type[!][,unique][=Label]...] [--parent <table>] [--shared] [--ledger] [--external]
                                                    new table + API + list page + record page + test
                                                    types: text int money date datetime bool enum(a|b|c); ! = required
+  crmrails add external <table>...                 externalSource/externalId columns for crmrails import
+  crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--id <column>]
+                                                   upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
   crmrails packs                                   list packs
   crmrails db [--allow-data-loss]                  generate a migration after editing app/db/*.ts
   crmrails db --redo                               replace the newest migration (only if data.db has not applied it)
@@ -39,7 +44,8 @@ const args = rest.filter((a, i) => !a.startsWith('--') && !(langAt >= 0 && i ===
 
 const commands = {
   create: () => create(args[0], { bare: flags.has('--bare'), install: !flags.has('--no-install'), lang }),
-  add: () => (args[0] === 'entity' ? addEntity(rest.slice(rest.indexOf('entity') + 1)) : add(args[0])),
+  add: () => (args[0] === 'entity' ? addEntity(rest.slice(rest.indexOf('entity') + 1)) : args[0] === 'external' ? addExternal(args.slice(1)) : add(args[0])),
+  import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),
   db: () => db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') }),
