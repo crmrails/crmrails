@@ -5,6 +5,7 @@
 //   portal    — rows of portal account A never reach portal account B;
 //   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return to a visitor a row of
 //               an owned table, nor of a shared (staff-only) table unless app/db marks it `// crmrails:public-read: <table>`;
+//   empty edits — a PATCH/PUT with the body {} on manager A's own row answers 4xx, never a server error;
 //   migrations-on-data — each migration also applies to a database that already has a row in every table.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -368,6 +369,21 @@ async function main() {
       if (f.kind === 'portal') {
         const res = await call(r.router, r.method, path, A.cookie)
         if (res.status !== 401 && res.status !== 403) errors.push({ check: 'access', file: f.file, line, message: `${r.method} ${r.shown} answers ${res.status} to a staff session; portal endpoints are for portal accounts only`, fix: fixPortalAccess })
+      }
+    }
+  }
+
+  // (a2) an edit with nothing in it, sent by the owner of the row: a 4xx says what is wrong, a 500 says nothing.
+  const fixEmpty = "answer 400 when the body has no fields: if (!Object.keys(data).length) throw new HTTPException(400, { message: 'nothing to change: send at least one field' })"
+  for (const f of files) {
+    if (f.kind !== 'staff') continue
+    for (const r of routesOf(f)) {
+      if ((r.method !== 'PATCH' && r.method !== 'PUT') || !r.path.includes(':')) continue
+      for (const id of canaryIds) {
+        const res = await call(r.router, r.method, fill(r.path, id), A.cookie, {})
+        if (res.status < 500) continue
+        errors.push({ check: 'input', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `${r.method} ${r.shown} answers ${res.status} to an empty body {} from the row's owner`, fix: fixEmpty })
+        break
       }
     }
   }

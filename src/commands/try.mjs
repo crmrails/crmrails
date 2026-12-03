@@ -1,8 +1,9 @@
 // crmrails try: run the app for real and use it the way people will, then stop it.
 // Starts `bun server.ts` on a free port with a temporary database (data.db is never touched), signs up an admin,
-// adds managers A and B, and for every entity made by `crmrails add entity`: A creates, lists, reads, updates and
-// deletes a row; the admin reads it; B is refused it (404 on owned rows, 403 on edits of shared ones) and cannot
-// link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor.
+// adds managers A and B, and for every entity made by `crmrails add entity`: A creates, lists (a page of one, a search),
+// reads, updates and deletes a row, and an empty PATCH answers 400; the admin reads it, and a row the admin links to
+// A's record (--parent or a required link) is A's; B is refused it (404 on owned rows, 403 on edits of shared ones)
+// and cannot link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor.
 // The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
 // "all passed" or "N failed"; exit code 1 on a failure.
 import { spawn, spawnSync } from 'node:child_process'
@@ -13,7 +14,7 @@ import { join } from 'node:path'
 import { findRoot, loadConfig } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
-import { singularOf } from './entity.mjs'
+import { sample, singularOf } from './entity.mjs'
 
 const PASSWORD = 'try-password-1'
 const SKIP_KEYS = new Set(['id', 'ownerId', 'createdBy', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
@@ -29,6 +30,9 @@ function freePort() {
     })
   })
 }
+
+/** The rows of a list answer: { rows, total } from lists made by add entity, a plain array from older ones. */
+const rowsOf = (body) => (Array.isArray(body) ? body : Array.isArray(body?.rows) ? body.rows : null)
 
 /** Columns of every table in app/db/schema.ts, read by bun (src/try/columns.ts). */
 function readColumns(root) {
@@ -174,16 +178,8 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (f?.type === 'status' || (col.values.length && col.hasDefault && !f)) continue
         if (!f && (!col.notNull || col.hasDefault)) continue
         const type = f?.type ?? (col.values.length ? 'enum' : { string: 'text', number: 'int', boolean: 'bool', date: 'datetime' }[col.type] ?? 'text')
-        out[col.key] = {
-          text: `Try ${n}`,
-          email: `try${n}@example.com`,
-          int: n,
-          money: 1000 + n,
-          date: '2026-05-01',
-          datetime: '2026-05-01T10:30:00.000Z',
-          bool: true,
-          enum: (f?.values ?? col.values)[0],
-        }[type]
+        // The values the generated tests use (a phone looks like a phone), so a format rule rarely refuses them.
+        out[col.key] = sample({ name: f?.name ?? col.key, type, unique: f?.unique, values: f?.values ?? col.values }).value(n)
       }
       return { body: out }
     }
@@ -212,19 +208,48 @@ export async function tryApp({ root = findRoot() } = {}) {
       const id = created.body.id
       rowsOfA.set(plural, created.body)
       const list = await A('GET', url)
-      if (want(problems, list, 200) && !(Array.isArray(list.body) && list.body.some((r) => r.id === id))) problems.push(`${shown(list)}: the new row ${id} is not in the list`)
+      if (want(problems, list, 200) && !rowsOf(list.body)?.some((r) => r.id === id)) problems.push(`${shown(list)}: the new row ${id} is not in the list`)
+      // Lists made by add entity page and search (GET ?limit=1, ?q=).
+      const paged = typeof list.body?.total === 'number'
+      let searchedBy = null
+      if (paged) {
+        const one = await A('GET', `${url}?limit=1`)
+        if (want(problems, one, 200) && !(one.body?.rows?.length === 1 && one.body.total >= 1)) problems.push(`${shown(one)}: expected one row and a total of at least 1, got ${JSON.stringify(one.body).slice(0, 160)}`)
+        const searched = fields.find((f) => (f.type === 'text' || f.type === 'email') && typeof made.body[f.key] === 'string')
+        if (searched) {
+          searchedBy = searched.key
+          const found = await A('GET', `${url}?q=${encodeURIComponent(made.body[searched.key])}`)
+          if (want(problems, found, 200) && !rowsOf(found.body)?.some((r) => r.id === id)) problems.push(`${shown(found)}: the search by ${searched.key} does not find row ${id}`)
+        }
+      }
       const read = await A('GET', `${url}/${id}`)
       if (want(problems, read, 200) && read.body?.id !== id) problems.push(`${shown(read)}: answered another row`)
       const textCol = columns[plural].find((c) => c.type === 'string' && !c.values.length && !c.ref && !SKIP_KEYS.has(c.key) && (fields.find((f) => f.key === c.key)?.type ?? 'text') === 'text')
+      // A text field gets a new value; without one, the first field is sent again as it is.
+      const firstKey = Object.keys(made.body).find((k) => !columns[plural].find((c) => c.key === k)?.ref) ?? Object.keys(made.body)[0]
+      const change = textCol ? { [textCol.key]: `Try edited ${id}` } : firstKey ? { [firstKey]: made.body[firstKey] } : {}
       if (!ent.ledger) {
-        const change = textCol ? { [textCol.key]: `Try edited ${id}` } : {}
-        const patched = await A('PATCH', `${url}/${id}`, change)
-        if (want(problems, patched, 200) && textCol && patched.body?.[textCol.key] !== change[textCol.key]) problems.push(`${shown(patched)}: ${textCol.key} did not change`)
+        if (Object.keys(change).length) {
+          const patched = await A('PATCH', `${url}/${id}`, change)
+          if (want(problems, patched, 200) && textCol && patched.body?.[textCol.key] !== change[textCol.key]) problems.push(`${shown(patched)}: ${textCol.key} did not change`)
+        }
+        const blank = await A('PATCH', `${url}/${id}`, {})
+        if (!want(problems, blank, 400)) problems.push(`  an empty PATCH must answer 400 (${file}: if (!Object.keys(data).length) throw new HTTPException(400, ...))`)
       } else {
         want(problems, await A('PATCH', `${url}/${id}`, {}), 404, 405)
         want(problems, await A('DELETE', `${url}/${id}`), 404, 405)
       }
       want(problems, await admin('GET', `${url}/${id}`), 200)
+      // A row the admin links to A's record belongs to A (crmrails.json ownerFrom: the link that decides the owner).
+      if (owned && ent.ownerFrom && made.body[ent.ownerFrom] !== undefined) {
+        const byAdmin = await admin('POST', url, bodyFor(plural, fields).body)
+        if (want(problems, byAdmin, 200) && byAdmin.body?.id) {
+          const seen = await A('GET', `${url}/${byAdmin.body.id}`)
+          const parent = columns[plural].find((c) => c.key === ent.ownerFrom)?.ref ?? ent.ownerFrom
+          if (seen.status === 404) problems.push(`${shown(seen)}: a row the admin linked to manager A's ${parent} row is not visible to A; expected 200 (${file}: take ownerId from the ${parent} row, not from the admin)`)
+          else want(problems, seen, 200)
+        }
+      }
 
       // Manager B and a visitor.
       const leakFix = owned ? ` (${file}: every query keeps visibleTo(user, ${plural}.ownerId))` : ''
@@ -232,14 +257,14 @@ export async function tryApp({ root = findRoot() } = {}) {
       if (owned && bRead.status === 200) problems.push(`${shown(bRead)}: answered manager A's row; expected 404${leakFix}`)
       else want(problems, bRead, owned ? 404 : 200)
       const bList = await B('GET', url)
-      if (want(problems, bList, 200) && Array.isArray(bList.body)) {
-        const sees = bList.body.some((r) => r.id === id)
+      if (want(problems, bList, 200) && rowsOf(bList.body)) {
+        const sees = rowsOf(bList.body).some((r) => r.id === id)
         if (owned && sees) problems.push(`${shown(bList)}: lists manager A's row${leakFix}`)
         if (!owned && !sees) problems.push(`${shown(bList)}: a shared row of manager A is missing`)
       }
       if (!ent.ledger) {
         for (const [method, json] of [
-          ['PATCH', textCol ? { [textCol.key]: 'Taken by B' } : {}],
+          ['PATCH', textCol ? { [textCol.key]: 'Taken by B' } : change],
           ['DELETE', undefined],
         ]) {
           const r = await B(method, `${url}/${id}`, json)
@@ -267,13 +292,15 @@ export async function tryApp({ root = findRoot() } = {}) {
       }
       const bDid = owned ? 'B gets 404' : ent.ledger ? 'B reads' : 'B reads, B edits get 403'
       const bLink = linksToOwned.length ? `, B cannot link to A's ${linksToOwned.map((c) => c.ref).join(', ')}` : ''
-      const did = `${ent.ledger ? 'A adds, lists, reads (PATCH and DELETE refused)' : 'A creates, lists, reads, updates, deletes'}; the admin reads; ${bDid}${bLink}; signed-out 401`
+      const lists = paged ? `lists (a page${searchedBy ? `, a search by ${searchedBy}` : ''})` : 'lists'
+      const inherits = owned && ent.ownerFrom ? `; a row the admin links to A's ${columns[plural].find((c) => c.key === ent.ownerFrom)?.ref ?? ent.ownerFrom} is A's` : ''
+      const did = `${ent.ledger ? `A adds, ${lists}, reads (PATCH and DELETE refused)` : `A creates, ${lists}, reads, updates (empty PATCH 400), deletes`}; the admin reads${inherits}; ${bDid}${bLink}; signed-out 401`
       report(plural, problems, did)
     }
     if (Object.keys(entities).length && existsSync(join(root, 'app', 'api', 'activity.ts'))) {
       const problems = []
       const r = await A('GET', '/activity')
-      if (want(problems, r, 200) && Array.isArray(r.body) && !r.body.length) problems.push(`${shown(r)}: empty after A's changes`)
+      if (want(problems, r, 200) && rowsOf(r.body) && !rowsOf(r.body).length) problems.push(`${shown(r)}: empty after A's changes`)
       report('activity', problems, "A's changes are in the log")
     }
 
@@ -281,21 +308,22 @@ export async function tryApp({ root = findRoot() } = {}) {
     for (const [path, form] of Object.entries(config.forms ?? {})) {
       const problems = []
       const ent = entities[form.entity]
+      /** How many rows the admin sees: the total of a paged list, else the length. */
       const all = async (plural) => {
         const r = await admin('GET', `/${plural}`)
-        return Array.isArray(r.body) ? r.body : []
+        return typeof r.body?.total === 'number' ? r.body.total : (rowsOf(r.body)?.length ?? 0)
       }
-      const before = ent ? (await all(form.entity)).length : 0
-      const alsoBefore = form.also ? (await all(form.also)).length : 0
+      const before = ent ? await all(form.entity) : 0
+      const alsoBefore = form.also ? await all(form.also) : 0
       const { body = {} } = bodyFor(form.entity, (ent?.fields ?? []).filter((f) => form.fields.includes(f.key)))
       const visitorBody = Object.fromEntries(Object.entries(body).filter(([k]) => form.fields.includes(k)))
       const sent = await anon('POST', `/forms/${path}`, visitorBody)
       if (want(problems, sent, 200) && sent.body?.ok !== true) problems.push(`${shown(sent)}: answered ${JSON.stringify(sent.body)}, expected { ok: true }`)
       if (sent.status === 400) problems.push(`the body try sent: ${JSON.stringify(visitorBody)}`)
       if (sent.status === 200 && ent) {
-        const rows = await all(form.entity)
-        if (rows.length !== before + 1) problems.push(`after the send the admin sees ${rows.length - before} new ${form.entity}, expected 1`)
-        if (form.also && (await all(form.also)).length !== alsoBefore + 1) problems.push(`after the send the admin sees no new ${form.also}`)
+        const now = await all(form.entity)
+        if (now !== before + 1) problems.push(`after the send the admin sees ${now - before} new ${form.entity}, expected 1`)
+        if (form.also && (await all(form.also)) !== alsoBefore + 1) problems.push(`after the send the admin sees no new ${form.also}`)
       }
       report(`form /#/${path}`, problems, `a visitor sends it; a new ${singularOf(form.entity)}${form.also ? ` and ${singularOf(form.also)}` : ''} appear for the team`)
     }

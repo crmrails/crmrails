@@ -146,7 +146,7 @@ async function mainSection() {
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain rules`)
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
   const helpBad = spawnSync('node', [CLI, 'help', 'nope'], { encoding: 'utf8' })
-  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help deploy|import|public|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
+  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help deploy|import|lists|owners|public|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
   const t0 = Date.now()
   const raw = cli('check').stdout
   const check = JSON.parse(raw)
@@ -209,11 +209,17 @@ async function mainSection() {
   ok(readFileSync(join(app, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes("{ key: 'cars', title: t('Cars'), content: <CarsOfContact contactId={r.id} /> },"), 'add entity --parent contacts adds a Cars tab to the contact page')
   ok(cli('add', 'entity', 'cars', 'make:text').status !== 0, 'add entity refuses a name that exists')
   const carsApi = join(app, 'app', 'api', 'cars.ts')
-  const carsOriginal = edit(carsApi, '          visibleTo(user, cars.ownerId),\n', '')
+  const carsOriginal = edit(carsApi, '      visibleTo(user, cars.ownerId),\n', '')
   const leaky = JSON.parse(cli('check').stdout)
   ok(!leaky.ok && leaky.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/cars.ts' && e.message.includes('GET /cars') && e.fix.includes('cars.ownerId')), `a list without visibleTo is flagged as ownership (${JSON.stringify(leaky.errors)})`)
   writeFileSync(carsApi, carsOriginal)
   ok(JSON.parse(cli('check').stdout).ok, 'putting visibleTo back makes check green')
+  // An edit with an empty body: 400 from the generated code; without that line drizzle throws and the probe flags the 500.
+  const emptyLine = "    if (!Object.keys(data).length) throw new HTTPException(400, { message: 'nothing to change: send at least one field' })\n"
+  edit(carsApi, emptyLine, '')
+  const emptyPatch = JSON.parse(cli('check').stdout)
+  ok(emptyPatch.errors.some((e) => e.check === 'input' && e.file === 'app/api/cars.ts' && e.message.includes('PATCH /cars/:id answers 500 to an empty body') && e.fix.includes('400')), `the probe flags a PATCH that answers 500 to {} (${JSON.stringify(emptyPatch.errors.map((e) => e.check + ' ' + e.message))})`)
+  writeFileSync(carsApi, carsOriginal)
 
   const addShared = cli('add', 'entity', 'tools', 'title:text!', 'price:money', 'boughtOn:date', 'working:bool', 'state:enum(new|used|broken)!', '--shared')
   ok(addShared.status === 0, `add entity tools --shared (${(addShared.stderr || '').trim()})`)
@@ -226,7 +232,7 @@ async function mainSection() {
   const parentCheck = JSON.parse(cli('check').stdout)
   ok(parentCheck.ok && !parentCheck.errors.some((e) => e.check === 'ownership') && parentCheck.probe.seeded.includes('bookings') && !parentCheck.probe.seeded.includes('services'), `a shared parent of owned rows is not a leak (${JSON.stringify(parentCheck.errors)})`)
   const bookingsApi = join(app, 'app', 'api', 'bookings.ts')
-  const bookingsOriginal = edit(bookingsApi, '          visibleTo(user, bookings.ownerId),\n', '')
+  const bookingsOriginal = edit(bookingsApi, '      visibleTo(user, bookings.ownerId),\n', '')
   const bookingsLeak = JSON.parse(cli('check').stdout)
   ok(bookingsLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/bookings.ts' && e.fix.includes('bookings.ownerId')), `a child list without visibleTo is flagged with bookings.ownerId (${JSON.stringify(bookingsLeak.errors)})`)
   writeFileSync(bookingsApi, bookingsOriginal)
@@ -234,8 +240,8 @@ async function mainSection() {
   edit(servicesApi, "import { services } from '../db/schema'", "import { bookings, services } from '../db/schema'")
   const servicesOriginal = edit(
     servicesApi,
-    'db.select().from(services)\n      .orderBy',
-    'db.select({ id: services.id, name: services.name, note: bookings.note }).from(services).leftJoin(bookings, eq(bookings.serviceId, services.id))\n      .orderBy',
+    'db.select().from(services).where(where)',
+    'db.select({ id: services.id, name: services.name, note: bookings.note }).from(services).leftJoin(bookings, eq(bookings.serviceId, services.id)).where(where)',
   )
   const joinLeak = JSON.parse(cli('check').stdout)
   const joinErr = joinLeak.errors.find((e) => e.check === 'ownership' && e.file === 'app/api/services.ts')
@@ -297,20 +303,42 @@ async function mainSection() {
   ok((await mgr2('PATCH', `/cars/${car.id}`, { make: 'Taken' })).status === 404, "another manager gets 404 on PATCH of someone's car")
   ok((await mgr2('DELETE', `/cars/${car.id}`)).status === 404, "another manager gets 404 on DELETE of someone's car")
   ok((await mgr2('POST', '/cars', { make: 'Sneaky', contactId: mgrContact.id })).status === 404, "another manager cannot attach a car to someone's contact")
-  const ofContact = (await mgr('GET', `/cars?contactId=${mgrContact.id}`)).body
+  const ofContact = (await mgr('GET', `/cars?contactId=${mgrContact.id}`)).body.rows
   ok(ofContact.length === 1 && ofContact[0].make === 'Lada' && ofContact[0].contactName === 'Ivan', `?contactId= lists only that contact's cars, with the contact's name (${JSON.stringify(ofContact)})`)
-  ok((await mgr2('GET', '/cars')).body.length === 0, 'another manager sees no cars')
+  ok((await mgr2('GET', '/cars')).body.total === 0, 'another manager sees no cars')
   ok((await mgr('GET', '/activity')).body.some((a) => a.entity === 'car' && a.action === 'created'), 'car creation is in the activity log')
   const blocked = await mgr('DELETE', `/contacts/${mgrContact.id}`)
   ok(blocked.status === 409 && blocked.body.error.includes('linked records'), `deleting a contact that has a car is refused with 409 (${blocked.status})`)
   ok((await mgr('GET', `/contacts/${mgrContact.id}`)).status === 200 && (await mgr('GET', `/cars/${car.id}`)).status === 200, 'the refused delete removed nothing')
   const tool = (await mgr('POST', '/tools', { title: 'Drill', state: 'new', priceCents: 1999 })).body
   ok(tool.id > 0 && tool.createdBy > 0, 'shared entity: manager adds a row')
-  ok((await mgr2('GET', '/tools')).body.some((t) => t.id === tool.id), 'shared entity: another manager sees it in the list')
+  ok((await mgr2('GET', '/tools')).body.rows.some((t) => t.id === tool.id), 'shared entity: another manager sees it in the list')
   const sharedPatch = await mgr2('PATCH', `/tools/${tool.id}`, { title: 'Mine now' })
   ok(sharedPatch.status === 403 || sharedPatch.status === 404, `shared entity: another manager cannot edit it (${sharedPatch.status})`)
   ok((await mgr2('DELETE', `/tools/${tool.id}`)).status === 403, 'shared entity: another manager cannot delete it')
   ok((await admin('PATCH', `/tools/${tool.id}`, { title: 'Drill 2' })).status === 200, 'shared entity: admin can edit it')
+
+  // Lists: pages with a total, search, filters by enum and date range; an empty PATCH answers 400.
+  const newest = (await mgr('GET', '/cars?limit=1')).body
+  const second = (await mgr('GET', '/cars?limit=1&offset=1')).body
+  ok(newest.rows.length === 1 && newest.total === 2 && newest.rows[0].make === 'Volga' && second.rows[0].make === 'Lada', `?limit=1 gives the newest car and the total, ?offset=1 the next (${JSON.stringify({ newest, second })})`)
+  const lad = (await mgr('GET', '/cars?q=lAD')).body
+  ok(lad.total === 1 && lad.rows[0].make === 'Lada' && (await mgr2('GET', '/cars?q=lad')).body.total === 0, `?q= finds a car by a part of a text field, ignoring Latin case, never another manager's (${JSON.stringify(lad)})`)
+  ok((await mgr('GET', '/cars?limit=501')).status === 400 && (await mgr('GET', '/cars?offset=-1')).status === 400, 'limit above 500 or a negative offset answers 400')
+  const saw = (await mgr('POST', '/tools', { title: 'Saw', state: 'used', boughtOn: '2026-03-10' })).body
+  const used = (await mgr('GET', '/tools?state=used')).body
+  const march = (await mgr('GET', '/tools?boughtOnFrom=2026-03-01&boughtOnTo=2026-03-10')).body
+  ok(used.rows.length >= 1 && used.rows.every((t) => t.state === 'used') && march.rows.map((t) => t.id).join() === String(saw.id), `?state= filters an enum, ?boughtOnFrom=&boughtOnTo= a date range with both ends included (${JSON.stringify({ used: used.rows.map((t) => t.state), march: march.rows.map((t) => t.title) })})`)
+  ok((await mgr('GET', '/tools?state=gone')).status === 400, 'an unknown enum value in a filter answers 400')
+  const blank = await mgr('PATCH', `/cars/${car.id}`, {})
+  ok(blank.status === 400 && blank.body.error === 'nothing to change: send at least one field', `a PATCH with an empty body answers 400 (${JSON.stringify(blank)})`)
+  const carsPage = readFileSync(join(app, 'app', 'ui', 'pages', 'Cars.tsx'), 'utf8')
+  const toolsPage = readFileSync(join(app, 'app', 'ui', 'pages', 'Tools.tsx'), 'utf8')
+  const toolsDb = readFileSync(join(app, 'app', 'db', 'tools.ts'), 'utf8')
+  ok(
+    carsPage.includes("onChange={narrow('q')}") && carsPage.includes('<Pager offset={offset}') && toolsPage.includes("narrow('state')") && toolsPage.includes('value={filter.boughtOnFrom}') && toolsDb.includes("index('tools_state').on(t.state)") && toolsDb.includes("index('tools_bought_on').on(t.boughtOn)"),
+    'the list pages have a search box, filters and a pager; enum and date columns are indexed',
+  )
   await stopServer()
 
   const appliedRedo = cli('db', '--redo')
@@ -361,8 +389,27 @@ async function entitySection() {
     cli('add', 'entity', 'vehicles', 'vin:text!,unique', '--parent', 'contacts'),
     cli('add', 'entity', 'plates', 'num:text!,unique', '--shared'),
     cli('add', 'entity', 'moves', 'qty:int!', '--parent', 'tools', '--shared', '--ledger'),
+    cli('add', 'entity', 'frames', 'vin:text:required:unique:global', '--parent', 'contacts'),
+    cli('add', 'entity', 'tickets', 'subject:text:required', 'contact:ref:contacts:required'),
+    cli('add', 'entity', 'memos', 'note:text', 'contact:ref:contacts:required', '--owner-from', 'creator'),
   ]
-  ok(adds.every((r) => r.status === 0) && ['visits', 'vehicles', 'plates', 'moves'].every((n) => existsSync(join(app, 'app', 'test', `${n}.test.ts`))), `add entity with datetime, ,unique, --shared --ledger writes the files and a test each (${adds.map((r) => r.stderr.trim()).join(' ')})`)
+  ok(adds.every((r) => r.status === 0) && ['visits', 'vehicles', 'plates', 'moves', 'frames', 'tickets', 'memos'].every((n) => existsSync(join(app, 'app', 'test', `${n}.test.ts`))), `add entity with datetime, ,unique, :unique:global, --shared --ledger, --owner-from writes the files and a test each (${adds.map((r) => r.stderr.trim()).join(' ')})`)
+  const entities = JSON.parse(readFileSync(join(app, 'crmrails.json'), 'utf8')).entities
+  const ticketsApiText = readFileSync(join(app, 'app', 'api', 'tickets.ts'), 'utf8')
+  const memosApiText = readFileSync(join(app, 'app', 'api', 'memos.ts'), 'utf8')
+  ok(
+    readFileSync(join(app, 'app', 'db', 'frames.ts'), 'utf8').includes("uniqueIndex('frames_vin').on(t.vin)") &&
+      readFileSync(join(app, 'app', 'db', 'vehicles.ts'), 'utf8').includes("uniqueIndex('vehicles_vin_owner').on(t.ownerId, t.vin)") &&
+      adds[4].stdout.includes('vin* text unique for all') &&
+      adds[4].stdout.includes('validFrame()'),
+    `:unique:global is one index over the whole table, :unique one per owner; the summary says which and where the test values live (${adds[4].stdout.trim()})`,
+  )
+  ok(
+    ticketsApiText.includes('const ownerId = ownerOfContact(user, data.contactId)') && entities.tickets.ownerFrom === 'contactId' && memosApiText.includes('ownerId: user.id') && !memosApiText.includes('ownerOfContact') && entities.memos.ownerFrom === null,
+    'a required link to an owned table decides the owner of a new row; --owner-from creator keeps whoever adds it',
+  )
+  const optionalOwner = cli('add', 'entity', 'pins', 'contact:ref:contacts', '--owner-from', 'contact')
+  ok(optionalOwner.status !== 0 && optionalOwner.stderr.includes('cannot decide the owner') && !existsSync(join(app, 'app', 'api', 'pins.ts')), `--owner-from refuses an optional link (${optionalOwner.stderr.trim()})`)
   const movesApi = readFileSync(join(app, 'app', 'api', 'moves.ts'), 'utf8')
   ok(!movesApi.includes('.patch(') && !movesApi.includes('.delete(') && !readFileSync(join(app, 'app', 'ui', 'pages', 'MoveCard.tsx'), 'utf8').includes('$patch'), 'a ledger has no PATCH or DELETE route and a read-only record page')
   ok(readFileSync(join(app, 'app', 'ui', 'pages', 'VisitCard.tsx'), 'utf8').includes('type="datetime-local"'), 'a datetime field is edited with datetime-local')
@@ -372,6 +419,23 @@ async function entitySection() {
   const movesBroken = JSON.parse(cli('check').stdout)
   ok(movesBroken.errors.some((e) => e.check === 'tests' && e.file?.includes('moves.test.ts') && e.message.includes('above zero')), `the generated ledger test catches a quantity of 0 (${JSON.stringify(movesBroken.errors.map((e) => e.message))})`)
   writeFileSync(join(app, 'app', 'api', 'moves.ts'), movesApi)
+
+  // Generated tests take their values from valid<Name>(n): a VIN format rule does not break them; a plate format
+  // they do not meet is fixed by changing that one function.
+  const framesApi = join(app, 'app', 'api', 'frames.ts')
+  const framesOriginal = edit(framesApi, 'vin: z.string().trim().min(1),', 'vin: z.string().trim().regex(/^[A-HJ-NPR-Z0-9]{17}$/),')
+  const vinRule = JSON.parse(cli('check').stdout)
+  ok(vinRule.ok && vinRule.tests.failed === 0, `a 17-character VIN rule leaves the generated tests green (${JSON.stringify(vinRule.errors.map((e) => e.message))})`)
+  writeFileSync(framesApi, framesOriginal)
+  const platesApi = join(app, 'app', 'api', 'plates.ts')
+  const platesTest = join(app, 'app', 'test', 'plates.test.ts')
+  const platesApiOriginal = edit(platesApi, 'num: z.string().trim().min(1),', 'num: z.string().trim().regex(/^[A-Z]-\\d+$/),')
+  const plateRule = JSON.parse(cli('check').stdout)
+  const platesTestOriginal = edit(platesTest, 'const validPlate = (n: number) => ({ num: `Test num ${n}` })', 'const validPlate = (n: number) => ({ num: `A-${n}` })')
+  const plateAdapted = JSON.parse(cli('check').stdout)
+  ok(plateRule.errors.some((e) => e.check === 'tests' && e.file?.includes('plates.test.ts')) && plateAdapted.ok, `a plate format the values miss fails the tests, and changing validPlate() alone makes them pass (${JSON.stringify(plateAdapted.errors.map((e) => e.message))})`)
+  writeFileSync(platesApi, platesApiOriginal)
+  writeFileSync(platesTest, platesTestOriginal)
 
   // A public route that hands a SHARED table (no owner) to visitors is a leak too, unless app/db marks it public-read.
   const dumpFile = join(app, 'app', 'api', 'platedump.ts')
@@ -429,11 +493,18 @@ async function entitySection() {
   const olga2 = (await mgr2('POST', '/contacts', { name: 'Olga Two' })).body
   ok((await mgr2('POST', '/vehicles', { vin: 'VIN-1', contactId: olga2.id })).status === 200, "another manager stores the same VIN: unique per owner, no signal about others' data")
   ok((await mgr('POST', '/plates', { num: 'A-1' })).status === 200 && (await mgr2('POST', '/plates', { num: 'A-1' })).status === 409, 'on a --shared table a duplicate is refused for everyone')
+  ok((await mgr('POST', '/frames', { vin: 'WVWZZZ1JZXW000001', contactId: mgrContact.id })).status === 200, 'a manager adds a frame with a VIN')
+  const globalDupe = await mgr2('POST', '/frames', { vin: 'WVWZZZ1JZXW000001', contactId: olga2.id })
+  ok(globalDupe.status === 409 && JSON.stringify(globalDupe.body) === JSON.stringify({ error: 'vin already exists' }), `:unique:global refuses another manager's duplicate and names only the field (${JSON.stringify(globalDupe.body)})`)
 
   const byAdmin = (await admin('POST', '/vehicles', { vin: 'ADM-1', contactId: mgrContact.id })).body
   ok(byAdmin.ownerId === mgrId, `a vehicle an admin adds to a manager's contact belongs to that manager (${byAdmin.ownerId} vs ${mgrId})`)
-  ok((await mgr('GET', '/vehicles')).body.some((v) => v.id === byAdmin.id) && (await mgr('GET', `/vehicles/${byAdmin.id}`)).status === 200, 'that manager sees it in the list and on its page')
+  ok((await mgr('GET', '/vehicles')).body.rows.some((v) => v.id === byAdmin.id) && (await mgr('GET', `/vehicles/${byAdmin.id}`)).status === 200, 'that manager sees it in the list and on its page')
   ok((await mgr2('GET', `/vehicles/${byAdmin.id}`)).status === 404, 'another manager gets 404 on it')
+  const ticket = (await admin('POST', '/tickets', { subject: 'Broken', contactId: mgrContact.id })).body
+  ok(ticket.ownerId === mgrId && (await mgr('GET', '/tickets')).body.rows.some((t) => t.id === ticket.id) && (await mgr2('GET', `/tickets/${ticket.id}`)).status === 404, `a ticket an admin adds through a required link (not --parent) belongs to the contact's manager (${JSON.stringify(ticket)})`)
+  const memo = (await admin('POST', '/memos', { contactId: mgrContact.id })).body
+  ok(memo.ownerId !== mgrId && (await mgr('GET', `/memos/${memo.id}`)).status === 404, `with --owner-from creator the admin's memo stays the admin's (${JSON.stringify(memo)})`)
 
   const bolt = (await admin('POST', '/tools', { title: 'Bolt', state: 'new' })).body
   const move = await admin('POST', '/moves', { qty: 2, toolId: bolt.id })
@@ -485,7 +556,7 @@ async function shipSection() {
     for (const name of ['One', 'Two', 'Three']) await live('POST', '/contacts', { name })
     const r2 = sh(scli('ship'))
     ok(r2.ok && r2.release && r2.release !== r1.release && (await health()).release === r2.release, `a second ship deploys a new release (${JSON.stringify(r2)})`)
-    ok((await live('GET', '/contacts')).body.length === 3 && existsSync(join(srv, 'backups', `pre-${r2.release}.db`)), 'the data survives the deploy and backups/pre-<id>.db was written')
+    ok((await live('GET', '/contacts')).body.total === 3 && existsSync(join(srv, 'backups', `pre-${r2.release}.db`)), 'the data survives the deploy and backups/pre-<id>.db was written')
 
     // A broken type stops the deploy before anything is uploaded.
     const homePath = join(sapp, 'app', 'ui', 'pages', 'Home.tsx')
@@ -645,7 +716,7 @@ async function crmSection() {
 
   // Leak probe on the generated CRM, and the flow test catching a move it should refuse.
   const dealsApi = join(capp, 'app', 'api', 'deals.ts')
-  const dealsOriginal = edit(dealsApi, '          visibleTo(user, deals.ownerId),\n', '')
+  const dealsOriginal = edit(dealsApi, '      visibleTo(user, deals.ownerId),\n', '')
   const leak = JSON.parse(ccli('check').stdout)
   ok(leak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.fix.includes('deals.ownerId')), `the deals list without visibleTo is flagged (${JSON.stringify(leak.errors.map((e) => e.message))})`)
   writeFileSync(dealsApi, dealsOriginal)
@@ -674,9 +745,9 @@ async function crmSection() {
     ok(ivan.id > 0 && ivan.companyId === mgrCo.id, 'manager creates a contact linked to own company')
     ok((await mgr('POST', '/contacts', { name: 'Sneaky', companyId: adminCo.id })).status === 404, "manager cannot link to admin's company")
     ok((await mgr('POST', '/contacts', { name: 'Bad', email: 'not-an-email' })).body.error?.includes('email'), 'invalid email gets a readable error')
-    const mgrCos = (await mgr('GET', '/companies')).body
+    const mgrCos = (await mgr('GET', '/companies')).body.rows
     ok(mgrCos.length === 1 && mgrCos[0].name === 'Mgr LLC', 'manager sees only own companies')
-    ok((await admin('GET', '/companies')).body.length === 2, 'admin sees all companies')
+    ok((await admin('GET', '/companies')).body.total === 2, 'admin sees all companies')
     ok((await mgr('DELETE', `/companies/${adminCo.id}`)).status === 404, "manager cannot delete admin's company")
     ok((await mgr2('GET', `/contacts/${ivan.id}`)).status === 404, "another manager gets 404 on the contact card")
 
@@ -687,7 +758,7 @@ async function crmSection() {
     ok((await mgr('GET', `/deals/${deal.id}`)).body.stage === 'won', 'the kanban moves lead → qualified → proposal → won')
     ok((await admin('PATCH', `/deals/${deal.id}`, { stage: 'lost' })).status === 200, "admin can move a manager's deal")
     ok((await mgr2('PATCH', `/deals/${deal.id}`, { stage: 'lead' })).status === 404, "another manager cannot move it")
-    ok((await mgr('GET', '/deals')).body[0].contactName === 'Ivan', 'deal list carries the contact name')
+    ok((await mgr('GET', '/deals')).body.rows[0].contactName === 'Ivan', 'deal list carries the contact name')
     ok((await mgr('POST', '/deals', { title: 'Sneaky deal', companyId: adminCo.id })).status === 404, "manager cannot link a deal to admin's company")
     ok((await mgr('GET', '/activity')).body.some((a) => a.entity === 'deal' && a.summary.includes('→ won')), 'activity log records the stage move')
     const history = (await mgr('GET', `/activity?entity=contact&entityId=${ivan.id}`)).body
@@ -697,13 +768,13 @@ async function crmSection() {
 
     // The public form: a visitor becomes a contact and a lead deal owned by the first admin.
     ok((await anon('POST', '/forms/contact-us', { name: 'Visitor One', email: 'v1@example.com', notes: 'call me' })).body.ok === true, 'anonymous visitor submits the public form')
-    const adminDeals = (await admin('GET', '/deals')).body
+    const adminDeals = (await admin('GET', '/deals')).body.rows
     ok(adminDeals.some((d) => d.title === 'Contact us: Visitor One' && d.stage === 'lead' && d.contactName === 'Visitor One'), 'the form creates a lead deal for the admin')
-    ok(!(await mgr('GET', '/deals')).body.some((d) => d.title.startsWith('Contact us')), 'a manager does not see web-form leads')
-    const visitor = (await admin('GET', '/contacts')).body.find((c) => c.name === 'Visitor One')
+    ok(!(await mgr('GET', '/deals')).body.rows.some((d) => d.title.startsWith('Contact us')), 'a manager does not see web-form leads')
+    const visitor = (await admin('GET', '/contacts')).body.rows.find((c) => c.name === 'Visitor One')
     ok((await mgr('GET', `/contacts/${visitor.id}`)).status === 404, "manager gets 404 on the admin's contact card")
     ok((await anon('POST', '/forms/contact-us', { name: 'Bot', email: 'b@example.com', website: 'spam.example' })).body.ok === true, 'honeypot submission is accepted silently')
-    ok(!(await admin('GET', '/contacts')).body.some((c) => c.name === 'Bot'), 'honeypot submission stores nothing')
+    ok(!(await admin('GET', '/contacts')).body.rows.some((c) => c.name === 'Bot'), 'honeypot submission stores nothing')
     ok((await anon('POST', '/forms/contact-us', { email: 'x@example.com' })).status === 400, 'a form without the required name is refused')
     await anon('POST', '/forms/contact-us', { name: 'Visitor 4', phone: '1' })
     await anon('POST', '/forms/contact-us', { name: 'Visitor 5', phone: '1' })
@@ -1053,10 +1124,21 @@ async function trySection() {
     passed.status === 0 && ['team', 'clients', 'cars', 'deals', 'moves', 'activity', 'form /#/request', 'pages'].every((n) => passed.stdout.includes(`✓ ${n}: `)) && passed.stdout.trim().endsWith('all passed') && !still && !existsSync(join(tapp, 'data.db')),
     `try passes, stops the server and leaves data.db alone (${passed.stdout.trim()})`,
   )
+  ok(
+    ents.cars.ownerFrom === 'clientId' && /✓ cars: .*lists \(a page, a search by make\).*empty PATCH 400.*a row the admin links to A's clients is A's/.test(passed.stdout),
+    `try pages and searches the list, sends an empty PATCH, and checks that an admin's car on A's client is A's (${passed.stdout.split('\n').find((l) => l.includes('cars:'))})`,
+  )
+
+  // An admin's car on manager A's client that stays the admin's: A cannot see it, try says so.
+  const carsApiPath = join(tapp, 'app', 'api', 'cars.ts')
+  const carsOwned = edit(carsApiPath, '.values({ ...data, ownerId })', '.values({ ...data, ownerId: user.id })')
+  const lost = tcli('try')
+  ok(lost.status === 1 && lost.stdout.includes("a row the admin linked to manager A's clients row is not visible to A") && lost.stdout.includes('app/api/cars.ts: take ownerId from the clients row'), `try fails when a row the admin links to A's client is not A's (${lost.stdout.trim()})`)
+  writeFileSync(carsApiPath, carsOwned)
 
   // A leak: the list forgets the owner filter.
   const carsApi = join(tapp, 'app', 'api', 'cars.ts')
-  const carsOriginal = edit(carsApi, '          visibleTo(user, cars.ownerId),\n', '')
+  const carsOriginal = edit(carsApi, '      visibleTo(user, cars.ownerId),\n', '')
   const leak = tcli('try')
   ok(leak.status === 1 && leak.stdout.includes('✗ cars:') && leak.stdout.includes("GET /api/cars as manager B: lists manager A's row") && leak.stdout.includes('visibleTo(user, cars.ownerId)') && leak.stdout.trim().endsWith('1 failed'), `try fails on a list that shows another manager's rows, and says where (${leak.stdout.trim()})`)
   writeFileSync(carsApi, carsOriginal)
@@ -1086,4 +1168,11 @@ async function trySection() {
   ok(drift.status === 1 && drift.stdout.includes('run bunx crmrails db'), `try names crmrails db when a column has no migration (${drift.stdout.trim().split('\n').slice(-3).join(' | ')})`)
   writeFileSync(clientsDb, clientsDbOriginal)
   ok(tcli('try').status === 0, 'try passes again once everything is put back')
+
+  // An app made before Pager existed gets it in app/ui/kit.tsx with its next entity.
+  const kit = join(tapp, 'app', 'ui', 'kit.tsx')
+  writeFileSync(kit, readFileSync(kit, 'utf8').replace(/\n\/\*\* Page through a list[\s\S]*?\n}\n/, '\n'))
+  const older = tcli('add', 'entity', 'memos', 'note:text:required')
+  const pagerBack = JSON.parse(tcli('check').stdout)
+  ok(older.stdout.includes('app/ui/kit.tsx: added Pager') && (readFileSync(kit, 'utf8').match(/export function Pager/g) ?? []).length === 1 && pagerBack.ok, `add entity puts Pager back into an older kit.tsx and the app stays green (${older.stdout.split('\n').find((l) => l.includes('Pager'))} ${JSON.stringify(pagerBack.errors)})`)
 }

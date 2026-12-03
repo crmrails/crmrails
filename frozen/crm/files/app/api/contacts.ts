@@ -40,7 +40,8 @@ export const contactRoutes = new Hono<Env>()
     logActivity(user, 'contact', row.id, 'created', row.name)
     return c.json(row)
   })
-  .patch('/:id', body(input.partial()), (c) => {
+  // An empty body answers 400; drizzle cannot update a row with no columns.
+  .patch('/:id', body(input.partial().refine((d) => Object.keys(d).length > 0, 'nothing to change: send at least one field')), (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
     const data = c.req.valid('json')
