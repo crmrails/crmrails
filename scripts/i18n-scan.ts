@@ -1,5 +1,5 @@
 // Text people see must go through t() (app/i18n.ts). Run by scripts/smoke.mjs:  bun scripts/i18n-scan.ts [dir...]
-// Scans the UI of template/base and packs/*/files: every .tsx/.ts under app/ui, transpiled by Bun so JSX
+// Scans the UI of template/base, template/activity and frozen/*/files: every .tsx/.ts under app/ui, transpiled by Bun so JSX
 // becomes plain objects. A string with letters that is a JSX text child, or the value of title / label /
 // placeholder / empty / alt, and is not inside a call (t('…')), is reported. Also checks pack.json inserts.
 // Prints JSON: [{ file, text }]; exit code 1 when anything is found.
@@ -79,7 +79,9 @@ const transpiler = new Bun.Transpiler({ loader: 'tsx', target: 'browser' })
 const problems: { file: string; text: string }[] = []
 // With folders as arguments, only those are scanned (the smoke test checks that a bad file is caught).
 const only = process.argv.slice(2)
-const uiDirs = only.length ? only : [join(root, 'template', 'base', 'app', 'ui'), ...readdirSync(join(root, 'packs')).map((p) => join(root, 'packs', p, 'files', 'app', 'ui'))]
+const uiDirs = only.length
+  ? only
+  : [join(root, 'template', 'base', 'app', 'ui'), join(root, 'template', 'activity', 'app', 'ui'), ...readdirSync(join(root, 'frozen')).map((p) => join(root, 'frozen', p, 'files', 'app', 'ui'))]
 for (const file of uiDirs.flatMap(files)) {
   let code = ''
   try {
@@ -93,13 +95,13 @@ for (const file of uiDirs.flatMap(files)) {
   }
 }
 // Lines packs insert into pages (pages.ts entries, contact tabs).
-for (const pack of only.length ? [] : readdirSync(join(root, 'packs'))) {
-  const path = join(root, 'packs', pack, 'pack.json')
+for (const pack of only.length ? [] : readdirSync(join(root, 'frozen'))) {
+  const path = join(root, 'frozen', pack, 'pack.json')
   if (!existsSync(path)) continue
   for (const ins of JSON.parse(readFileSync(path, 'utf8')).inserts ?? []) {
     if (!String(ins.file).startsWith('app/ui')) continue
     for (const m of String(ins.line).matchAll(/\b(title|label|placeholder|empty):\s*(['"`])((?:\\.|(?!\2).)*)\2/g)) {
-      if (LETTERS.test(m[3])) problems.push({ file: `packs/${pack}/pack.json`, text: m[3] })
+      if (LETTERS.test(m[3])) problems.push({ file: `frozen/${pack}/pack.json`, text: m[3] })
     }
   }
 }

@@ -1,0 +1,290 @@
+// crmrails add form <plural> [field ...] [--path <url>] [--title <label>] [--also <plural>] [--assign first-admin|round-robin]
+// A public page and a rate-limited public endpoint that create a row of an entity made by `crmrails add entity`
+// (and, with --also, a linked row of a second entity), owned by a person picked with app/api/_assign.ts.
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { findRoot, loadConfig } from '../lib/project.mjs'
+import { insertAtMarker } from '../lib/packs.mjs'
+import { takeSnapshot } from './snapshot.mjs'
+import { ensureActivity, labelOf, lit, localeKeys, sampleOf, tr, used } from './entity.mjs'
+
+const USAGE = `usage: crmrails add form <plural> [field ...] [--path <url>] [--title <label>] [--also <plural>] [--assign first-admin|round-robin]
+  fields: which fields of <plural> visitors fill in (default: all its text, email, number, date and choice fields)
+  --also <plural>: also create one row of that entity, linked to the new row (e.g. a lead deal for a new contact)
+  example: crmrails add form contacts name email phone --path contact-us --title "Contact us" --also deals`
+
+const FORM_TYPES = new Set(['text', 'email', 'int', 'money', 'date', 'datetime', 'enum', 'bool'])
+const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
+const camel = (s) => s.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())
+
+function parseArgs(argv) {
+  const out = { plural: null, names: [], path: null, title: null, also: null, assign: 'first-admin' }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    const opt = a.match(/^--([a-z]+)/)?.[1]
+    if (!opt) {
+      if (!out.plural) out.plural = a
+      else out.names.push(a)
+      continue
+    }
+    if (!['path', 'title', 'also', 'assign'].includes(opt)) throw new Error(`unknown option ${a}\n${USAGE}`)
+    out[opt] = a.includes('=') ? a.slice(opt.length + 3) : argv[++i]
+  }
+  if (!out.plural) throw new Error(USAGE)
+  if (!['first-admin', 'round-robin'].includes(out.assign)) throw new Error('--assign is first-admin or round-robin')
+  return out
+}
+
+export async function addForm(argv, { root = findRoot(), snapshot = true, quiet = false } = {}) {
+  const opts = parseArgs(argv)
+  const config = loadConfig(root)
+  const entity = config.entities?.[opts.plural]
+  if (!entity) throw new Error(`add form works on entities made by crmrails add entity; "${opts.plural}" is not one (have: ${Object.keys(config.entities ?? {}).join(', ') || 'none'})`)
+  if (entity.ledger) throw new Error(`${opts.plural} is a ledger; a public form on it is not generated`)
+  if (entity.parent) throw new Error(`${opts.plural} needs a ${entity.parent} row (--parent); a visitor cannot pick one, so no form is generated`)
+  const blocking = entity.fields.filter((f) => f.type === 'ref' && f.required)
+  if (blocking.length) throw new Error(`${opts.plural} has a required link (${blocking.map((f) => f.name).join(', ')}); a visitor cannot pick one`)
+  const fields = opts.names.length
+    ? opts.names.map((n) => {
+        const f = entity.fields.find((x) => x.name === n)
+        if (!f) throw new Error(`${opts.plural} has no field "${n}" (fields: ${entity.fields.map((x) => x.name).join(', ')})`)
+        if (!FORM_TYPES.has(f.type)) throw new Error(`"${n}" is a ${f.type} field; a visitor cannot fill it in`)
+        return f
+      })
+    : entity.fields.filter((f) => FORM_TYPES.has(f.type))
+  const missing = entity.fields.filter((f) => f.required && f.type !== 'status' && f.type !== 'bool' && !fields.includes(f))
+  if (missing.length) throw new Error(`${missing.map((f) => f.name).join(', ')} ${missing.length > 1 ? 'are' : 'is'} required; add ${missing.length > 1 ? 'them' : 'it'} to the form`)
+  const singular = entity.singular
+  const path = opts.path ?? `new-${singular.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()}`
+  if (!/^[a-z][a-z0-9-]*$/.test(path)) throw new Error(`--path "${path}": lowercase letters, digits and -, e.g. contact-us`)
+  const title = opts.title ?? `New ${singular}`
+  const Comp = pascal(camel(path))
+  const router = `${camel(path)}Form`
+  const ownerKey = entity.shared ? 'createdBy' : 'ownerId'
+
+  // --also: a second row linked to the new one, e.g. a deal for a new contact.
+  let also = null
+  if (opts.also) {
+    const other = config.entities?.[opts.also]
+    if (!other) throw new Error(`--also ${opts.also}: not an entity made by crmrails add entity`)
+    const link = other.parent === opts.plural ? { key: `${singular}Id` } : other.fields.find((f) => f.type === 'ref' && f.ref === opts.plural)
+    if (!link) throw new Error(`--also ${opts.also}: it has no link to ${opts.plural}; add a field like ${singular}:ref(${opts.plural})`)
+    const labelKey = other.label
+    const stuck = other.fields.filter((f) => f.required && f.type !== 'status' && f.type !== 'bool' && f.key !== labelKey && f.key !== link.key)
+    if (stuck.length) throw new Error(`--also ${opts.also}: ${stuck.map((f) => f.name).join(', ')} must be filled and the form cannot know it; make it optional`)
+    if (other.parent && other.parent !== opts.plural) throw new Error(`--also ${opts.also}: it needs a ${other.parent} row`)
+    also = { plural: opts.also, singular: other.singular, linkKey: link.key, labelKey, ownerKey: other.shared ? 'createdBy' : 'ownerId' }
+  }
+  const files = [`app/api/form-${path}.ts`, `app/ui/pages/${Comp}.tsx`, `app/test/form-${path}.test.ts`]
+  const taken = files.filter((f) => existsSync(join(root, f)))
+  if (taken.length) throw new Error(`a form at ${path} exists (${taken.join(', ')}); pick another --path`)
+
+  const snap = snapshot ? takeSnapshot(root, `before add form ${path}`) : null
+  const logFrom = ensureActivity(root).from
+  const label = entity.label && fields.some((f) => f.key === entity.label) ? `row.${entity.label}` : null
+  const summary = label ? `\`${title}: \${${label}}\`` : lit(title)
+
+  // ---- endpoint
+  const zod = (f) => {
+    const base = {
+      text: f.required ? 'z.string().trim().min(1).max(2000)' : 'z.string().trim().max(2000)',
+      email: 'z.email().max(200)',
+      int: 'z.number().int()',
+      money: 'z.number().int().min(0)',
+      date: 'z.coerce.date()',
+      datetime: 'z.coerce.date()',
+      enum: `z.enum(${constOf(singular, f)})`,
+      bool: 'z.boolean()',
+    }[f.type]
+    return f.required ? base : `${base}.nullable().optional()`
+  }
+  const A = []
+  A.push(`const form = z.object({`)
+  for (const f of fields) A.push(`  ${f.key}: ${zod(f)},`)
+  A.push(`  website: z.string().optional(), // honeypot: hidden in the page, only bots fill it`)
+  A.push(`})`)
+  A.push('')
+  A.push(`export const ${router} = new Hono().post('/', rateLimit({ max: 5, windowSec: 600 }), body(form), (c) => {`)
+  A.push(`  const { website, ...data } = c.req.valid('json')`)
+  A.push(`  if (website) return c.json({ ok: true }) // a bot: pretend success, store nothing`)
+  A.push(`  if (!db.select({ id: users.id }).from(users).get()) return c.json({ ok: false })`)
+  A.push(`  const owner = pickAssignee(assignMode(process.env.FORM_ASSIGN, '${opts.assign}'), { ownerColumn: ${opts.plural}.${ownerKey} })`)
+  A.push(`  db.transaction((tx) => {`)
+  A.push(`    const row = tx`)
+  A.push(`      .insert(${opts.plural})`)
+  A.push(`      .values({ ...data, ${ownerKey}: owner.id })`)
+  A.push(`      .returning()`)
+  A.push(`      .get()`)
+  A.push(`    logActivity(owner, '${singular}', row.id, 'created', ${summary})`)
+  if (also) {
+    const values = [...(also.labelKey ? [`${also.labelKey}: ${summary}`] : []), `${also.linkKey}: row.id`, `${also.ownerKey}: owner.id`]
+    A.push(`    const ${also.singular} = tx`)
+    A.push(`      .insert(${also.plural})`)
+    A.push(`      .values({ ${values.join(', ')} })`)
+    A.push(`      .returning()`)
+    A.push(`      .get()`)
+    A.push(`    logActivity(owner, '${also.singular}', ${also.singular}.id, 'created', ${summary})`)
+  }
+  A.push(`  })`)
+  A.push(`  return c.json({ ok: true })`)
+  A.push(`})`)
+  const apiCode = A.join('\n')
+  const enums = fields.filter((f) => f.type === 'enum').map((f) => constOf(singular, f))
+  const apiHead = [
+    `// crmrails:public — the form at /#/${path}: a visitor's request becomes a ${singular}${also ? ` and a ${also.singular}` : ''}. Generated by \`crmrails add form\`.`,
+    `// Owner: FORM_ASSIGN = first-admin | round-robin (app/api/_assign.ts), '${opts.assign}' when unset. Rate-limited per IP;`,
+    `// answers { ok } only, so a visitor never reads data back.`,
+    `import { Hono } from 'hono'`,
+    `import { z } from 'zod'`,
+    `import { db } from '../db/client'`,
+    `import { ${[opts.plural, ...(also ? [also.plural] : []), 'users', ...enums].join(', ')} } from '../db/schema'`,
+    `import { assignMode, pickAssignee } from './_assign'`,
+    `import { rateLimit } from './_guard'`,
+    `import { body } from './_validate'`,
+    `import { logActivity } from '${logFrom}'`,
+  ]
+
+  // ---- page
+  const init = fields.map((f) => (f.type === 'bool' ? `${f.name}: false` : f.type === 'enum' ? `${f.name}: ${f.required ? `${constOf(singular, f)}[0]` : "''"} as string` : `${f.name}: ''`))
+  const json = fields.map((f) => {
+    const k = `f.${f.name}`
+    const v = {
+      text: f.required ? k : `${k} || null`,
+      email: f.required ? k : `${k} || null`,
+      int: f.required ? `Number(${k})` : `${k} === '' ? null : Number(${k})`,
+      money: f.required ? `Math.round(Number(${k}) * 100)` : `${k} === '' ? null : Math.round(Number(${k}) * 100)`,
+      date: f.required ? k : `${k} || null`,
+      datetime: f.required ? `new Date(${k}).toISOString()` : `${k} ? new Date(${k}).toISOString() : null`,
+      enum: f.required ? `${k} as (typeof ${constOf(singular, f)})[number]` : `(${k} || null) as (typeof ${constOf(singular, f)})[number] | null`,
+      bool: k,
+    }[f.type]
+    return `${f.key}: ${v}`
+  })
+  const inputs = fields.map((f) => {
+    const req = f.required ? ' required' : ''
+    let input
+    if (f.type === 'bool') input = `<input type="checkbox" checked={form.${f.name}} onChange={(e) => setForm({ ...form, ${f.name}: e.target.checked })} />`
+    else if (f.type === 'enum') input = `<Select value={form.${f.name}} onChange={set('${f.name}')} options={[${f.required ? '' : "{ value: '', label: '—' }, "}...${constOf(singular, f)}.map((v) => ({ value: v, label: t(v) }))]} />`
+    else {
+      const type = { text: '', email: ' type="email"', int: ' type="number" step="1"', money: ' type="number" step="0.01" min="0"', date: ' type="date"', datetime: ' type="datetime-local"' }[f.type]
+      input = `<Input${type} value={form.${f.name}} onChange={set('${f.name}')}${req} />`
+    }
+    return `        <Field label={${tr(labelOf(f))}}>\n          ${input}\n        </Field>`
+  })
+  const P = []
+  P.push(`const empty = { ${[...init, "website: ''"].join(', ')} }`)
+  P.push('')
+  P.push(`export function ${Comp}() {`)
+  P.push(`  const [form, setForm] = useState(empty)`)
+  P.push(`  const [sent, setSent] = useState(false)`)
+  P.push(`  const send = useAction(async () => {`)
+  P.push(`    const f = form`)
+  P.push(`    const r = await call(client.api.forms[${lit(path)}].$post({ json: { ${[...json, 'website: f.website'].join(', ')} } }))`)
+  P.push(`    if (!r.ok) throw new Error(t('The form is not open yet'))`)
+  P.push(`    setSent(true)`)
+  P.push(`    setForm(empty)`)
+  P.push(`  })`)
+  P.push(`  const submit = (e: FormEvent) => {`)
+  P.push(`    e.preventDefault()`)
+  P.push(`    send.run()`)
+  P.push(`  }`)
+  P.push(`  const set = (k: keyof typeof empty) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })`)
+  P.push('')
+  P.push(`  if (sent) {`)
+  P.push(`    return (`)
+  P.push(`      <Card title={t('Thank you!')}>`)
+  P.push(`        <p>{t('We got your request and will contact you soon.')}</p>`)
+  P.push(`      </Card>`)
+  P.push(`    )`)
+  P.push(`  }`)
+  P.push(`  return (`)
+  P.push(`    <Card title={${tr(title)}}>`)
+  P.push(`      <form onSubmit={submit} className="stack">`)
+  P.push(...inputs)
+  P.push(`        {/* Honeypot: invisible to people; bots fill it and are ignored. */}`)
+  P.push(`        <input name="website" value={form.website} onChange={set('website')} tabIndex={-1} autoComplete="off" style={{ position: 'absolute', left: '-9999px' }} aria-hidden="true" />`)
+  P.push(`        <ErrorText error={send.error} />`)
+  P.push(`        <Button disabled={send.busy}>{t('Send')}</Button>`)
+  P.push(`      </form>`)
+  P.push(`    </Card>`)
+  P.push(`  )`)
+  P.push(`}`)
+  const pageCode = P.join('\n')
+  const pageHead = [
+    `// Public page /#/${path}: no sign-in, no navigation. Generated by \`crmrails add form\`; the endpoint is app/api/form-${path}.ts.`,
+    `import { useState, type FormEvent } from 'react'`,
+    `import { client, call } from '../api'`,
+    `import { ${used(pageCode, ['Button', 'Card', 'ErrorText', 'Field', 'Input', 'Select', 'useAction']).join(', ')} } from '../kit'`,
+    `import { t } from '../../i18n'`,
+    ...(enums.length ? [`import { ${enums.join(', ')} } from '../../db/${opts.plural}'`] : []),
+  ]
+
+  // ---- test
+  const sample = `{ ${fields.filter((f) => f.required || f.unique).map((f) => `${f.key}: ${sampleOf(f, 1)}`).join(', ')} }`
+  const url = `/forms/${path}`
+  const T = []
+  T.push(`const visitor = ${sample}`)
+  T.push(`const newest = () => db.select().from(${opts.plural}).orderBy(desc(${opts.plural}.id)).get()`)
+  T.push('')
+  T.push(`test('a visitor sends the form; ${opts.assign === 'first-admin' ? 'an admin owns the new row' : 'a team member owns the new row'}, other managers do not see it', async () => {`)
+  T.push(`  as('admin')`)
+  T.push(`  const b = as('manager')`)
+  T.push(`  expect((await anon().request('POST', '${url}', visitor)).body).toEqual({ ok: true })`)
+  T.push(`  const row = newest()!`)
+  T.push(`  const owner = db.select().from(users).where(eq(users.id, row.${ownerKey})).get()!`)
+  if (opts.assign === 'first-admin') T.push(`  expect(owner.role).toBe('admin')`)
+  else T.push(`  expect(owner.id).toBeGreaterThan(0)`)
+  if (!entity.shared) T.push(`  expect((await b.request('GET', \`/${opts.plural}/\${row.id}\`)).status).toBe(404)`)
+  if (also) T.push(`  expect(db.select().from(${also.plural}).where(eq(${also.plural}.${also.linkKey}, row.id)).get()?.${also.ownerKey}).toBe(owner.id)`)
+  T.push(`})`)
+  T.push('')
+  T.push(`test('a bot that fills the hidden field gets ok and stores nothing', async () => {`)
+  T.push(`  as('admin')`)
+  T.push(`  const before = newest()?.id`)
+  T.push(`  expect((await anon().request('POST', '${url}', { ...visitor, website: 'spam.example' })).body).toEqual({ ok: true })`)
+  T.push(`  expect(newest()?.id).toBe(before)`)
+  T.push(`})`)
+  T.push('')
+  T.push(`test('one address is rate-limited after 5 sends in 10 minutes', async () => {`)
+  T.push(`  as('admin')`)
+  T.push(`  let last = 0`)
+  T.push(`  for (let i = 0; i < 6; i++) last = (await anon({ ip: '203.0.113.9' }).request('POST', '${url}', visitor)).status`)
+  T.push(`  expect(last).toBe(429)`)
+  T.push(`})`)
+  const testCode = T.join('\n')
+  const testHead = [
+    `// The public form at /#/${path}: tests written by \`crmrails add form\`. crmrails check runs them.`,
+    `import { expect, test } from 'bun:test'`,
+    `import { ${used(testCode, ['desc', 'eq']).join(', ')} } from 'drizzle-orm'`,
+    `import { db } from '../db/client'`,
+    `import { ${[opts.plural, ...(also ? [also.plural] : []), 'users'].join(', ')} } from '../db/schema'`,
+    `import { anon, as } from './harness'`,
+  ]
+
+  writeFileSync(join(root, files[0]), `${apiHead.join('\n')}\n\n${apiCode}\n`)
+  writeFileSync(join(root, files[1]), `${pageHead.join('\n')}\n\n${pageCode}\n`)
+  writeFileSync(join(root, files[2]), `${testHead.join('\n')}\n\n${testCode}\n`)
+  for (const ins of [
+    { file: 'app/api/index.ts', marker: 'imports', line: `import { ${router} } from './form-${path}'` },
+    { file: 'app/api/index.ts', marker: 'routes', line: `.route('/forms/${path}', ${router})` },
+    { file: 'app/ui/pages.ts', marker: 'page-imports', line: `import { ${Comp} } from './pages/${Comp}'` },
+    { file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/${path}', title: ${tr(title)}, component: ${Comp}, public: true },` },
+  ]) {
+    insertAtMarker(root, ins)
+  }
+  if (config.lang === 'ru' && !/[^\x00-\x7f]/.test(title) && !localeKeys(root).has(title)) {
+    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(title)}: ${lit(title)}, // TODO translate` })
+  }
+  const out = [`added public form /#/${path} → POST /api/forms/${path} creates ${opts.plural}${also ? ` + ${also.plural}` : ''} (owner: ${opts.assign}; FORM_ASSIGN overrides; 5 sends / 10 min per IP)`]
+  out.push(`files: ${files.join(' ')}`)
+  if (snap) out.push(`snapshot: ${snap}`)
+  out.push('next: bunx crmrails check')
+  if (!quiet) console.log(out.join('\n'))
+  return 0
+}
+
+/** The constant `crmrails add entity` named the values of an enum field: DEAL_STAGE. */
+function constOf(singular, f) {
+  const snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase()
+  return `${snake(singular)}_${snake(f.name)}`
+}

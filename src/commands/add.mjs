@@ -9,14 +9,16 @@ export function listPacks() {
   try {
     installed = loadConfig(findRoot()).packs
   } catch {}
+  console.log('Frozen packs (kept, not developed; install with: crmrails add <pack> --frozen):')
   for (const p of availablePacks()) {
     console.log(`${installed.includes(p.name) ? '*' : ' '} ${p.name.padEnd(10)} ${p.description}`)
   }
   return 0
 }
 
-export async function add(name) {
-  if (!name) throw new Error('usage: crmrails add <pack>   (list: crmrails packs)')
+export async function add(name, { frozen = false } = {}) {
+  if (!name) throw new Error('usage: crmrails add entity|form ...   (see crmrails help)')
+  if (!frozen) throw new Error(`"${name}" is not a generator. Generators: add entity, add form. Frozen packs (old hand-written code) install only with --frozen`)
   const root = findRoot()
   if (loadConfig(root).packs.includes(name)) {
     console.log(`${name} is already installed`)

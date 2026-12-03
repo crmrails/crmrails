@@ -8,5 +8,6 @@ import { Team } from './pages/Team'
 export const pages: Page[] = [
   { path: '/', title: t('Home'), component: Home },
   // crmrails:pages
+  // crmrails:pages-end
   { path: '/team', title: t('Team'), component: Team, role: 'admin' },
 ]

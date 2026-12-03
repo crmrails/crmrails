@@ -303,7 +303,7 @@ export function runCheck(root) {
   if (!bun) warnings.push({ check: 'probe', message: 'bun is not installed: routes were not called, only a text check for requireUser/requireRole ran; tests did not run' })
   const result = {
     ok: errors.length === 0,
-    packs: config.packs,
+    ...(config.packs.length ? { packs: config.packs } : {}),
     errors: errors.slice(0, MAX_ERRORS),
     warnings,
     probe: probe?.stats ? { ran: true, ...probe.stats } : { ran: false },
@@ -324,7 +324,8 @@ export async function check({ pretty = false } = {}) {
       console.log(`✗ [${e.check}] ${e.file ?? ''}${e.line ? ':' + e.line : ''} ${e.message}${e.fix ? `\n    fix: ${e.fix}` : ''}`)
     }
   } else {
-    console.log(JSON.stringify(result, null, 2))
+    // One line: an agent reads this after every change, so indentation is tokens spent for nothing.
+    console.log(JSON.stringify(result))
   }
   return result.ok ? 0 : 1
 }

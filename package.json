@@ -1,7 +1,7 @@
 {
   "name": "crmrails",
   "version": "0.2.0",
-  "description": "AI-first TypeScript framework for CRMs, admin panels and internal tools. One command gives a working app (login, roles, contacts, companies, deals kanban, CSV, activity log, public lead form); AI agents extend it by following the generated AGENTS.md.",
+  "description": "AI-first TypeScript framework for business apps (CRM, warehouse, booking, helpdesk). An empty app with sign-in and roles; AI agents assemble the rest with generators and verify it with crmrails check.",
   "type": "module",
   "bin": {
     "crmrails": "bin/crmrails.mjs"
@@ -10,7 +10,7 @@
     "bin",
     "src",
     "template",
-    "packs",
+    "frozen",
     "llms.txt",
     "README.md",
     "LICENSE"

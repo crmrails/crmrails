@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// End-to-end smoke test: create an app from this checkout, check it, run it, exercise the CRM over HTTP.
+// End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|ship|i18n runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -102,10 +102,14 @@ function lastJson(text) {
 }
 
 let admin, mgr, mgr2, anon, mgrContact
+// The generated rules an agent reads on every turn; the old base + crm rules were 15.5 KB.
+const AGENTS_MAX_BYTES = 6500
 
 try {
   if (runs('main')) await mainSection()
   if (runs('entity')) await entitySection()
+  if (runs('crm')) await crmSection()
+  if (runs('frozen')) await frozenSection()
   if (runs('ship')) await shipSection()
   if (runs('i18n')) await i18nSection()
 } catch (e) {
@@ -120,84 +124,43 @@ try {
 console.log(failures ? `\n${failures} failed` : '\nall passed')
 process.exit(failures ? 1 : 0)
 
+/** Replace `from` in a file; fails loudly when the generated code no longer has it, so a test never breaks nothing. */
+function edit(path, from, to) {
+  const text = readFileSync(path, 'utf8')
+  if (!text.includes(from)) throw new Error(`smoke: ${path} has no ${JSON.stringify(from)}`)
+  writeFileSync(path, text.replace(from, to))
+  return text
+}
+
+
 async function mainSection() {
   const created = spawnSync('node', [CLI, 'create', 'app'], { cwd: work, encoding: 'utf8' })
   ok(created.status === 0, 'create app')
+  const tables = readdirSync(join(app, 'app', 'db')).sort().join()
+  const pages = readdirSync(join(app, 'app', 'ui', 'pages')).sort().join()
+  ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Home.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages (${tables}; ${pages})`)
+  const agents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
+  ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain rules`)
   const t0 = Date.now()
-  const check = JSON.parse(cli('check').stdout)
+  const raw = cli('check').stdout
+  const check = JSON.parse(raw)
   const checkSeconds = (Date.now() - t0) / 1000
-  ok(check.ok, `fresh app passes check ${check.ok ? '' : JSON.stringify(check.errors)}`)
-  ok(check.probe?.ran && check.probe.seeded.includes('contacts') && check.tests?.ran && check.tests.passed >= 3 && check.tests.failed === 0, `check ran the route probe and the crm tests (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
+  ok(check.ok && raw.trim().split('\n').length === 1, `fresh app passes check, one line of JSON ${check.ok ? '' : JSON.stringify(check.errors)}`)
+  ok(check.probe?.ran && check.probe.seeded.length === 0 && !check.tests.ran, `check ran the route probe; nothing to seed, no tests yet (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
   ok(checkSeconds < 20, `check on a fresh app takes under 20 s (${checkSeconds.toFixed(1)} s)`)
 
   await startServer()
   admin = session()
   mgr = session()
   anon = session()
-
-  ok((await anon('GET', '/contacts')).status === 401, 'anonymous cannot read contacts')
+  ok((await anon('GET', '/users/names')).status === 401, 'anonymous cannot read the team')
   ok((await admin('POST', '/auth/setup', { email: 'admin@example.com', password: 'secret123', name: 'Admin' })).status === 200, 'first account becomes admin')
   ok((await anon('POST', '/auth/setup', { email: 'x@example.com', password: 'secret123', name: 'X' })).status === 403, 'setup closed after first account')
   ok((await admin('POST', '/users', { email: 'mgr@example.com', password: 'secret123', name: 'Mgr', role: 'manager' })).status === 200, 'admin adds a manager')
   ok((await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })).status === 200, 'manager signs in')
   ok((await mgr('GET', '/users')).status === 403, 'manager cannot manage the team')
-
-  const adminCo = (await admin('POST', '/companies', { name: 'Admin Corp' })).body
-  const mgrCo = (await mgr('POST', '/companies', { name: 'Mgr LLC' })).body
-  mgrContact = (await mgr('POST', '/contacts', { name: 'Ivan', email: 'ivan@example.com', companyId: mgrCo.id })).body
-  ok(mgrContact.id > 0, 'manager creates a contact linked to own company')
-  ok((await mgr('POST', '/contacts', { name: 'Sneaky', companyId: adminCo.id })).status === 404, "manager cannot link to admin's company")
-  ok((await mgr('POST', '/contacts', { name: 'Bad', email: 'not-an-email' })).body.error?.includes('email'), 'invalid email gets a readable error')
-
-  const mgrCos = (await mgr('GET', '/companies')).body
-  ok(mgrCos.length === 1 && mgrCos[0].name === 'Mgr LLC', 'manager sees only own companies')
-  ok((await admin('GET', '/companies')).body.length === 2, 'admin sees all companies')
-  ok((await mgr('DELETE', `/companies/${adminCo.id}`)).status === 404, "manager cannot delete admin's company")
-
-  const deal = (await mgr('POST', '/deals', { title: 'Big deal', amountCents: 150000, contactId: mgrContact.id })).body
-  ok(deal.stage === 'lead', 'deal starts as lead')
-  const moved = (await mgr('PATCH', `/deals/${deal.id}`, { stage: 'won' })).body
-  ok(moved.stage === 'won', 'deal moves to won')
-  ok((await admin('PATCH', `/deals/${deal.id}`, { stage: 'lost' })).status === 200, "admin can edit manager's deal")
-  const deals = (await mgr('GET', '/deals')).body
-  ok(deals[0].contactName === 'Ivan', 'deal list carries contact name')
-
-  const csv = 'name;email;company;notes\r\n"Petrov, Pyotr";p@example.com;ООО Ромашка;"says ""hi"""\r\nAnna;;ооо ромашка;=cmd\r\n;;nobody;\r\n'
-  const imp = (await mgr('POST', '/contacts/import', { csv })).body
-  ok(imp.imported === 2 && imp.skipped === 1, `CSV import with ; and quotes (${JSON.stringify(imp)})`)
-  const cos = (await mgr('GET', '/companies')).body
-  ok(cos.filter((c) => c.name.toLowerCase() === 'ооо ромашка').length === 1, 'Cyrillic company matched case-insensitively, not duplicated')
-  const exported = (await mgr('GET', '/contacts/export.csv')).body
-  ok(typeof exported === 'string' && exported.includes('"Petrov, Pyotr"') && exported.includes("'=cmd"), 'CSV export quotes commas and neutralises formulas')
-
-  const log = (await mgr('GET', '/activity')).body
-  ok(log.some((a) => a.summary.includes('→ won')), 'activity log records the stage move')
-  ok((await admin('DELETE', `/users/${(await admin('GET', '/users')).body.find((u) => u.role === 'manager').id}`)).status === 409, 'cannot delete a user who still owns records')
-
-  // Public lead form: anonymous visitor → contact + lead deal owned by the first admin.
-  ok((await anon('POST', '/leads', { name: 'Visitor One', email: 'v1@example.com', message: 'call me' })).body.ok === true, 'anonymous visitor submits the public form')
-  const adminDeals = (await admin('GET', '/deals')).body
-  ok(adminDeals.some((d) => d.title === 'Web form: Visitor One' && d.stage === 'lead' && d.contactName === 'Visitor One'), 'form creates a lead deal for the admin')
-  ok(!(await mgr('GET', '/deals')).body.some((d) => d.title.startsWith('Web form')), 'manager does not see web-form leads')
-  ok((await anon('POST', '/leads', { name: 'Bot', email: 'b@example.com', website: 'spam.example' })).body.ok === true, 'honeypot submission is accepted silently')
-  ok(!(await admin('GET', '/contacts')).body.some((c) => c.name === 'Bot'), 'honeypot submission stores nothing')
-  ok((await anon('POST', '/leads', { name: 'No contact' })).body.ok === false, 'form without email or phone is rejected')
-  await anon('POST', '/leads', { name: 'Visitor 4', phone: '1' })
-  await anon('POST', '/leads', { name: 'Visitor 5', phone: '1' })
-  const limited = await anon('POST', '/leads', { name: 'Visitor 6', phone: '1' })
-  ok(limited.status === 429, `sixth submission in 10 minutes is rate-limited (${limited.status})`)
-  const page = await fetch(`http://localhost:${PORT}/`)
-  ok(page.ok, 'app page is served')
-
-  const contactPage = await fetch(`http://localhost:${PORT}/api/contacts/${mgrContact.id}`, { headers: {} })
-  ok(contactPage.status === 401, 'contact card endpoint needs sign-in')
-  ok((await mgr('GET', `/contacts/${mgrContact.id}`)).body.name === 'Ivan', 'GET /contacts/:id returns the contact')
-  ok((await mgr('GET', `/contacts/${(await admin('GET', '/contacts')).body.find((c) => c.name === 'Visitor One').id}`)).status === 404, "manager gets 404 on another manager's contact card")
-  const contactLog = (await mgr('GET', `/activity?entity=contact&entityId=${mgrContact.id}`)).body
-  ok(contactLog.length >= 1 && contactLog.every((a) => a.entity === 'contact' && a.entityId === mgrContact.id), 'activity filters by entity and entityId')
-
-  server.kill()
-  server = null
+  ok((await fetch(`http://localhost:${PORT}/`)).ok, 'app page is served')
+  await stopServer()
 
   // ---- check calls the routes (probe) and runs the tests ----
   const indexPath = join(app, 'app', 'api', 'index.ts')
@@ -228,15 +191,17 @@ async function mainSection() {
   rmSync(join(app, 'app', 'test', 'fail.test.ts'))
 
   // ---- crmrails add entity ----
+  const addContacts = cli('add', 'entity', 'contacts', 'name:text!', 'email:email', 'notes:text')
+  ok(addContacts.status === 0 && addContacts.stdout.includes('activity log added') && existsSync(join(app, 'app', 'api', '_activity.ts')), `the first add entity brings the activity log (${(addContacts.stderr || addContacts.stdout).trim().slice(0, 300)})`)
+  ok(addContacts.stdout.trim().split('\n').length <= 6, `add entity prints a few lines (${addContacts.stdout.trim().split('\n').length})`)
   const addCars = cli('add', 'entity', 'cars', 'make:text!', 'model:text', 'vin:text', 'year:int', '--parent', 'contacts')
-  ok(addCars.status === 0 && addCars.stdout.includes('app/api/cars.ts') && addCars.stdout.includes('contactId'), `add entity cars --parent contacts (${(addCars.stderr || '').trim()})`)
+  ok(addCars.status === 0 && addCars.stdout.includes('app/api/cars.ts') && addCars.stdout.includes('tab on /#/contacts/:id'), `add entity cars --parent contacts (${(addCars.stderr || '').trim()})`)
   const carsCheck = JSON.parse(cli('check').stdout)
-  ok(carsCheck.ok && carsCheck.probe.seeded.includes('cars'), `check is green after add entity, probe included (${JSON.stringify(carsCheck.errors)})`)
-  ok(readFileSync(join(app, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes("{ key: 'cars', title: t('Cars'), content: <CarsOfContact contactId={contactId} /> },"), 'add entity --parent contacts adds a Cars tab to the contact page')
+  ok(carsCheck.ok && carsCheck.probe.seeded.includes('cars') && carsCheck.probe.seeded.includes('contacts'), `check is green after add entity, probe included (${JSON.stringify(carsCheck.errors)})`)
+  ok(readFileSync(join(app, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes("{ key: 'cars', title: t('Cars'), content: <CarsOfContact contactId={r.id} /> },"), 'add entity --parent contacts adds a Cars tab to the contact page')
   ok(cli('add', 'entity', 'cars', 'make:text').status !== 0, 'add entity refuses a name that exists')
   const carsApi = join(app, 'app', 'api', 'cars.ts')
-  const carsOriginal = readFileSync(carsApi, 'utf8')
-  writeFileSync(carsApi, carsOriginal.replace('.where(and(visibleTo(c.get(\'user\'), cars.ownerId), contactId', '.where(and(contactId'))
+  const carsOriginal = edit(carsApi, '          visibleTo(user, cars.ownerId),\n', '')
   const leaky = JSON.parse(cli('check').stdout)
   ok(!leaky.ok && leaky.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/cars.ts' && e.message.includes('GET /cars') && e.fix.includes('cars.ownerId')), `a list without visibleTo is flagged as ownership (${JSON.stringify(leaky.errors)})`)
   writeFileSync(carsApi, carsOriginal)
@@ -253,29 +218,27 @@ async function mainSection() {
   const parentCheck = JSON.parse(cli('check').stdout)
   ok(parentCheck.ok && !parentCheck.errors.some((e) => e.check === 'ownership') && parentCheck.probe.seeded.includes('bookings') && !parentCheck.probe.seeded.includes('services'), `a shared parent of owned rows is not a leak (${JSON.stringify(parentCheck.errors)})`)
   const bookingsApi = join(app, 'app', 'api', 'bookings.ts')
-  const bookingsOriginal = readFileSync(bookingsApi, 'utf8')
-  writeFileSync(bookingsApi, bookingsOriginal.replace(".where(and(visibleTo(c.get('user'), bookings.ownerId), serviceId", '.where(and(serviceId'))
+  const bookingsOriginal = edit(bookingsApi, '          visibleTo(user, bookings.ownerId),\n', '')
   const bookingsLeak = JSON.parse(cli('check').stdout)
   ok(bookingsLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/bookings.ts' && e.fix.includes('bookings.ownerId')), `a child list without visibleTo is flagged with bookings.ownerId (${JSON.stringify(bookingsLeak.errors)})`)
   writeFileSync(bookingsApi, bookingsOriginal)
   const servicesApi = join(app, 'app', 'api', 'services.ts')
-  const servicesOriginal = readFileSync(servicesApi, 'utf8')
-  writeFileSync(
+  edit(servicesApi, "import { services } from '../db/schema'", "import { bookings, services } from '../db/schema'")
+  const servicesOriginal = edit(
     servicesApi,
-    servicesOriginal
-      .replace("import { services } from '../db/schema'", "import { bookings, services } from '../db/schema'")
-      .replace('      .select()\n      .from(services)\n      .orderBy', '      .select({ id: services.id, name: services.name, note: bookings.note })\n      .from(services)\n      .leftJoin(bookings, eq(bookings.serviceId, services.id))\n      .orderBy'),
+    'db.select().from(services)\n      .orderBy',
+    'db.select({ id: services.id, name: services.name, note: bookings.note }).from(services).leftJoin(bookings, eq(bookings.serviceId, services.id))\n      .orderBy',
   )
   const joinLeak = JSON.parse(cli('check').stdout)
   const joinErr = joinLeak.errors.find((e) => e.check === 'ownership' && e.file === 'app/api/services.ts')
   ok(joinErr && joinErr.fix.includes('bookings.ownerId') && !joinErr.fix.includes('services.ownerId'), `a shared list that joins owned rows names the joined table in the fix (${JSON.stringify(joinLeak.errors)})`)
-  writeFileSync(servicesApi, servicesOriginal)
+  writeFileSync(servicesApi, servicesOriginal.replace("import { bookings, services } from '../db/schema'", "import { services } from '../db/schema'"))
 
   // ---- migrations must work on a database that has rows ----
   const bookingsDb = join(app, 'app', 'db', 'bookings.ts')
   const bookingsDbOriginal = readFileSync(bookingsDb, 'utf8')
   const migsBeforeRequired = sqlFiles().length
-  writeFileSync(bookingsDb, bookingsDbOriginal.replace("    note: text('note'),\n", "    note: text('note'),\n    endsAt: integer('ends_at', { mode: 'timestamp' }).notNull(),\n"))
+  edit(bookingsDb, "    note: text('note'),\n", "    note: text('note'),\n    endsAt: integer('ends_at', { mode: 'timestamp' }).notNull(),\n")
   const requiredDb = cli('db')
   ok(requiredDb.status === 1 && requiredDb.stdout.includes('NOT created: column bookings.ends_at is required but has no default') && sqlFiles().length === migsBeforeRequired, `db refuses a required column without a default (${requiredDb.stdout.trim()})`)
   writeFileSync(
@@ -285,30 +248,28 @@ async function mainSection() {
       .replace("    note: text('note'),\n", "    note: text('note'),\n    endsAt: integer('ends_at', { mode: 'timestamp' }).notNull().default(sql`0`),\n"),
   )
   const defaultDb = cli('db')
-  ok(defaultDb.status === 0 && sqlFiles().length === migsBeforeRequired + 1, `with .default(...) the migration is created (${defaultDb.stdout.trim()})`)
+  ok(defaultDb.status === 0 && sqlFiles().length === migsBeforeRequired + 1, `with .default(...) the migration is created (${defaultDb.stdout.trim().slice(0, 200)})`)
   const withDefault = JSON.parse(cli('check').stdout)
   ok(withDefault.ok, `check is green with the defaulted column (${JSON.stringify(withDefault.errors)})`)
-  const bookingsDbDefaulted = readFileSync(bookingsDb, 'utf8')
-  writeFileSync(bookingsDb, bookingsDbDefaulted.replace("    note: text('note'),\n", "    note: text('note').notNull(),\n"))
+  const bookingsDbDefaulted = edit(bookingsDb, "    note: text('note'),\n", "    note: text('note').notNull(),\n")
   const beforeRebuild = sqlFiles()
   const rebuild = cli('db')
   const rebuildFile = sqlFiles().find((f) => !beforeRebuild.includes(f))
   const onData = JSON.parse(cli('check').stdout)
-  ok(rebuildFile && onData.errors.some((e) => e.check === 'migrations' && e.file === `drizzle/${rebuildFile}` && e.message.includes('already has rows') && e.fix.includes('--redo')), `a rebuild that makes a nullable column NOT NULL fails on data (${rebuild.stdout.trim()} ${JSON.stringify(onData.errors.filter((e) => e.check === 'migrations'))})`)
+  ok(rebuildFile && onData.errors.some((e) => e.check === 'migrations' && e.file === `drizzle/${rebuildFile}` && e.message.includes('already has rows') && e.fix.includes('--redo')), `a rebuild that makes a nullable column NOT NULL fails on data (${rebuild.stdout.trim().slice(0, 200)} ${JSON.stringify(onData.errors.filter((e) => e.check === 'migrations'))})`)
   writeFileSync(bookingsDb, bookingsDbDefaulted)
   const redo = cli('db', '--redo')
-  ok(redo.status === 0 && !sqlFiles().includes(rebuildFile) && sqlFiles().length === migsBeforeRequired + 1, `db --redo removes the unapplied migration after app/db is reverted (${redo.stdout.trim()})`)
+  ok(redo.status === 0 && !sqlFiles().includes(rebuildFile) && sqlFiles().length === migsBeforeRequired + 1, `db --redo removes the unapplied migration after app/db is reverted (${redo.stdout.trim().slice(0, 200)})`)
   ok(JSON.parse(cli('check').stdout).ok, 'check is green after --redo')
 
   const cardTest = spawnSync('bun', ['-e', "const { pages } = await import('./app/ui/pages.ts'); const { findPage } = await import('./app/ui/kit.tsx'); const a = findPage(pages, '/contacts/5'); const b = findPage(pages, '/cars/7'); const c = findPage(pages, '/contacts'); console.log(JSON.stringify([a?.page.component.name, a?.params, b?.page.component.name, b?.params, c?.page.component.name]))"], { cwd: app, encoding: 'utf8' })
   ok(cardTest.stdout.trim() === JSON.stringify(['ContactCard', { id: '5' }, 'CarCard', { id: '7' }, 'Contacts']), `record pages resolve with params (${cardTest.stdout.trim()}${cardTest.stderr.trim()})`)
 
-  const crmPath = join(app, 'app', 'db', 'crm.ts')
-  const crmOriginal = readFileSync(crmPath, 'utf8')
-  writeFileSync(crmPath, crmOriginal.replace("entity: text('entity').notNull()", "entity: text('entity', { enum: ['company', 'contact', 'deal'] }).notNull()"))
+  const activityDb = join(app, 'app', 'db', 'activity.ts')
+  const activityOriginal = edit(activityDb, "entity: text('entity').notNull()", "entity: text('entity', { enum: ['contact', 'car'] }).notNull()")
   const enumDb = cli('db')
   ok(enumDb.stdout.includes('no schema changes'), `the activities entity enum is TypeScript-only: no migration (${enumDb.stdout.trim()})`)
-  writeFileSync(crmPath, crmOriginal)
+  writeFileSync(activityDb, activityOriginal)
 
   await startServer()
   ok((await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })).status === 200, 'admin signs in again')
@@ -316,6 +277,10 @@ async function mainSection() {
   mgr2 = session()
   await admin('POST', '/users', { email: 'mgr2@example.com', password: 'secret123', name: 'Mgr2', role: 'manager' })
   ok((await mgr2('POST', '/auth/login', { email: 'mgr2@example.com', password: 'secret123' })).status === 200, 'second manager signs in')
+  ok((await anon('GET', '/contacts')).status === 401, 'anonymous cannot read contacts')
+  mgrContact = (await mgr('POST', '/contacts', { name: 'Ivan', email: 'ivan@example.com' })).body
+  ok(mgrContact.id > 0, 'manager adds a contact')
+  ok((await mgr('POST', '/contacts', { name: 'Bad', email: 'not-an-email' })).body.error?.includes('email'), 'an invalid email gets a readable error')
   const otherContact = (await mgr('POST', '/contacts', { name: 'Olga' })).body
   const car = (await mgr('POST', '/cars', { make: 'Lada', model: 'Niva', contactId: mgrContact.id })).body
   ok(car.id > 0 && car.ownerId > 0, 'manager adds a car to own contact')
@@ -325,73 +290,26 @@ async function mainSection() {
   ok((await mgr2('DELETE', `/cars/${car.id}`)).status === 404, "another manager gets 404 on DELETE of someone's car")
   ok((await mgr2('POST', '/cars', { make: 'Sneaky', contactId: mgrContact.id })).status === 404, "another manager cannot attach a car to someone's contact")
   const ofContact = (await mgr('GET', `/cars?contactId=${mgrContact.id}`)).body
-  ok(ofContact.length === 1 && ofContact[0].make === 'Lada', `?contactId= lists only that contact's cars (${JSON.stringify(ofContact)})`)
+  ok(ofContact.length === 1 && ofContact[0].make === 'Lada' && ofContact[0].contactName === 'Ivan', `?contactId= lists only that contact's cars, with the contact's name (${JSON.stringify(ofContact)})`)
   ok((await mgr2('GET', '/cars')).body.length === 0, 'another manager sees no cars')
   ok((await mgr('GET', '/activity')).body.some((a) => a.entity === 'car' && a.action === 'created'), 'car creation is in the activity log')
   const blocked = await mgr('DELETE', `/contacts/${mgrContact.id}`)
   ok(blocked.status === 409 && blocked.body.error.includes('linked records'), `deleting a contact that has a car is refused with 409 (${blocked.status})`)
   ok((await mgr('GET', `/contacts/${mgrContact.id}`)).status === 200 && (await mgr('GET', `/cars/${car.id}`)).status === 200, 'the refused delete removed nothing')
-  const tool = (await mgr('POST', '/tools', { title: 'Drill', state: 'new', price: undefined, priceCents: 1999 })).body
+  const tool = (await mgr('POST', '/tools', { title: 'Drill', state: 'new', priceCents: 1999 })).body
   ok(tool.id > 0 && tool.createdBy > 0, 'shared entity: manager adds a row')
   ok((await mgr2('GET', '/tools')).body.some((t) => t.id === tool.id), 'shared entity: another manager sees it in the list')
   const sharedPatch = await mgr2('PATCH', `/tools/${tool.id}`, { title: 'Mine now' })
   ok(sharedPatch.status === 403 || sharedPatch.status === 404, `shared entity: another manager cannot edit it (${sharedPatch.status})`)
   ok((await mgr2('DELETE', `/tools/${tool.id}`)).status === 403, 'shared entity: another manager cannot delete it')
   ok((await admin('PATCH', `/tools/${tool.id}`, { title: 'Drill 2' })).status === 200, 'shared entity: admin can edit it')
-
-  server.kill()
-  server = null
-
-  // ---- portal pack: customer accounts ----
-  const addPortal = cli('add', 'portal')
-  ok(addPortal.status === 0, `add portal (${(addPortal.stderr || '').trim()})`)
-  const portalCheck = JSON.parse(cli('check').stdout)
-  const indexOriginalPortal = readFileSync(indexPath, 'utf8')
-  ok(portalCheck.ok && portalCheck.probe.seeded.includes('requests') && portalCheck.tests.failed === 0, `check is green with the portal pack (${JSON.stringify(portalCheck.errors)})`)
-
-  await startServer()
-  await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })
-  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
-  const custA = session()
-  const custB = session()
-  const invite = (await mgr('POST', '/portal-invites', { contactId: mgrContact.id })).body
-  ok(typeof invite.link === 'string' && invite.link.startsWith('/#/portal/join/'), 'staff invite a contact and get a link')
-  ok((await mgr2('POST', '/portal-invites', { contactId: mgrContact.id })).status === 404, "staff cannot invite someone else's contact")
-  const token = invite.link.split('/').pop()
-  ok((await custA('POST', '/portal-auth/join', { token, password: 'customer1' })).status === 200, 'the invite link sets a password and signs the customer in')
-  const reused = await session()('POST', '/portal-auth/join', { token, password: 'customer2' })
-  ok(reused.status === 400 || reused.status === 410, `an invite link works only once (${reused.status})`)
-  ok((await custA('GET', '/portal-auth/me')).body.account?.email === 'ivan@example.com', 'the portal account uses the contact email')
-  const petr = (await mgr('POST', '/contacts', { name: 'Petr', email: 'petr@example.com' })).body
-  const tokenB = (await mgr('POST', '/portal-invites', { contactId: petr.id })).body.link.split('/').pop()
-  await custB('POST', '/portal-auth/join', { token: tokenB, password: 'customer2' })
-  const req = (await custA('POST', '/portal-requests', { title: 'Oil change', body: 'next week' })).body
-  ok(req.id > 0 && req.status === 'new', 'a customer sends a request')
-  const staffView = (await mgr('GET', '/requests')).body
-  ok(staffView.some((r) => r.id === req.id && r.contactName === 'Ivan'), 'the owner of the contact sees the request')
-  ok(!(await mgr2('GET', '/requests')).body.some((r) => r.id === req.id), 'another manager does not see it')
-  ok((await mgr('PATCH', `/requests/${req.id}`, { status: 'in_progress' })).body.status === 'in_progress', 'staff move the request to in progress')
-  ok((await custA('GET', `/portal-requests/${req.id}`)).body.status === 'in_progress', 'the customer sees the new status')
-  ok((await custB('GET', `/portal-requests/${req.id}`)).status === 404, "another customer gets 404 on the request")
-  ok((await custB('GET', '/portal-requests')).body.length === 0, 'another customer sees an empty list')
-  const forged = (await custB('POST', '/portal-requests', { title: 'Forged', contactId: mgrContact.id })).body
-  ok((await mgr('GET', `/requests/${forged.id}`)).body.contactId === petr.id, 'contactId in the body is ignored; the session decides')
-  ok((await custA('GET', '/contacts')).status === 401, 'a portal session does not open staff endpoints')
-  ok((await mgr('GET', '/portal-requests')).status === 401, 'a staff session does not open portal endpoints')
-  ok((await session()('POST', '/portal-auth/signup', { name: 'Self', email: 'self@example.com', password: 'customer3' })).status === 403, 'self sign-up is closed unless PORTAL_SIGNUP=open')
-  const brute = session()
-  let lastLogin = 0
-  for (let i = 0; i < 11; i++) lastLogin = (await brute('POST', '/portal-auth/login', { email: 'ivan@example.com', password: 'wrong-pass' })).status
-  ok(lastLogin === 429, `portal login is rate-limited (${lastLogin})`)
-  ok((await mgr('DELETE', `/contacts/${petr.id}`)).status === 409, 'a contact with a portal account cannot be deleted')
-
-  server.kill()
-  server = null
+  await stopServer()
 
   const appliedRedo = cli('db', '--redo')
   ok(appliedRedo.status === 1 && appliedRedo.stdout.includes('is already applied to data.db'), `db --redo refuses a migration already applied to data.db (${appliedRedo.stdout.trim()})`)
 
-  // A public GET that returns owned rows is a leak; the unchanged public files (leads, portal-auth) stay green.
+  // ---- public endpoints: a GET that returns owned rows is a leak; writes need a rate limit ----
+  const indexBeforeDump = readFileSync(indexPath, 'utf8')
   writeFileSync(join(app, 'app', 'api', 'dump.ts'), "// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { contacts } from '../db/schema'\n\nexport const dumpRoutes = new Hono().get('/', (c) => c.json(db.select().from(contacts).all()))\n")
   mount('dump', 'dumpRoutes')
   const dump = JSON.parse(cli('check').stdout)
@@ -400,104 +318,12 @@ async function mainSection() {
     `a public GET that returns contacts fails the check, and only that file (${JSON.stringify(dump.errors)})`,
   )
   rmSync(join(app, 'app', 'api', 'dump.ts'))
-  writeFileSync(indexPath, indexOriginalPortal)
-
-  const portalApi = join(app, 'app', 'api', 'portal-requests.ts')
-  const portalOriginal = readFileSync(portalApi, 'utf8')
-  writeFileSync(portalApi, portalOriginal.replace(".where(mine(c.get('account'), requests.contactId)).orderBy", '.orderBy'))
-  const portalLeak = JSON.parse(cli('check').stdout)
-  ok(portalLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/portal-requests.ts' && e.message.includes('another customer')), `a portal list without mine() is flagged (${JSON.stringify(portalLeak.errors.map((e) => e.check + ' ' + e.file))})`)
-  writeFileSync(portalApi, portalOriginal.replace("import { mine, requirePortal, type PortalEnv } from './_portal'", "import { mine, type PortalEnv } from './_portal'").replace(".use('*', requirePortal)", ''))
-  const portalOpen = JSON.parse(cli('check').stdout)
-  ok(portalOpen.errors.some((e) => e.check === 'auth' && e.file === 'app/api/portal-requests.ts' && e.message.includes('requirePortal')) && portalOpen.errors.some((e) => e.check === 'access' && e.file === 'app/api/portal-requests.ts'), 'a portal file without requirePortal is flagged')
-  writeFileSync(portalApi, portalOriginal.replace(".use('*', requirePortal)", ".use('*', requireUser)").replace("import { rateLimit } from './_guard'", "import { rateLimit, requireUser } from './_guard'"))
-  const portalStaff = JSON.parse(cli('check').stdout)
-  ok(portalStaff.errors.some((e) => e.check === 'access' && e.file === 'app/api/portal-requests.ts' && e.message.includes('staff session')), `a portal file guarded by requireUser answers staff and is flagged (${JSON.stringify(portalStaff.errors.map((e) => e.message))})`)
-  writeFileSync(portalApi, portalOriginal)
-
-  // ---- helpdesk pack: tickets, assignment, SLA, portal side, e-mail in ----
-  const addHelpdesk = cli('add', 'helpdesk')
-  ok(addHelpdesk.status === 0, `add helpdesk (${(addHelpdesk.stderr || '').trim()})`)
-  const hdCheck = JSON.parse(cli('check').stdout)
-  ok(hdCheck.ok && hdCheck.probe.seeded.includes('tickets') && hdCheck.tests.failed === 0 && hdCheck.tests.passed >= 14, `check is green with the helpdesk pack, tickets probed, its tests pass (${JSON.stringify({ errors: hdCheck.errors, probe: hdCheck.probe, tests: hdCheck.tests })})`)
-  const ticketsApi = join(app, 'app', 'api', 'tickets.ts')
-  const ticketsOriginal = readFileSync(ticketsApi, 'utf8')
-  writeFileSync(ticketsApi, ticketsOriginal.replace('const row = db.select().from(tickets).where(visibleRow(user, id)).get()', 'const row = db.select().from(tickets).where(eq(tickets.id, id)).get()'))
-  const hdLeak = JSON.parse(cli('check').stdout)
-  ok(hdLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/tickets.ts' && e.message.includes('GET /tickets/:id') && e.fix.includes('tickets.ownerId')), `GET /tickets/:id without visibleTo is flagged (${JSON.stringify(hdLeak.errors.map((e) => e.message))})`)
-  writeFileSync(ticketsApi, ticketsOriginal)
-  const portalTicketsApi = join(app, 'app', 'api', 'portal-tickets.ts')
-  const portalTicketsOriginal = readFileSync(portalTicketsApi, 'utf8')
-  writeFileSync(portalTicketsApi, portalTicketsOriginal.replace("db.select(fields).from(tickets).where(mine(c.get('account'), tickets.contactId)).orderBy", 'db.select(fields).from(tickets).orderBy'))
-  const hdPortalLeak = JSON.parse(cli('check').stdout)
-  ok(hdPortalLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/portal-tickets.ts' && e.fix.includes('mine(') && e.fix.includes('tickets.contactId')), `portal tickets without mine() are flagged (${JSON.stringify(hdPortalLeak.errors.map((e) => e.message))})`)
-  writeFileSync(portalTicketsApi, portalTicketsOriginal)
-
-  await startServer({ HELPDESK_ASSIGN: 'round-robin', LEAD_ASSIGN: 'round-robin', HELPDESK_INBOUND_SECRET: 'smoke-inbound' })
-  await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })
-  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
-  await mgr2('POST', '/auth/login', { email: 'mgr2@example.com', password: 'secret123' })
-  const team = (await admin('GET', '/users')).body
-  const mgrId = team.find((u) => u.email === 'mgr@example.com').id
-  const mgr2Id = team.find((u) => u.email === 'mgr2@example.com').id
-  const adminContact = (await admin('POST', '/contacts', { name: 'Desk customer', email: 'desk@example.com' })).body
-  const rr = []
-  for (let i = 0; i < 4; i++) rr.push((await admin('POST', '/tickets', { contactId: adminContact.id, subject: `Round ${i}`, body: 'help' })).body.ownerId)
-  ok(rr.filter((id) => id === mgrId).length === 2 && rr.filter((id) => id === mgr2Id).length === 2, `HELPDESK_ASSIGN=round-robin splits 4 tickets 2/2 between two managers (${JSON.stringify(rr)})`)
-  const mgrTicketId = (await admin('GET', '/tickets')).body.find((t) => t.ownerId === mgrId).id
-  ok((await mgr2('GET', `/tickets/${mgrTicketId}`)).status === 404, "a manager gets 404 on another manager's ticket")
-  ok((await admin('GET', `/tickets/${mgrTicketId}`)).status === 200, 'an admin opens any ticket')
-  for (let i = 0; i < 4; i++) await anon('POST', '/leads', { name: `RR lead ${i}`, email: `rr${i}@example.com` })
-  const rrLeads = (await admin('GET', '/deals')).body.filter((d) => d.title.startsWith('Web form: RR lead'))
-  ok(rrLeads.length === 4 && rrLeads.filter((d) => d.ownerId === mgrId).length === 2 && rrLeads.filter((d) => d.ownerId === mgr2Id).length === 2, `LEAD_ASSIGN=round-robin splits web-form leads the same way (${JSON.stringify(rrLeads.map((d) => d.ownerId))})`)
-  ok((await anon('POST', '/helpdesk-inbound/generic?key=wrong', { from: 'x@example.com', subject: 'x', text: 'x' })).status === 401, 'e-mail in with a wrong key is refused')
-  const inbound = await anon('POST', '/helpdesk-inbound/generic?key=smoke-inbound', { from: 'Desk <DESK@example.com>', subject: `Re: [#${mgrTicketId}] Round`, text: 'thanks', messageId: '<smoke-1@example.com>' })
-  ok(inbound.status === 200 && JSON.stringify(inbound.body) === '{"ok":true}', 'e-mail in answers {ok:true} and nothing else')
-  ok((await admin('GET', `/tickets/${mgrTicketId}`)).body.messages.some((m) => m.body === 'thanks' && m.author === 'customer'), "a reply from the contact's address joins the ticket")
-  server.kill()
-  server = null
-
-  // ---- shop pack: catalog, stock, checkout into contacts, orders, storefront ----
-  const addShop = cli('add', 'shop')
-  ok(addShop.status === 0, `add shop (${(addShop.stderr || '').trim()})`)
-  const shopCheck = JSON.parse(cli('check').stdout)
-  ok(shopCheck.ok && shopCheck.probe.seeded.includes('orders') && !shopCheck.probe.seeded.includes('products') && shopCheck.tests.failed === 0 && shopCheck.tests.passed >= 22, `check is green with the shop pack, orders probed, no false leak through products (${JSON.stringify({ errors: shopCheck.errors, probe: shopCheck.probe, tests: shopCheck.tests })})`)
-  const shopApi = join(app, 'app', 'api', 'shop.ts')
-  const shopOriginal = readFileSync(shopApi, 'utf8')
-  writeFileSync(shopApi, shopOriginal.replace(".get('/products', (c) => c.json(activeProducts()))", ".get('/products', (c) => c.json(db.select().from(orders).all()))"))
-  const shopLeak = JSON.parse(cli('check').stdout)
-  ok(shopLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/shop.ts' && e.message.includes('public GET /shop/products') && e.message.includes('orders')), `a storefront endpoint that returns orders fails the check (${JSON.stringify(shopLeak.errors.map((e) => e.message))})`)
-  writeFileSync(shopApi, shopOriginal)
-  writeFileSync(join(app, 'app', 'site', 'leak.ts'), "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { orders } from '../db/schema'\n\nexport const leakSite = new Hono().get('/leak', (c) => c.json(db.select().from(orders).all()))\n")
+  writeFileSync(indexPath, indexBeforeDump)
+  mkdirSync(join(app, 'app', 'site'), { recursive: true })
+  writeFileSync(join(app, 'app', 'site', 'leak.ts'), "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { cars } from '../db/schema'\n\nexport const leakSite = new Hono().get('/leak', (c) => c.json(db.select().from(cars).all()))\n")
   const siteLeak = JSON.parse(cli('check').stdout)
   ok(siteLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/site/leak.ts' && e.line === 5), `server-rendered pages in app/site are probed as a visitor (${JSON.stringify(siteLeak.errors.map((e) => e.file + ' ' + e.message))})`)
   rmSync(join(app, 'app', 'site', 'leak.ts'))
-
-  await startServer()
-  await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })
-  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
-  const lamp = (await admin('POST', '/products', { name: 'Desk lamp', description: 'Warm light', priceCents: 2599 })).body
-  ok(lamp.slug === 'desk-lamp', `admin adds a product, slug from the name (${JSON.stringify(lamp)})`)
-  ok((await mgr('PATCH', `/products/${lamp.id}`, { name: 'Mine' })).status === 403, 'a manager cannot edit products')
-  await admin('POST', `/products/${lamp.id}/stock`, { delta: 1, reason: 'restock' })
-  const shopPage = await fetch(`http://localhost:${PORT}/shop/p/desk-lamp`)
-  const shopHtml = await shopPage.text()
-  ok(shopPage.ok && shopHtml.includes('<title>Desk lamp') && shopHtml.includes('rel="canonical"') && shopHtml.includes('application/ld+json'), 'the server renders the product page at /shop/p/<slug>')
-  ok((await (await fetch(`http://localhost:${PORT}/sitemap.xml`)).text()).includes('/shop/p/desk-lamp'), 'sitemap.xml lists the product')
-  const buy = await anon('POST', '/shop/checkout', { items: [{ productId: lamp.id, qty: 1, priceCents: 1 }], name: 'Buyer One', email: 'Buyer@Example.com', phone: '+1 555', address: '1 Main St' })
-  ok(buy.status === 200 && buy.body.orderUrl.startsWith('/shop/order/') && buy.body.redirectUrl === null, `checkout with manual payment returns the order link (${JSON.stringify(buy.body)})`)
-  ok((await anon('POST', '/shop/checkout', { items: [{ productId: lamp.id, qty: 1 }], name: 'Late', email: 'late@example.com', phone: '+1 555', address: '2 Main St' })).status === 409, 'the last unit cannot be sold twice')
-  const placed = (await admin('GET', '/orders')).body[0]
-  ok(placed.totalCents === 2599 && placed.status === 'pending_payment', 'the total comes from the database price')
-  ok((await mgr('GET', `/orders/${placed.id}`)).status === 404, "a manager gets 404 on an order they do not handle")
-  ok((await admin('POST', `/orders/${placed.id}/mark-paid`)).body.status === 'paid', 'staff mark a manual order paid')
-  const orderPage = await (await fetch(`http://localhost:${PORT}${buy.body.orderUrl}`)).text()
-  ok(orderPage.includes('Paid') && !orderPage.includes('buyer@example.com') && !orderPage.includes('1 Main St'), 'the order page shows the status, not the contact details')
-  ok((await admin('GET', '/contacts')).body.some((c) => c.email === 'buyer@example.com'), 'the buyer is a CRM contact')
-  server.kill()
-  server = null
-
-  // A public endpoint that writes data without a rate limit must fail the check.
   writeFileSync(join(app, 'app', 'api', 'open.ts'), "// crmrails:public\nimport { Hono } from 'hono'\nexport const openRoutes = new Hono().post('/', (c) => c.json({ ok: true }))\n")
   const openCheck = JSON.parse(cli('check').stdout)
   ok(openCheck.errors.some((e) => e.file === 'app/api/open.ts' && e.message.includes('no rate limit')), 'check flags a public write without rate limit')
@@ -508,15 +334,14 @@ async function mainSection() {
   rmSync(join(app, 'app', 'site', 'open.ts'))
 
   // Data-loss guard: removing a column must not create a migration without approval.
-  const schemaPath = join(app, 'app', 'db', 'crm.ts')
-  const original = readFileSync(schemaPath, 'utf8')
-  writeFileSync(schemaPath, original.replace("    website: text('website'),\n", ''))
-  const migsBefore = readdirSync(join(app, 'drizzle')).filter((f) => f.endsWith('.sql')).length
+  const schemaPath = join(app, 'app', 'db', 'contacts.ts')
+  const original = edit(schemaPath, "    notes: text('notes'),\n", '')
+  const migsBefore = sqlFiles().length
   const refused = cli('db')
   ok(refused.status !== 0 && refused.stdout.includes('NOT created'), 'db refuses a data-deleting migration')
-  ok(readdirSync(join(app, 'drizzle')).filter((f) => f.endsWith('.sql')).length === migsBefore, 'no migration file left behind')
+  ok(sqlFiles().length === migsBefore, 'no migration file left behind')
   const afterRemoval = JSON.parse(cli('check').stdout)
-  ok(afterRemoval.errors.some((e) => e.file?.endsWith('Companies.tsx')), 'removing a column flags the page that shows it')
+  ok(afterRemoval.errors.some((e) => e.file?.endsWith('Contacts.tsx')), 'removing a column flags the page that shows it')
   writeFileSync(schemaPath, original)
   ok(JSON.parse(cli('check').stdout).ok, 'reverting the schema makes check green again')
 }
@@ -527,7 +352,7 @@ async function entitySection() {
     cli('add', 'entity', 'visits', 'startsAt:datetime!', '--parent', 'contacts'),
     cli('add', 'entity', 'vehicles', 'vin:text!,unique', '--parent', 'contacts'),
     cli('add', 'entity', 'plates', 'num:text!,unique', '--shared'),
-    cli('add', 'entity', 'moves', 'qty:int!', '--parent', 'products', '--shared', '--ledger'),
+    cli('add', 'entity', 'moves', 'qty:int!', '--parent', 'tools', '--shared', '--ledger'),
   ]
   ok(adds.every((r) => r.status === 0) && ['visits', 'vehicles', 'plates', 'moves'].every((n) => existsSync(join(app, 'app', 'test', `${n}.test.ts`))), `add entity with datetime, ,unique, --shared --ledger writes the files and a test each (${adds.map((r) => r.stderr.trim()).join(' ')})`)
   const movesApi = readFileSync(join(app, 'app', 'api', 'moves.ts'), 'utf8')
@@ -542,10 +367,13 @@ async function entitySection() {
   const redoSql = cli('db', '--redo')
   ok(redoSql.status === 0 && redoSql.stdout.includes('CREATE TABLE') && redoSql.stdout.includes('-- drizzle/'), `crmrails db prints the SQL of the migration it wrote (${redoSql.stdout.slice(0, 120)})`)
 
-  // Visitors in tests get their own IP; one fixed IP still hits the limit.
+  // A public form on a generated entity; visitors in tests get their own IP, one fixed IP still hits the limit.
+  const addJoin = cli('add', 'form', 'contacts', 'name', 'email', '--path', 'join-us', '--title', 'Join us')
+  ok(addJoin.status === 0 && existsSync(join(app, 'app', 'api', 'form-join-us.ts')), `add form contacts --path join-us (${(addJoin.stderr || '').trim()})`)
+  ok(cli('add', 'form', 'cars').status !== 0, 'add form refuses an entity that needs a parent row')
   writeFileSync(
     join(app, 'app', 'test', 'visitors.test.ts'),
-    "import { expect, test } from 'bun:test'\nimport { anon } from './harness'\n\ntest('20 visitors send the form', async () => {\n  for (let i = 0; i < 20; i++) expect((await anon().request('POST', '/leads', { name: `V${i}`, email: `v${i}@example.com` })).status).toBe(200)\n})\n\ntest('one IP is rate-limited', async () => {\n  let last = 0\n  for (let i = 0; i < 6; i++) last = (await anon({ ip: '1.1.1.1' }).request('POST', '/leads', { name: 'Same', email: 'same@example.com' })).status\n  expect(last).toBe(429)\n})\n",
+    "import { expect, test } from 'bun:test'\nimport { anon } from './harness'\n\ntest('20 visitors send the form', async () => {\n  for (let i = 0; i < 20; i++) expect((await anon().request('POST', '/forms/join-us', { name: `V${i}`, email: `v${i}@example.com` })).status).toBe(200)\n})\n\ntest('one IP is rate-limited', async () => {\n  let last = 0\n  for (let i = 0; i < 6; i++) last = (await anon({ ip: '1.1.1.1' }).request('POST', '/forms/join-us', { name: 'Same', email: 'same@example.com' })).status\n  expect(last).toBe(429)\n})\n",
   )
   const visitors = JSON.parse(cli('check').stdout)
   ok(visitors.ok, `20 anon() form posts pass without 429, anon({ ip }) repeated gets 429 (${JSON.stringify(visitors.errors)})`)
@@ -581,11 +409,11 @@ async function entitySection() {
   ok((await mgr('GET', '/vehicles')).body.some((v) => v.id === byAdmin.id) && (await mgr('GET', `/vehicles/${byAdmin.id}`)).status === 200, 'that manager sees it in the list and on its page')
   ok((await mgr2('GET', `/vehicles/${byAdmin.id}`)).status === 404, 'another manager gets 404 on it')
 
-  const bolt = (await admin('POST', '/products', { name: 'Bolt', priceCents: 10 })).body
-  const move = await admin('POST', '/moves', { qty: 2, productId: bolt.id })
+  const bolt = (await admin('POST', '/tools', { title: 'Bolt', state: 'new' })).body
+  const move = await admin('POST', '/moves', { qty: 2, toolId: bolt.id })
   ok(move.status === 200, `a ledger row is added (${JSON.stringify(move.body)})`)
   ok((await admin('PATCH', `/moves/${move.body.id}`, { qty: 5 })).status === 404 && (await admin('DELETE', `/moves/${move.body.id}`)).status === 404, 'PATCH and DELETE on a ledger row answer 404')
-  ok((await admin('POST', '/moves', { qty: 0, productId: bolt.id })).status === 400, 'a ledger quantity of 0 answers 400')
+  ok((await admin('POST', '/moves', { qty: 0, toolId: bolt.id })).status === 400, 'a ledger quantity of 0 answers 400')
 
   const names = await mgr('GET', '/users/names')
   ok(names.status === 200 && names.body.length >= 3 && names.body.every((u) => Object.keys(u).sort().join() === 'id,name'), `a manager gets the team's ids and names only (${JSON.stringify(names.body)})`)
@@ -607,8 +435,7 @@ async function shipSection() {
       return { parseError: (r.stdout + r.stderr).slice(-800) }
     }
   }
-  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create a second app for deploys')
-  ok((readFileSync(join(sapp, 'AGENTS.md'), 'utf8').match(/\n/g) ?? []).length <= 165 + 4, 'AGENTS.md of a fresh app grew by 4 lines or fewer (165 before this round)')
+  ok(spawnSync('node', [CLI, 'create', 'app', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create the crm example for deploys')
   const SPORT = await freePort()
   const live = session(SPORT)
   const health = async () => (await fetchAgain(`http://127.0.0.1:${SPORT}/api/health`)).json()
@@ -648,14 +475,9 @@ async function shipSection() {
     await live('POST', '/contacts', { name: 'Dup A', email: 'dup@example.com' })
     await live('POST', '/contacts', { name: 'Dup B', email: 'dup@example.com' })
     const before = contactsState()
-    const crmDb = join(sapp, 'app', 'db', 'crm.ts')
-    const crmOriginal = readFileSync(crmDb, 'utf8')
-    writeFileSync(
-      crmDb,
-      crmOriginal
-        .replace("import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core'", "import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core'")
-        .replace("(t) => [index('contacts_owner').on(t.ownerId)],", "(t) => [index('contacts_owner').on(t.ownerId), uniqueIndex('contacts_email').on(t.email)],"),
-    )
+    const crmDb = join(sapp, 'app', 'db', 'contacts.ts')
+    edit(crmDb, "import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core'", "import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core'")
+    const crmOriginal = edit(crmDb, "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId)],", "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId), uniqueIndex('contacts_email').on(t.email)],")
     const idxDb = scli('db')
     ok(idxDb.status === 0 && sh(scli('check')).ok, `the unique index migration is created and check passes (${idxDb.stdout.trim().slice(0, 200)})`)
     const r3 = sh(scli('ship'))
@@ -663,7 +485,7 @@ async function shipSection() {
     const after = contactsState()
     ok(r3.ok === false && r3.rolledBack === true && r3.step === 'health' && h3.release === r2.release, `the failed release is rolled back by itself (${JSON.stringify({ ...r3, logTail: r3.logTail?.slice(-3) })} health ${JSON.stringify(h3)})`)
     ok(after.n === before.n && after.hash === before.hash && Array.isArray(r3.logTail) && r3.logTail.length > 0, `the live data is exactly as before, and the log tail explains why (${JSON.stringify({ before, after })})`)
-    writeFileSync(crmDb, crmOriginal)
+    writeFileSync(crmDb, crmOriginal.replace(', uniqueIndex }', ' }'))
     ok(scli('db', '--redo').status === 0, 'db --redo drops the unapplied unique-index migration')
 
     // Backups: keep the newest KEEP; --pull copies the newest off the server.
@@ -742,10 +564,9 @@ async function i18nSection() {
 
   const ru = join(work, 'ru')
   const rcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: ru, encoding: 'utf8' })
-  ok(spawnSync('node', [CLI, 'create', 'ru', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(ru, 'crmrails.json'), 'utf8')).lang === 'ru', 'create --lang ru')
-  ok(['portal', 'helpdesk', 'shop'].every((p) => rcli('add', p).status === 0), 'a Russian app takes portal, helpdesk and shop')
+  ok(spawnSync('node', [CLI, 'create', 'ru', '--lang', 'ru', '--example', 'crm'], { cwd: work, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(ru, 'crmrails.json'), 'utf8')).lang === 'ru', 'create --lang ru --example crm')
   const ruCheck = JSON.parse(rcli('check').stdout)
-  ok(ruCheck.ok && ruCheck.tests.failed === 0 && !ruCheck.warnings.some((w) => w.check === 'i18n'), `the Russian app passes check with every text translated (${JSON.stringify({ errors: ruCheck.errors, warnings: ruCheck.warnings.slice(0, 5) })})`)
+  ok(ruCheck.ok && ruCheck.tests.failed === 0 && !ruCheck.warnings.some((w) => w.check === 'i18n'), `the Russian CRM passes check with every text translated (${JSON.stringify({ errors: ruCheck.errors, warnings: ruCheck.warnings.slice(0, 5) })})`)
   const fmt = spawnSync('bun', ['-e', "const { money, dateTime } = await import('./app/ui/kit.tsx'); const { t, translateError } = await import('./app/i18n.ts'); console.log(JSON.stringify([money(12345).replace(/\\s/g, ' '), t('too many requests, try again in {retry} s', { retry: 5 }), translateError('contact not found'), dateTime(0)]))"], { cwd: ru, encoding: 'utf8' })
   const [rub, retry, notFound] = fmt.status === 0 ? JSON.parse(fmt.stdout.trim().split('\n').pop()) : []
   ok(rub === '123,45 ₽' && /[а-я]/.test(retry ?? '') && retry.includes('5') && notFound === 'Не найдено: контакт', `money() in rubles, server messages in Russian (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
@@ -769,15 +590,133 @@ async function i18nSection() {
   try {
     const boss = session(RPORT)
     await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
-    const ivan = (await boss('POST', '/contacts', { name: 'Иван', email: 'ivan@example.com' })).body
-    ok((await boss('POST', '/portal-invites', { contactId: ivan.id })).status === 200, 'staff invite a contact in the Russian app')
-    const shop = await fetch(`http://localhost:${RPORT}/shop`)
-    const shopHtml = await shop.text()
-    ok(shop.ok && shopHtml.includes('<html lang="ru">') && shopHtml.includes('<h1>Магазин</h1>') && shopHtml.includes('Корзина'), 'GET /shop is in Russian with lang="ru"')
+    ok((await boss('POST', '/contacts', { name: 'Иван', email: 'ivan@example.com' })).status === 200, 'a contact with a Cyrillic name')
     ok((await boss('GET', '/contacts/99999')).body.error === 'contact not found', 'server messages stay English (the browser translates them)')
   } finally {
     await stopServer()
   }
-  const subjects = sqlite(join(ru, 'data.db'), "(db) => db.query('SELECT subject FROM mail_outbox').all().map((r) => r.subject)")
-  ok(subjects.includes('Ваш доступ в личный кабинет клиента'), `the portal invite e-mail has a Russian subject (${JSON.stringify(subjects)})`)
 }
+
+// ---- the crm example: built by the generators, it passes the CRM checks that still apply ----
+async function crmSection() {
+  const capp = join(work, 'crm')
+  const ccli = (...args) => spawnSync('node', [CLI, ...args], { cwd: capp, encoding: 'utf8' })
+  const made = spawnSync('node', [CLI, 'create', 'crm', '--example', 'crm'], { cwd: work, encoding: 'utf8' })
+  ok(made.status === 0 && made.stdout.trim().split('\n').length <= 4, `create --example crm (${(made.stderr || made.stdout).trim().slice(0, 300)})`)
+  const hand = ['crm.ts', '_crm.ts', 'leads.ts'].filter((f) => existsSync(join(capp, 'app', 'db', f)) || existsSync(join(capp, 'app', 'api', f)))
+  const agents = readFileSync(join(capp, 'AGENTS.md'), 'utf8')
+  ok(hand.length === 0 && (agents.match(/bunx crmrails add (entity|form)/g) ?? []).length >= 4 + 4, `the example has no hand-written pack files, and AGENTS.md lists the commands that built it (${hand.join()})`)
+  ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 800, `AGENTS.md of the CRM is ${Buffer.byteLength(agents)} bytes`)
+  const check = JSON.parse(ccli('check').stdout)
+  ok(check.ok && ['companies', 'contacts', 'deals'].every((t) => check.probe.seeded.includes(t)) && check.tests.failed === 0 && check.tests.passed >= 10, `the CRM passes check: probe seeded companies, contacts, deals; generated tests pass (${JSON.stringify({ errors: check.errors, probe: check.probe, tests: check.tests })})`)
+  ok(readFileSync(join(capp, 'app', 'ui', 'pages', 'Deals.tsx'), 'utf8').includes('className="kanban"') && readFileSync(join(capp, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes('<DealsOfContact contactId={r.id} />'), 'deals are a kanban; the contact page has a Deals tab')
+
+  // Leak probe on the generated CRM, and the flow test catching a move it should refuse.
+  const dealsApi = join(capp, 'app', 'api', 'deals.ts')
+  const dealsOriginal = edit(dealsApi, '          visibleTo(user, deals.ownerId),\n', '')
+  const leak = JSON.parse(ccli('check').stdout)
+  ok(leak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.fix.includes('deals.ownerId')), `the deals list without visibleTo is flagged (${JSON.stringify(leak.errors.map((e) => e.message))})`)
+  writeFileSync(dealsApi, dealsOriginal)
+  const dealsDb = join(capp, 'app', 'db', 'deals.ts')
+  const dealsDbOriginal = edit(dealsDb, "lead: ['qualified', 'lost'],", "lead: ['qualified', 'lost', 'proposal'],")
+  const flow = JSON.parse(ccli('check').stdout)
+  ok(flow.errors.some((e) => e.check === 'tests' && e.file?.includes('deals.test.ts')), `allowing lead → proposal fails the generated flow test (${JSON.stringify(flow.errors.map((e) => e.message))})`)
+  writeFileSync(dealsDb, dealsDbOriginal)
+
+  const CPORT = await freePort()
+  await startServer({}, { cwd: capp, port: CPORT })
+  try {
+    const admin = session(CPORT)
+    const mgr = session(CPORT)
+    const mgr2 = session(CPORT)
+    const anon = session(CPORT)
+    ok((await anon('GET', '/contacts')).status === 401, 'anonymous cannot read contacts')
+    await admin('POST', '/auth/setup', { email: 'admin@example.com', password: 'secret123', name: 'Admin' })
+    for (const [who, email] of [[mgr, 'mgr@example.com'], [mgr2, 'mgr2@example.com']]) {
+      await admin('POST', '/users', { email, password: 'secret123', name: email, role: 'manager' })
+      await who('POST', '/auth/login', { email, password: 'secret123' })
+    }
+    const adminCo = (await admin('POST', '/companies', { name: 'Admin Corp' })).body
+    const mgrCo = (await mgr('POST', '/companies', { name: 'Mgr LLC' })).body
+    const ivan = (await mgr('POST', '/contacts', { name: 'Ivan', email: 'ivan@example.com', companyId: mgrCo.id })).body
+    ok(ivan.id > 0 && ivan.companyId === mgrCo.id, 'manager creates a contact linked to own company')
+    ok((await mgr('POST', '/contacts', { name: 'Sneaky', companyId: adminCo.id })).status === 404, "manager cannot link to admin's company")
+    ok((await mgr('POST', '/contacts', { name: 'Bad', email: 'not-an-email' })).body.error?.includes('email'), 'invalid email gets a readable error')
+    const mgrCos = (await mgr('GET', '/companies')).body
+    ok(mgrCos.length === 1 && mgrCos[0].name === 'Mgr LLC', 'manager sees only own companies')
+    ok((await admin('GET', '/companies')).body.length === 2, 'admin sees all companies')
+    ok((await mgr('DELETE', `/companies/${adminCo.id}`)).status === 404, "manager cannot delete admin's company")
+    ok((await mgr2('GET', `/contacts/${ivan.id}`)).status === 404, "another manager gets 404 on the contact card")
+
+    const deal = (await mgr('POST', '/deals', { title: 'Big deal', amountCents: 150000, contactId: ivan.id })).body
+    ok(deal.stage === 'lead', 'deal starts as lead')
+    ok((await mgr('PATCH', `/deals/${deal.id}`, { stage: 'won' })).status === 409, 'a deal cannot jump from lead to won')
+    for (const stage of ['qualified', 'proposal', 'won']) await mgr('PATCH', `/deals/${deal.id}`, { stage })
+    ok((await mgr('GET', `/deals/${deal.id}`)).body.stage === 'won', 'the kanban moves lead → qualified → proposal → won')
+    ok((await admin('PATCH', `/deals/${deal.id}`, { stage: 'lost' })).status === 200, "admin can move a manager's deal")
+    ok((await mgr2('PATCH', `/deals/${deal.id}`, { stage: 'lead' })).status === 404, "another manager cannot move it")
+    ok((await mgr('GET', '/deals')).body[0].contactName === 'Ivan', 'deal list carries the contact name')
+    ok((await mgr('POST', '/deals', { title: 'Sneaky deal', companyId: adminCo.id })).status === 404, "manager cannot link a deal to admin's company")
+    ok((await mgr('GET', '/activity')).body.some((a) => a.entity === 'deal' && a.summary.includes('→ won')), 'activity log records the stage move')
+    const history = (await mgr('GET', `/activity?entity=contact&entityId=${ivan.id}`)).body
+    ok(history.length >= 1 && history.every((a) => a.entity === 'contact' && a.entityId === ivan.id), 'activity filters by entity and entityId')
+    const mgrId = (await admin('GET', '/users')).body.find((u) => u.email === 'mgr@example.com').id
+    ok((await admin('DELETE', `/users/${mgrId}`)).status === 409, 'cannot delete a user who still owns records')
+
+    // The public form: a visitor becomes a contact and a lead deal owned by the first admin.
+    ok((await anon('POST', '/forms/contact-us', { name: 'Visitor One', email: 'v1@example.com', notes: 'call me' })).body.ok === true, 'anonymous visitor submits the public form')
+    const adminDeals = (await admin('GET', '/deals')).body
+    ok(adminDeals.some((d) => d.title === 'Contact us: Visitor One' && d.stage === 'lead' && d.contactName === 'Visitor One'), 'the form creates a lead deal for the admin')
+    ok(!(await mgr('GET', '/deals')).body.some((d) => d.title.startsWith('Contact us')), 'a manager does not see web-form leads')
+    const visitor = (await admin('GET', '/contacts')).body.find((c) => c.name === 'Visitor One')
+    ok((await mgr('GET', `/contacts/${visitor.id}`)).status === 404, "manager gets 404 on the admin's contact card")
+    ok((await anon('POST', '/forms/contact-us', { name: 'Bot', email: 'b@example.com', website: 'spam.example' })).body.ok === true, 'honeypot submission is accepted silently')
+    ok(!(await admin('GET', '/contacts')).body.some((c) => c.name === 'Bot'), 'honeypot submission stores nothing')
+    ok((await anon('POST', '/forms/contact-us', { email: 'x@example.com' })).status === 400, 'a form without the required name is refused')
+    await anon('POST', '/forms/contact-us', { name: 'Visitor 4', phone: '1' })
+    await anon('POST', '/forms/contact-us', { name: 'Visitor 5', phone: '1' })
+    const limited = await anon('POST', '/forms/contact-us', { name: 'Visitor 6', phone: '1' })
+    ok(limited.status === 429, `sixth submission in 10 minutes is rate-limited (${limited.status})`)
+  } finally {
+    await stopServer()
+  }
+}
+
+// ---- frozen packs: kept off the default path; their files still pass the check, and the portal rules still bite ----
+async function frozenSection() {
+  const fapp = join(work, 'frozen')
+  const fcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: fapp, encoding: 'utf8' })
+  ok(spawnSync('node', [CLI, 'create', 'frozen', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for the frozen packs')
+  const refused = fcli('add', 'helpdesk')
+  ok(refused.status !== 0 && refused.stderr.includes('--frozen'), `add <pack> without --frozen is refused (${refused.stderr.trim()})`)
+  ok(fcli('add', 'helpdesk', '--frozen').status === 0 && fcli('add', 'shop', '--frozen').status === 0, 'add helpdesk --frozen, add shop --frozen (they bring the old crm and portal)')
+  const fc = JSON.parse(fcli('check').stdout)
+  ok(fc.ok && fc.probe.seeded.includes('tickets') && fc.probe.seeded.includes('orders') && !fc.probe.seeded.includes('products') && fc.tests.failed === 0 && fc.tests.passed >= 22 && !fc.warnings.some((w) => w.check === 'i18n'), `the frozen packs pass check in Russian (${JSON.stringify({ errors: fc.errors, probe: fc.probe, tests: fc.tests, warnings: fc.warnings.slice(0, 3) })})`)
+  const addCars = fcli('add', 'entity', 'cars', 'make:text!', '--parent', 'contacts', '--title', 'Машины')
+  ok(addCars.status === 0 && !existsSync(join(fapp, 'app', 'api', '_activity.ts')) && readFileSync(join(fapp, 'app', 'api', 'cars.ts'), 'utf8').includes("from './_crm'"), `add entity on the frozen crm logs through its _crm.ts (${addCars.stderr.trim()})`)
+  const carsCheck = JSON.parse(fcli('check').stdout)
+  ok(carsCheck.ok && readFileSync(join(fapp, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes('<CarsOfContact contactId={contactId} />'), `check is green; the frozen contact page got a Cars tab (${JSON.stringify(carsCheck.errors)})`)
+
+  const portalApi = join(fapp, 'app', 'api', 'portal-requests.ts')
+  const portalOriginal = edit(portalApi, ".where(mine(c.get('account'), requests.contactId)).orderBy", '.orderBy')
+  const portalLeak = JSON.parse(fcli('check').stdout)
+  ok(portalLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/portal-requests.ts' && e.message.includes('another customer')), `a portal list without mine() is flagged (${JSON.stringify(portalLeak.errors.map((e) => e.check + ' ' + e.file))})`)
+  writeFileSync(portalApi, portalOriginal.replace("import { mine, requirePortal, type PortalEnv } from './_portal'", "import { mine, type PortalEnv } from './_portal'").replace(".use('*', requirePortal)", ''))
+  const portalOpen = JSON.parse(fcli('check').stdout)
+  ok(portalOpen.errors.some((e) => e.check === 'auth' && e.file === 'app/api/portal-requests.ts' && e.message.includes('requirePortal')) && portalOpen.errors.some((e) => e.check === 'access' && e.file === 'app/api/portal-requests.ts'), 'a portal file without requirePortal is flagged')
+  writeFileSync(portalApi, portalOriginal.replace(".use('*', requirePortal)", ".use('*', requireUser)").replace("import { rateLimit } from './_guard'", "import { rateLimit, requireUser } from './_guard'"))
+  const portalStaff = JSON.parse(fcli('check').stdout)
+  ok(portalStaff.errors.some((e) => e.check === 'access' && e.file === 'app/api/portal-requests.ts' && e.message.includes('staff session')), `a portal file guarded by requireUser answers staff and is flagged (${JSON.stringify(portalStaff.errors.map((e) => e.message))})`)
+  writeFileSync(portalApi, portalOriginal)
+  const portalTicketsApi = join(fapp, 'app', 'api', 'portal-tickets.ts')
+  const portalTicketsOriginal = edit(portalTicketsApi, "db.select(fields).from(tickets).where(mine(c.get('account'), tickets.contactId)).orderBy", 'db.select(fields).from(tickets).orderBy')
+  const hdPortalLeak = JSON.parse(fcli('check').stdout)
+  ok(hdPortalLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/portal-tickets.ts' && e.fix.includes('mine(') && e.fix.includes('tickets.contactId')), `portal tickets without mine() are flagged (${JSON.stringify(hdPortalLeak.errors.map((e) => e.message))})`)
+  writeFileSync(portalTicketsApi, portalTicketsOriginal)
+  const shopApi = join(fapp, 'app', 'api', 'shop.ts')
+  const shopOriginal = edit(shopApi, ".get('/products', (c) => c.json(activeProducts()))", ".get('/products', (c) => c.json(db.select().from(orders).all()))")
+  const shopLeak = JSON.parse(fcli('check').stdout)
+  ok(shopLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/shop.ts' && e.message.includes('public GET /shop/products') && e.message.includes('orders')), `a storefront endpoint that returns orders fails the check (${JSON.stringify(shopLeak.errors.map((e) => e.message))})`)
+  writeFileSync(shopApi, shopOriginal)
+}
+

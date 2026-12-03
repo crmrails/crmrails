@@ -1,45 +1,51 @@
 import { create } from './commands/create.mjs'
 import { add, listPacks } from './commands/add.mjs'
 import { addEntity } from './commands/entity.mjs'
+import { addForm } from './commands/form.mjs'
 import { check } from './commands/check.mjs'
 import { db } from './commands/db.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
 import { VERSION } from './lib/paths.mjs'
 
-const HELP = `crmrails ${VERSION} — AI-first framework for CRMs and admin apps
+const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM, warehouse, booking, helpdesk…)
 
 Usage:
-  crmrails create <dir> [--bare] [--no-install] [--lang ru]
-                                                   new app (login + roles + CRM; --bare = without CRM; --lang ru = Russian UI)
-  crmrails add <pack>                              add a pack (see: crmrails packs)
-  crmrails add entity <plural> [field:type[!][,unique][=Label]...] [--parent <table>] [--shared] [--ledger]
-                                                   new table + API + list page + record page + test
-                                                   types: text int money date datetime bool enum(a|b|c); ! = required
-  crmrails packs                                   list packs
-  crmrails db [--allow-data-loss]                  generate a migration after editing app/db/*.ts
-  crmrails db --redo                               replace the newest migration (only if data.db has not applied it)
-  crmrails check [--pretty]                        verify types, security rules, migrations (JSON by default)
-  crmrails snapshot                                save the code and the local database before a risky change
-  crmrails undo [--code]                           restore the last snapshot (--code: keep the current data)
+  crmrails create <dir> [--lang ru] [--example crm] [--no-install]
+                                     empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators)
+  crmrails add entity <plural> [field:type[!][,unique][=Label]...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow "a>b,c"]
+                                     table + API + list page + record page + test; types: text email int money date datetime
+                                     bool enum(a|b) status(a|b) ref(<table>); ! = required
+  crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
+                                     public page + rate-limited endpoint that creates a row (and a linked one with --also)
+  crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
+  crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
+  crmrails snapshot | undo [--code]  save / restore code and the local database
   crmrails ship init <user@host|local:/abs/path> [--domain d] [--port n] [--name prod]
-                                                   set up a server once (bun, service, daily backups, Caddy + HTTPS)
-  crmrails ship [--dry-run] [--name prod]          check, deploy, check the live app; rolls code and data back on failure
-  crmrails ship rollback [--data]                  back to the previous release (--data: also the data; loses newer entries)
-  crmrails ship backup [--pull] | ship status      back up the server now (--pull: copy here) | what runs there
+  crmrails ship [--dry-run] | ship rollback [--data] | ship backup [--pull] | ship status
+  crmrails packs | add <pack> --frozen   old hand-written packs (crm, portal, helpdesk, shop), kept but not developed
 
 Agents: read AGENTS.md in the app. Run "crmrails check" after every change.`
 
 const [cmd, ...rest] = process.argv.slice(2)
 const flags = new Set(rest.filter((a) => a.startsWith('--')).map((a) => a.split('=')[0]))
-// "--lang ru" / "--lang=ru": the value is not a positional argument.
-const langAt = rest.findIndex((a) => a === '--lang' || a.startsWith('--lang='))
-const lang = langAt < 0 ? 'en' : rest[langAt].includes('=') ? rest[langAt].split('=')[1] : rest[langAt + 1]
-const args = rest.filter((a, i) => !a.startsWith('--') && !(langAt >= 0 && i === langAt + 1 && !rest[langAt].includes('=')))
+// "--lang ru" / "--lang=ru", "--example crm": the value is not a positional argument.
+const valued = new Set()
+function optionValue(name) {
+  const at = rest.findIndex((a) => a === name || a.startsWith(name + '='))
+  if (at < 0) return null
+  if (rest[at].includes('=')) return rest[at].split('=')[1]
+  valued.add(at + 1)
+  return rest[at + 1]
+}
+const lang = optionValue('--lang') ?? 'en'
+optionValue('--example')
+const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
 const commands = {
-  create: () => create(args[0], { bare: flags.has('--bare'), install: !flags.has('--no-install'), lang }),
-  add: () => (args[0] === 'entity' ? addEntity(rest.slice(rest.indexOf('entity') + 1)) : add(args[0])),
+  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example') }),
+  add: () =>
+    args[0] === 'entity' ? addEntity(rest.slice(rest.indexOf('entity') + 1)) : args[0] === 'form' ? addForm(rest.slice(rest.indexOf('form') + 1)) : add(args[0], { frozen: flags.has('--frozen') }),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),
   db: () => db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') }),
