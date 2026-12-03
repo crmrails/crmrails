@@ -30,6 +30,8 @@ Each `add` prints what it wrote (routes, JSON fields, pages, files) and where bu
 
 `add form <plural> [field...] --path <url> --title <label> [--also <plural>]` writes a public page `/#/<url>` and a rate-limited endpoint that creates a row (owner: first admin; `FORM_ASSIGN=round-robin` spreads them) plus, with `--also`, a linked row of another entity.
 
+Bookings (hours, free slots, no double booking, a public page): `add booking <plural> --resource <table> [--service <table>]`; recipe: `crmrails help booking`.
+
 A warehouse: `add entity items name:text:required sku:text:required:unique --shared`, `add entity moves qty:int:required --parent items --shared --ledger --kind in,out`, then `add total items.stock sum:moves.qty --min 0` (stock, debts, sums, counts: `crmrails help totals`).
 
 ## Where things go

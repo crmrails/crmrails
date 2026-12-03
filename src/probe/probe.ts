@@ -5,6 +5,7 @@
 //   portal    — rows of portal account A never reach portal account B;
 //   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return to a visitor a row of
 //               an owned table, nor of a shared (staff-only) table unless app/db marks it `// crmrails:public-read: <table>`;
+//               they are called bare and with ?date=<today>&<link>Id=<seeded row> for every link column;
 //   empty edits — a PATCH/PUT with the body {} on manager A's own row answers 4xx, never a server error;
 //   migrations-on-data — each migration also applies to a database that already has a row in every table.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
@@ -331,6 +332,22 @@ async function main() {
   }
 
   const canaryIds = [...new Set(canaryRows.map((r) => String(r.id)).filter((v) => v !== 'undefined'))]
+  // The planted rows as they are in the database now: a PATCH or DELETE that answers 2xx is a leak only if one of them
+  // changed (ids repeat across tables, and a shared table that every manager may edit can have a row with the same id).
+  const canaryTables = [...seeded.entries()].filter(([t, r]) => canaryRows.includes(r) && 'id' in orm.getTableColumns(t))
+  const canaryState = () => JSON.stringify(canaryTables.map(([t, r]) => db.select().from(t).where(orm.eq(t.id, r.id)).get() ?? null))
+  // Public GET routes are also called with ?date=<today>&<link>Id=<seeded row> for every link column (masterId=…),
+  // so a route that reads rows only when asked (the free slots of one master on one day) is probed with the planted rows.
+  const asked = new URLSearchParams({ date: new Date().toISOString().slice(0, 10) })
+  for (const [, t] of tables) {
+    const cols = Object.entries(orm.getTableColumns(t) as Record<string, unknown>)
+    for (const fk of sqliteCore.getTableConfig(t).foreignKeys) {
+      const ref = fk.reference()
+      const parent = ref.columns.length === 1 && ref.foreignTable !== users ? seeded.get(ref.foreignTable) : undefined
+      const key = cols.find(([, c]) => c === ref.columns[0])?.[0]
+      if (parent && key && !asked.has(key)) asked.set(key, String(parent.id))
+    }
+  }
   const leaked = (text: string) => text.includes(CANARY)
 
   // Body for PATCH: the first required text field of the table named like the file, else of any canary table.
@@ -429,7 +446,7 @@ async function main() {
           const hasParams = r.path.includes(':')
           if (phase !== 'GET' && !hasParams) continue
           const ids = f.kind === 'public' ? [...new Set([...canaryIds, ...sharedIds])] : canaryIds
-          const paths = hasParams ? ids.map((id) => fill(r.path, id)) : [fill(r.path, 'x')]
+          const paths = hasParams ? ids.map((id) => fill(r.path, id)) : [fill(r.path, 'x'), ...(f.kind === 'public' ? [`${fill(r.path, 'x')}?${asked}`] : [])]
           const line = lineOfRoute(f.text, r.method, r.path)
           for (const path of paths) {
             if (phase === 'GET') {
@@ -465,8 +482,9 @@ async function main() {
             } else {
               let hit = 0
               for (const json of phase === 'DELETE' ? [undefined] : patchBodies(f.file)) {
+                const before = canaryState()
                 const res = await call(r.router, phase, path, cookie, json)
-                if (res.status >= 200 && res.status < 300) hit = res.status
+                if (res.status >= 200 && res.status < 300 && (canaryState() !== before || leaked(res.text))) hit = res.status
                 if (hit) break
               }
               if (hit) {

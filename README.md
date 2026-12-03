@@ -22,12 +22,13 @@ Open http://localhost:3000 — the first account you create is the admin.
   - `:unique` answers 409 on duplicates among one owner's rows; `:unique:global` in the whole table (VIN, SKU), at the price of telling everyone that a value exists (`crmrails help owners`). A new row belongs to the owner of its `--parent` row, else of its first required link to an owned table, so a car an admin adds to a manager's client is that manager's (`--owner-from creator`: whoever adds it). `--shared` makes rows visible to the whole team, editable by the creator or an admin; `--ledger` makes add-only tables (stock moves, payments).
 - **`crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where f=v] [--min n] [--max n]`** — a value computed from child rows (stock, rent debt, invoice total, points): one SQL subquery in `app/db/totals.ts`, carried by the table's list and record API and shown on its pages. A ledger made with `--kind in,out` is summed with signs (in adds, out subtracts), so amounts stay positive. With `--min`/`--max` every write to the child runs in a transaction that checks the bound after the write and answers 409; a test for the sum and the bound is written.
 - **`crmrails add form <plural> [fields] --path <url> [--also <plural>]`** — a public page and a rate-limited endpoint (honeypot included) that create a row owned by the first admin (`FORM_ASSIGN=round-robin` spreads them), plus a linked row of another entity with `--also` (a contact and its lead deal).
+- **`crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri]`** — bookings of a shared resource (a master, a table, a room): working hours per resource, free slots computed from the hours minus bookings and the service's length, no double booking (the check and the write in one transaction, 409), times stored as UTC and shown in `APP_TZ`, a staff schedule page per day and a public booking page that returns free times only. The resource and service names become visible to visitors (`// crmrails:public-read`).
 - **`--example crm`** — companies, contacts with a contact page, a deals kanban with allowed stage moves, the activity log and a public contact form, built by running the four generator commands listed in its AGENTS.md (no hand-written pack files).
 - **E-mail, files, assignment in every app** — `sendMail` writes to an outbox table and sends through Resend or Postmark only when `MAIL_PROVIDER` is set; `saveUpload` / `sendStored` check file types by content and serve files only through endpoints that checked access; `pickAssignee` hands new records to a person.
 - **Typed end to end** — change a database column and the page that shows it fails the check. No hand-written fetch code.
 - **Guard rails the agent can't switch off**
   - `check` calls every route against an in-memory database: each must answer 401/403 without a session (unless the file starts with `// crmrails:public`), and a row owned by one manager must not reach another manager (GET) or be changed by them (PATCH/DELETE);
-  - public GET routes (and server-rendered pages in `app/site/`) are called as a visitor and must not return a manager's rows;
+  - public GET routes (and server-rendered pages in `app/site/`) are called as a visitor, bare and with `?date=<today>&<link>Id=<planted row>`, and must not return a manager's rows, nor rows of a staff-only shared table;
   - public endpoints that change data must be rate-limited;
   - the app's tests (`app/**/*.test.ts`, `bun test`, in-memory database) must pass;
   - no secrets in code, no environment variables in browser code;
@@ -98,10 +99,11 @@ The generated code lives in your project and is yours.
 | `crmrails add entity <plural> name:type[:required][:unique[:global]][:label=Text]… [--parent t] [--shared] [--ledger] [--kanban] [--flow a:b] [--owner-from <link>\|creator]` | New table + API + list page (search, filters, pages) + record page + test + migration |
 | `crmrails add form <plural> [field…] [--path url] [--title label] [--also <plural>]` | Public page + rate-limited endpoint that creates a row |
 | `crmrails add total <table>.<name> sum:<child>.<field> \| count:<child> [--where f=v] [--sign f] [--min n] [--max n]` | Computed value in the API and pages; a bound checked in one transaction (409) |
+| `crmrails add booking <plural> --resource t [--service t] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]` | Working hours, free slots, no double booking, staff schedule, public booking page |
 | `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
 | `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
 | `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — one line of JSON |
-| `crmrails try` | Starts the app on a free port with a temporary database, signs up an admin and two managers, uses every entity's endpoints and every public form, builds the pages, stops; prints pass/fail |
+| `crmrails try` | Starts the app on a free port with a temporary database, signs up an admin and two managers, uses every entity's endpoints, every public form and every booking (two visitors racing for one slot), builds the pages, stops; prints pass/fail |
 | `crmrails add external <table>…` | `externalSource` / `externalId` columns (unique together) for imports; `add entity … --external` for new tables |
 | `crmrails import <table> <file \| imports/x.json> [--dry-run] [--restart] [--owner email]` | Upsert rows from a CSV/XLSX/JSON file or a REST API; resumable; snapshot before; JSON report |
 | `crmrails snapshot` / `crmrails undo [--code]` | Save / restore the code and the local database (`--code`: keep the data) |
@@ -153,7 +155,8 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 ## Limits of the generators and the frozen packs
 
 - Generators write one entity per command; a link to the same table, many-to-many links and CSV import/export are written by hand. `add total` covers sums and counts over one child table (with signs and one filter); averages, totals over two levels (lines of orders of a client) and values from other formulas are written by hand. Its bound is checked only on writes through the child's generated endpoints, not on `crmrails import` or hand-written endpoints. `--flow` covers one status field per entity; a status starts at its first value.
-- `add form` creates rows of entities made by `add entity` only, without required links; its owner is the first admin or round-robin.
+- `add form` creates rows of entities made by `add entity` only; a required link is accepted only to a shared table marked public-read (the visitor picks it from a list); its owner is the first admin or round-robin.
+- `add booking`: one resource per booking (no "any free master", no resource groups), one length per service, no buffers between visits, no reminders or online payment; visitors cannot cancel or move their booking themselves; the public page shows no prices. Staff may book over working hours (only overlaps are refused).
 - The generators read what earlier generators wrote from `crmrails.json`; tables edited by hand afterwards are not re-read (labels and links come from the record there).
 
 - Files: `saveUpload` limits the size of each file, not the total per app or per user. Files are not scanned for malware.

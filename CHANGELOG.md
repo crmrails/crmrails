@@ -21,6 +21,26 @@
 - `crmrails try` keeps rows of children with a bounded total inside the bound (amount 1, the adding kind) and accepts that bound's 409 on its second row.
 - Recipe: `crmrails help totals`; the warehouse line in the app's AGENTS.md uses `--kind` and `add total` (5,799 bytes for a new app, was 5,698). Smoke test: `SMOKE_ONLY=totals`.
 
+### Bookings as a generator: crmrails add booking
+
+- `crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book] [--title <label>]`. The resource (a master, a table, a room) and the service are `--shared` entities; the service needs a required int field with its length in minutes (`minutes:int:required`). Writes the bookings table and a working-hours table (`app/db/<plural>.ts`), the rules (`app/api/_<plural>.ts`: `SLOT_MINUTES`, `DEFAULT_HOURS`, `DAYS_AHEAD`, `freeSlots`, `save<Singular>`), the staff API, a public API (`app/api/book-<path>.ts`), a staff schedule page (one day, a column per resource, a booking form, working hours for admins), a public booking page (`/#/<path>`: service, resource, day, free time, name, phone; honeypot; 5 bookings per 10 minutes per IP) and a test file. Recorded in `crmrails.json` (`bookings`).
+- Free slots are the working hours of the day (several stretches a day allowed; a closing time before the opening time runs past midnight, and the night that began the evening before is listed under the day it reaches) minus bookings that are not cancelled, on a grid of `--slot` minutes from each opening time, for the service's length, not in the past and at most `DAYS_AHEAD` days ahead.
+- No double booking: the overlap check and the write run in one `BEGIN IMMEDIATE` transaction; taken time answers 409. Visitors may book only a listed free slot; staff may book any time that does not overlap.
+- Time zone: `APP_TZ` (IANA name, UTC when unset; `app/api/_zone.ts` converts with `Intl`, no dependency). Instants are stored as UTC; hours and the dates people pick are local to `APP_TZ`; an unknown name is an error.
+- The public slots route answers `{ date, slots: [{ startsAt, time }] }` only. `add booking` marks the resource and service tables `// crmrails:public-read` (their names are shown to visitors) and says so in its output.
+- Generated tests: two visitors racing for one slot (200 and 409, and an overlapping staff booking 409), the public slots route carrying no names, phones or ids, a night shift past midnight in `Asia/Tokyo` (UTC anchors and a 23:59 visit taking the 00:00 slot), staff access and cancel, honeypot and rate limit.
+- `crmrails try` sets hours as the admin (a manager gets 403), races two visitors for one slot, checks the free times carry no client data, and cancels as manager A, for every booking.
+- `crmrails help booking` prints the recipe; the app's AGENTS.md gets one line pointing to it (5,698 → 5,859 bytes for a new app).
+
+### add form: required links picked from public-read tables
+
+- `add form` no longer refuses an entity with a required link when the linked table is a `--shared` entity marked `// crmrails:public-read`: the form gets `GET /api/forms/<url>/options` (id and name of each linked table) and a list on the page; a made-up id answers 400. Links to owned tables, and to tables visitors may not see, are still refused, with the reason.
+
+### check: sharper public and write probes
+
+- Public GET routes are also called with `?date=<today>&<link>Id=<planted row>` for every link column, so a route that reads rows only when asked (free slots of one master on one day) is probed with the planted rows.
+- A PATCH or DELETE that answers 2xx is reported as a leak only when a planted owned row really changed (or its text came back). Before, any 2xx on an id that matched a planted row of another table counted, which flagged shared tables every manager may edit (bookings at a front desk).
+
 ### Recipes on demand: crmrails help <topic>
 
 - `crmrails help deploy|import|public|tests` prints a recipe when the agent needs it. The import recipe and deploy details left AGENTS.md, which now has one pointer line: a new app's AGENTS.md went from 6,486 to 5,698 bytes while more is documented. New features put their recipes in `src/rules/topics/<topic>.md`.
