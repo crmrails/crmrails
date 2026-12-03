@@ -2,15 +2,17 @@ import { existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from 
 import { join, resolve, basename } from 'node:path'
 import { TEMPLATE_DIR, FRAMEWORK_ROOT, RUNNING_FROM_SOURCE, VERSION } from '../lib/paths.mjs'
 import { copyDir, readJSON, writeJSON, saveConfig } from '../lib/project.mjs'
-import { applyPack, renderAgents } from '../lib/packs.mjs'
+import { renderAgents } from '../lib/packs.mjs'
+import { EXAMPLES, buildExample } from '../examples/index.mjs'
 import { hasBun, run } from '../lib/run.mjs'
 import { generateMigration } from './db.mjs'
 
 export const LANGS = ['en', 'ru']
 
-export async function create(dir, { bare = false, install = true, lang = 'en' } = {}) {
-  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru]')
+export async function create(dir, { install = true, lang = 'en', example = null } = {}) {
+  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm]')
   if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')}`)
+  if (example !== null && !EXAMPLES[example]) throw new Error(`--example ${example}: examples are ${Object.keys(EXAMPLES).join(', ')}`)
   const root = resolve(dir)
   if (existsSync(root) && readdirSync(root).length > 0) throw new Error(`${dir} exists and is not empty`)
   mkdirSync(root, { recursive: true })
@@ -25,11 +27,11 @@ export async function create(dir, { bare = false, install = true, lang = 'en' } 
   writeJSON(pkgPath, pkg)
 
   if (lang !== 'en') setLanguage(root, lang)
-  saveConfig(root, { version: VERSION, lang, packs: [] })
+  saveConfig(root, { version: VERSION, lang, packs: [], entities: {} })
   renderAgents(root)
-  const report = bare ? { added: [] } : applyPack(root, 'crm')
-
-  const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''})`, `packs: base${report.added.length ? ', ' + report.added.join(', ') : ''}`]
+  const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''}): sign-in, roles, team${example ? '' : '; no business tables yet'}`]
+  // The example is built by the same generators an agent runs; their commands are listed in AGENTS.md.
+  if (example) lines.push(...(await buildExample(root, example, lang)))
 
   if (!install) {
     lines.push('skipped install. Next: cd ' + dir + ' && bun install && bunx crmrails db && bun run dev')
@@ -52,14 +54,7 @@ export async function create(dir, { bare = false, install = true, lang = 'en' } 
   const mig = generateMigration(root)
   if (!mig.ok) lines.push(`migration: ${mig.message}`)
 
-  lines.push(
-    '',
-    'Next:',
-    `  cd ${dir}`,
-    '  bun run dev            # http://localhost:3000 — the first account you register becomes admin',
-    '',
-    'For AI agents: read AGENTS.md first. Run "bunx crmrails check" after every change.',
-  )
+  lines.push(`next: cd ${dir} && bun run dev (http://localhost:3000, the first account is admin). Agents: read AGENTS.md`)
   console.log(lines.join('\n'))
   return 0
 }

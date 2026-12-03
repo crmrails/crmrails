@@ -71,4 +71,4 @@ a { color: var(--accent); }
 .lane { background: var(--bg); border: 1px dashed var(--line); border-radius: var(--radius); padding: 10px; min-height: 240px; display: flex; flex-direction: column; gap: 8px; }
 .lane.over { border-color: var(--accent); }
 .lane-head { display: flex; justify-content: space-between; font-weight: 600; }
-.deal { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; cursor: grab; }
+.kanban-card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; cursor: grab; }

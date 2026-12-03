@@ -1,11 +1,12 @@
 # crmrails
 
-**An AI-first TypeScript framework for CRMs and admin apps.**
-One command gives a working CRM. AI coding agents (Claude Code, Cursor, Codex…) extend it by following the generated `AGENTS.md`, and one command — `crmrails check` — tells them, in short JSON, exactly what they broke.
+**An AI-first TypeScript framework for business apps: CRMs, warehouses, booking, helpdesks, admin panels.**
+`crmrails create` gives an empty app with sign-in, roles and a team. The agent (Claude Code, Cursor, Codex…) assembles the business part with generators — one command per table, form or pipeline — and `crmrails check` tells it, in one line of JSON, what it broke.
 
 ```bash
-npx crmrails create my-crm
-cd my-crm && bun run dev
+npx crmrails create my-app                 # empty: sign-in, roles, team, UI kit
+npx crmrails create my-crm --example crm   # a CRM assembled by four generator commands
+cd my-app && bun run dev
 ```
 
 Open http://localhost:3000 — the first account you create is the admin.
@@ -14,15 +15,14 @@ Open http://localhost:3000 — the first account you create is the admin.
 
 ## What you get
 
-- **Login, roles, team** — admin and manager; sessions in httpOnly cookies; passwords hashed with Bun.
-- **CRM** — companies, contacts with a contact page (fields, deals, history), deals kanban (drag and drop), activity log, CSV import/export (`,` or `;`, quotes, Cyrillic, formula-safe export).
-- **New record types in one command** — `crmrails add entity cars make:text! vin:text!,unique year:int --parent contacts` writes the table, endpoints with the owner filter, a list page, a record page (`/#/cars/<id>`), a test file and the migration. Types include `datetime`; `,unique` answers 409 on duplicates (per owner on owned tables); rows under an owned parent belong to the parent's owner; `--ledger` makes add-only tables (stock moves, payments).
-- **Customer portal (pack `portal`)** — staff invite a contact by link; the customer signs in with a separate account and cookie and sees only their own requests.
-- **Helpdesk (pack `helpdesk`)** — support tickets on the same contacts: assignment (`contact-owner`, `round-robin`, `first-admin`), SLA due times in calendar minutes, internal notes, files, e-mail replies to the customer and e-mail in (Postmark or a generic JSON webhook), the customer's side in the portal. Managers see the tickets assigned to them.
-- **Shop (pack `shop`)** — catalog with images and stock, cart and checkout that write buyers into CRM contacts, orders with status changes and a stock log, payments through `manual`, Stripe Checkout or YooKassa (plain `fetch`, no SDKs), and server-rendered storefront pages (`/shop`, product pages with meta tags and JSON-LD, `/sitemap.xml`).
+- **An empty base** — sign-in, roles (admin, manager), team management, the UI kit, `check`, `snapshot`/`undo`, `ship`. No contacts, deals or other business tables until you generate them.
+- **`crmrails add entity <plural> field:type …`** — writes the table, the endpoints with the owner filter and link checks, a list page, a record page (`/#/<plural>/<id>`), a test file and the migration, and logs every change to the activity log (added with the first entity). Field types: `text`, `email`, `int`, `money`, `date`, `datetime`, `bool`, `enum(a|b)`, `status(a|b|c)`, `ref(<table>)`.
+  - `ref(<table>)` links to another record: the link is checked (you cannot link to a record you can't see), lists show the linked name, and the linked record's page gets a tab with these rows.
+  - `status(…)` starts at its first value and changes by PATCH; `--flow "a>b,c b>c"` lists the allowed moves (others answer 409, and the generated test checks it); `--kanban` shows the list as drag-and-drop lanes.
+  - `,unique` answers 409 on duplicates (per owner on owned tables); `--parent <table>` makes rows belong to a parent row and its owner; `--shared` makes rows visible to the whole team, editable by the creator or an admin; `--ledger` makes add-only tables (stock moves, payments).
+- **`crmrails add form <plural> [fields] --path <url> [--also <plural>]`** — a public page and a rate-limited endpoint (honeypot included) that create a row owned by the first admin (`FORM_ASSIGN=round-robin` spreads them), plus a linked row of another entity with `--also` (a contact and its lead deal).
+- **`--example crm`** — companies, contacts with a contact page, a deals kanban with allowed stage moves, the activity log and a public contact form, built by running the four generator commands listed in its AGENTS.md (no hand-written pack files).
 - **E-mail, files, assignment in every app** — `sendMail` writes to an outbox table and sends through Resend or Postmark only when `MAIL_PROVIDER` is set; `saveUpload` / `sendStored` check file types by content and serve files only through endpoints that checked access; `pickAssignee` hands new records to a person.
-- **Public pages** — `public: true` opens a page to visitors without sign-in (forms, booking). The CRM ships a web form that turns visitors into leads.
-- **Ownership by default** — managers see only their own records, admins see everything; linking to a record you can't see is rejected. Tables without an owner (`--shared`) are visible to the whole team, editable by the creator or an admin.
 - **Typed end to end** — change a database column and the page that shows it fails the check. No hand-written fetch code.
 - **Guard rails the agent can't switch off**
   - `check` calls every route against an in-memory database: each must answer 401/403 without a session (unless the file starts with `// crmrails:public`), and a row owned by one manager must not reach another manager (GET) or be changed by them (PATCH/DELETE);
@@ -32,10 +32,15 @@ Open http://localhost:3000 — the first account you create is the admin.
   - no secrets in code, no environment variables in browser code;
   - a migration that deletes data is not created unless the user approves (`--allow-data-loss`), and the server refuses unapproved ones;
   - a required column without a SQL default is refused, and every migration is replayed on a database that already has rows (`crmrails db --redo` replaces a wrong migration that is not applied yet).
+- **Short rules for the agent** — the app's generated AGENTS.md is about 5 KB: commands, the generator cheat-sheet, where things go, the rules the check enforces. Usage details live at the top of the helper files.
 - **Deploy with automatic rollback** — `crmrails ship` checks the app, uploads a new release to your server, backs up the database, switches, and checks that the new release answers; if anything fails it puts the previous release and the database back by itself. See [Deploy](#deploy).
 - **Undo** — `crmrails snapshot` / `crmrails undo` for code and the local database.
 - **Import from files and SaaS APIs** — `crmrails import contacts imports/pipedrive.json` reads a REST API described by a short JSON config (base URL, auth from `.env`, endpoint, pagination, field mapping with nested paths, transforms and links between imported tables), or a CSV/XLSX/JSON file. One engine, no per-vendor code. See [Import](#import).
-- **Russian interface** — `crmrails create my-crm --lang ru`: every text goes through one `t()` dictionary (`app/locales/ru.ts`, packs bring their own), money in rubles and dates by locale; the check warns about texts without a translation.
+- **Russian interface** — `crmrails create my-app --lang ru`: every text goes through one `t()` dictionary (`app/locales/ru.ts`), money in rubles and dates by locale; generators add English labels they cannot translate as `// TODO translate`, and the check warns about texts without a translation.
+
+### Frozen packs
+
+The earlier hand-written packs — `crm`, `portal` (customer accounts), `helpdesk` (tickets, SLA, e-mail in and out) and `shop` (catalog, checkout, payments, storefront) — are **frozen**: kept in `frozen/`, still passing the check, but not developed and not on the default path. They install only with `crmrails add <pack> --frozen`, and `portal`, `helpdesk` and `shop` bring the old hand-written `crm` pack with them (they are built on its tables), so they do not combine with a CRM made by the generators.
 
 ## Deploy
 
@@ -74,9 +79,9 @@ Limits: rows are written straight into the table, not through the API, so endpoi
 
 ## When to use it — and when not
 
-Use it for: CRMs, client databases, sales pipelines, admin panels, internal tools — apps with users, roles, tables and forms — plus the pages clients use without an account (request forms, booking).
+Use it for: CRMs, warehouses, booking, client databases, sales pipelines, admin panels, internal tools — apps with users, roles, tables and forms — plus the pages clients use without an account (request forms).
 
-Don't use it for: marketing sites and blogs (only the `shop` pack renders pages for search engines), mobile apps, games, heavy real-time collaboration, or when the team already has a stack.
+Don't use it for: marketing sites and blogs, mobile apps, games, heavy real-time collaboration, or when the team already has a stack.
 
 ## Stack
 
@@ -88,18 +93,19 @@ The generated code lives in your project and is yours.
 
 | Command | What it does |
 |---|---|
-| `crmrails create <dir> [--bare] [--lang ru]` | New app with login + CRM (`--bare`: login only; `--lang ru`: Russian interface) |
-| `crmrails add <pack>` / `crmrails packs` | Add a ready-made feature (`crm`, `portal`, `helpdesk`, `shop`) |
-| `crmrails add entity <plural> field:type[!][,unique][=Label]… [--parent t] [--shared] [--ledger]` | New table + API + list page + record page + test |
+| `crmrails create <dir> [--lang ru] [--example crm]` | New empty app (`--example crm`: a CRM built by the generators; `--lang ru`: Russian interface) |
+| `crmrails add entity <plural> field:type[!][,unique][=Label]… [--parent t] [--shared] [--ledger] [--kanban] [--flow "a>b"]` | New table + API + list page + record page + test + migration |
+| `crmrails add form <plural> [field…] [--path url] [--title label] [--also <plural>]` | Public page + rate-limited endpoint that creates a row |
 | `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
 | `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
-| `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — JSON for agents |
+| `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — one line of JSON |
 | `crmrails add external <table>…` | `externalSource` / `externalId` columns (unique together) for imports; `add entity … --external` for new tables |
 | `crmrails import <table> <file \| imports/x.json> [--dry-run] [--restart] [--owner email]` | Upsert rows from a CSV/XLSX/JSON file or a REST API; resumable; snapshot before; JSON report |
 | `crmrails snapshot` / `crmrails undo [--code]` | Save / restore the code and the local database (`--code`: keep the data) |
 | `crmrails ship init <user@host> [--domain d]` | Set up a server once: bun, a systemd service, daily backups, Caddy with HTTPS |
 | `crmrails ship [--dry-run]` | Check, deploy, check the live app; roll back code and data by itself on failure |
 | `crmrails ship rollback [--data]` / `ship backup [--pull]` / `ship status` | Go back a release (`--data`: also the data) / back up now (`--pull`: copy here) / what runs there |
+| `crmrails packs` / `crmrails add <pack> --frozen` | The frozen packs |
 
 ## App layout
 
@@ -120,7 +126,7 @@ Read the app's `AGENTS.md`. Run `bunx crmrails check` after every change; the ta
 ## Develop crmrails itself
 
 ```bash
-node scripts/smoke.mjs   # creates an app, checks it, runs it, tests roles, CSV and the migration guard
+node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs, ship, Russian UI
 ```
 
 ## Limits of the check
@@ -137,19 +143,24 @@ node scripts/smoke.mjs   # creates an app, checks it, runs it, tests roles, CSV 
 
 - Two interface languages: English and Russian (`--lang ru` at create; switching later means editing `LANG` in `app/i18n.ts`). Server error messages stay English and are translated in the browser by exact text (plus "… not found", "too many requests…", "… already exists").
 - The check finds texts without a translation only where `t()` gets a literal; `t(variable)` (statuses, enum values) is not checked.
+- Server messages for generated entities name the record in English (`deal not found`); the generator adds that word to the dictionary (translated when `--singular-title` is in Russian, a TODO otherwise).
 - Russian plural forms are not handled ("{n} products" reads as "товаров — {n}").
 
-## Limits of the packs
+## Limits of the generators and the frozen packs
+
+- Generators write one entity per command; a link to the same table, many-to-many links, CSV import/export and computed fields are written by hand. `--flow` covers one status field per entity; a status starts at its first value.
+- `add form` creates rows of entities made by `add entity` only, without required links; its owner is the first admin or round-robin.
+- The generators read what earlier generators wrote from `crmrails.json`; tables edited by hand afterwards are not re-read (labels and links come from the record there).
 
 - Files: `saveUpload` limits the size of each file, not the total per app or per user. Files are not scanned for malware.
-- Helpdesk: SLA counts calendar minutes (no business hours). E-mail in reads Postmark's JSON and a generic JSON format; other providers need a mapping. No auto-close job and no e-mail threading by `In-Reply-To` (only `[#id]` in the subject).
+- Frozen helpdesk: SLA counts calendar minutes (no business hours). E-mail in reads Postmark's JSON and a generic JSON format; other providers need a mapping. No auto-close job and no e-mail threading by `In-Reply-To` (only `[#id]` in the subject).
 - Mail: no bounce handling; a failed message is retried at most 5 times.
-- Shop: one currency per app; no tax, shipping cost or discounts; refunds are made in the provider's dashboard and only recorded here. Stripe and YooKassa are tested with webhook payloads built in the tests and a stubbed `fetch`, not against live accounts. The storefront has no search or categories.
+- Frozen shop: one currency per app; no tax, shipping cost or discounts; refunds are made in the provider's dashboard and only recorded here. Stripe and YooKassa are tested with webhook payloads built in the tests and a stubbed `fetch`, not against live accounts. The storefront has no search or categories.
 
 ## Roadmap
 
 - **Benchmark**: 20 CRM tasks, an agent with crmrails vs. from scratch — tokens, time, success rate, security defects. Published with the script to reproduce it.
-- Packs: `realtime` (live updates), `site` (pages beyond the shop).
+- Generators: CSV import/export, many-to-many links, `site` (public pages beyond forms).
 - Claude Code plugin and MCP server.
 
 ## License

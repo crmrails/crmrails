@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Tools, not solutions: an empty base and stronger generators
+
+- `crmrails create <dir>` makes an empty app: sign-in, roles, team, UI kit, check, undo, ship. No contacts, deals or other business tables. `--bare` is gone (it is the default now).
+- `crmrails create <dir> --example crm` builds the CRM by running generator commands (`src/examples/crm.mjs`); the commands are written into the app's AGENTS.md (Project notes). The hand-written `crm` pack is no longer used for it.
+- `add entity` new field types: `email`, `status(a|b|c)` (starts at the first value, changed by PATCH; `--flow "a>b,c"` refuses other moves with 409 and writes a test for it), `ref(<table>)` (optional link with `set null`, `ref(<table>)!` required with `restrict`; checked with `assertVisible`; lists and record pages carry the linked name through a join that keeps `visibleTo`; `?<name>Id=` filter; a tab on the linked record's page). `--kanban` renders the list page as lanes (drag and drop, a status picker limited to allowed moves, money totals). Every generated record page has a History tab and a `// crmrails:<singular>-tabs` marker. A generated test checks that a link to another manager's record answers 404.
+- The activity log (`activities` table, `logActivity` in `app/api/_activity.ts`, `GET /api/activity`, page `/#/activity`) is added by the first `add entity`; every generated endpoint logs create/update/delete, status moves as `→ <value>`.
+- New generator `crmrails add form <plural> [fields] [--path] [--title] [--also <plural>] [--assign]`: a public page and a `// crmrails:public` endpoint (rate limit, honeypot, `{ ok }` only) that create a row owned via `pickAssignee` (`FORM_ASSIGN`), plus a linked row of another entity; with its own tests.
+- Generators record entities in `crmrails.json` (`entities`) so later generators know fields, labels and links.
+- `portal`, `helpdesk`, `shop` and the old `crm` pack moved to `frozen/`: kept and still checked by the smoke test, installed only with `crmrails add <pack> --frozen`, not developed.
+- The app's AGENTS.md is shorter: base rules plus a generator cheat-sheet, no domain rules (15,553 bytes for a new app before, 5,522 now; 6,034 for the CRM example including the commands that built it). Recipes moved to the generators and to the headers of the helper files.
+- Terser output: `crmrails check` prints one line of JSON (`packs` only when frozen packs are installed); `add entity`, `add form` and `create` print a few lines.
+
 ### Import from files and SaaS APIs
 
 - `crmrails import <table> <source>`: one engine for every source, no per-vendor code. The source is a CSV/TSV, XLSX or JSON file, or `imports/<service>.json` describing a REST API: `baseUrl`, `auth` (`bearer`, `header`, `query`, `basic`; values come from `.env`), `rateLimit`, `retry`, and per table `endpoint`, `query`, `headers`, `items`, `pagination` (`page`, `offset`, `cursor`, `link` from the body or the `Link` header), `id`, `fields` (paths, `template`, `value`, `transform`, `map`, `default`, `ref` to a table imported earlier). Rows are upserted by `(externalSource, externalId)` and converted to the column type; rejected rows are listed with the reason. `--dry-run` rolls every page back. Each page is a transaction; the position is saved after it, and the same command continues an interrupted run (`--restart` starts over). A real run takes a snapshot first (`crmrails undo` reverts it; removed again when nothing changed). Reports go to `.crmrails/imports/`. Requests are throttled, retried with exponential backoff or `Retry-After`, and credentials are sent only to the `baseUrl` host. The engine (`src/import/engine.ts`) runs with bun inside the app, like the probe.
