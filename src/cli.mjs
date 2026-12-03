@@ -9,7 +9,9 @@ import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
 import { importData } from './commands/import.mjs'
 import { addExternal } from './commands/external.mjs'
-import { VERSION } from './lib/paths.mjs'
+import { VERSION, RULES_DIR } from './lib/paths.mjs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 
 const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM, warehouse, booking, helpdesk…)
 
@@ -68,8 +70,22 @@ const commands = {
   snapshot: () => snapshot(),
   undo: () => undo({ code: flags.has('--code') }),
   ship: () => ship(rest),
+  help: () => help(args[0]),
   version: () => console.log(VERSION),
   '--version': () => console.log(VERSION),
+}
+
+/** crmrails help <topic>: a recipe printed when the agent needs it, instead of always sitting in AGENTS.md. */
+function help(topic) {
+  const dir = join(RULES_DIR, 'topics')
+  const topics = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort() : []
+  if (!topic) {
+    console.log(HELP + `\n\nTopics: crmrails help ${topics.join('|')}`)
+    return 0
+  }
+  if (!topics.includes(topic)) throw new Error(`no help topic "${topic}". Topics: ${topics.join(', ')}`)
+  console.log(readFileSync(join(dir, `${topic}.md`), 'utf8').trimEnd())
+  return 0
 }
 
 // exitCode instead of process.exit(): a long output to a pipe is written in full before node exits.

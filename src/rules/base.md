@@ -17,8 +17,8 @@ Each `add` prints what it wrote (routes, JSON fields, pages, files) and where bu
 - `bunx crmrails db` after editing `app/db/` (writes the migration; applied on next start). `--redo` replaces the newest one while `data.db` has not applied it.
 - `bunx crmrails snapshot` before a risky change; `undo` puts code and local data back (`--code` keeps the data).
 - `bun run dev` (http://localhost:3000) is for the person to look at the app.
-- `bunx crmrails ship` deploys: check, upload, health check, automatic rollback. Once before: `bunx crmrails ship init root@<ip> --domain <domain>`. `ship rollback --data` loses what was entered since the deploy: ask the user first.
-- Data from a spreadsheet or another service: `bunx crmrails import <table> <file | imports/<service>.json> --dry-run`, then without `--dry-run`. `undo` reverts it.
+- `bunx crmrails ship` puts the app online and rolls itself back on failure; `bunx crmrails import` brings data from a file or another service.
+- Details when you need them: `bunx crmrails help deploy|import|public|tests`.
 
 ## Generators: one command per step, then edit what they wrote
 
@@ -49,14 +49,10 @@ A warehouse: `add entity items name:text:required sku:text:required:unique --sha
 
 No other frameworks or ORMs. Leave `server.ts`, `app/db/client.ts`, `drizzle/` and the `// crmrails:` markers alone unless the task is about them.
 
-## Moving data out of a SaaS or a spreadsheet
-
-`bunx crmrails add external <table>` first (rows keep the source id, so re-runs update instead of duplicating). Write `imports/<service>.json` from the service's API docs: `baseUrl`, `auth` naming a `.env` variable (never the key itself), and per table `endpoint`, `pagination`, `items`, `id`, `fields` (paths, `transform`, `map`, `ref` to an imported parent). A file source needs no config when columns match the fields. Import parents first; `--dry-run` until `rejects` are only truly bad rows.
-
 ## Rules the check enforces
 
 It calls every route against an in-memory database (never `data.db`):
-- Every route answers 401/403 without a session: register routes after `.use('*', requireUser)`. A file open to visitors starts with `// crmrails:public`; write that only when the user asks for it, and tell them.
+- Every route answers 401/403 without a session: register routes after `.use('*', requireUser)`. Files open to visitors: `crmrails help public`.
 - Manager B never reads, edits or deletes manager A's rows: every query on a table with `ownerId` has `visibleTo(c.get('user'), table.ownerId)`; a link is checked with `assertVisible` before saving.
 - Public routes: writes start with `rateLimit(...)`; a public GET returns no table rows unless app/db marks the table `// crmrails:public-read: <table>` (only with the user's consent).
 - `bun test` passes. A business rule (no negative stock, no double booking) gets a test.

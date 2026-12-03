@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Recipes on demand: crmrails help <topic>
+
+- `crmrails help deploy|import|public|tests` prints a recipe when the agent needs it. The import recipe and deploy details left AGENTS.md, which now has one pointer line: a new app's AGENTS.md went from 6,486 to 5,698 bytes while more is documented. New features put their recipes in `src/rules/topics/<topic>.md`.
+
 ### Fix: public routes could hand shared tables to visitors
 
 - The route probe now seeds every shared table (no owner) with a staff-only marker. A public GET (`// crmrails:public` files and `app/site/*.ts`) that returns such a row fails the check (`check: "ownership"`), with a fix that names the table. Before, only owned tables were tested, so a public endpoint dumping, say, all appointments with names and phones passed with `ok: true` (found by a judge in an absolute evaluation).

@@ -144,6 +144,9 @@ async function mainSection() {
   ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Home.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages (${tables}; ${pages})`)
   const agents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain rules`)
+  const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
+  const helpBad = spawnSync('node', [CLI, 'help', 'nope'], { encoding: 'utf8' })
+  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help deploy|import|public|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
   const t0 = Date.now()
   const raw = cli('check').stdout
   const check = JSON.parse(raw)
