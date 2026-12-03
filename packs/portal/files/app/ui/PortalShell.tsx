@@ -5,6 +5,7 @@ import { client, call } from './api'
 import { pages } from './pages'
 import { ParamsContext, usePath } from './App'
 import { Button, Card, ErrorText, Field, Input, useAction, useQuery, type Page } from './kit'
+import { t } from '../i18n'
 
 export function PortalShell({ page, params }: { page: Page; params: Record<string, string> }) {
   const me = useQuery(() => call(client.api['portal-auth'].me.$get()))
@@ -14,7 +15,7 @@ export function PortalShell({ page, params }: { page: Page; params: Record<strin
     return () => window.removeEventListener('crmrails:signed-out', me.reload)
   }, [me.reload])
 
-  if (!me.data) return <div className="center muted">{me.error ?? 'Loading…'}</div>
+  if (!me.data) return <div className="center muted">{me.error ?? t('Loading…')}</div>
   if (!me.data.account) return <PortalSignIn signup={me.data.signup} onDone={me.reload} />
   const Current = page.component
   const signOut = async () => {
@@ -24,7 +25,7 @@ export function PortalShell({ page, params }: { page: Page; params: Record<strin
   return (
     <div className="shell">
       <nav className="nav">
-        <div className="brand">{me.data.account.name || 'Portal'}</div>
+        <div className="brand">{me.data.account.name || t('Portal')}</div>
         {pages
           .filter((p) => p.portal && !p.hidden && !p.path.includes(':'))
           .map((p) => (
@@ -35,7 +36,7 @@ export function PortalShell({ page, params }: { page: Page; params: Record<strin
         <div className="nav-foot">
           <div className="muted">{me.data.account.email}</div>
           <Button variant="ghost" onClick={signOut}>
-            Sign out
+            {t('Sign out')}
           </Button>
         </div>
       </nav>
@@ -63,24 +64,24 @@ function PortalSignIn({ signup, onDone }: { signup: boolean; onDone: () => void 
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })
   return (
     <div className="center">
-      <Card title={mode === 'signup' ? 'Create your account' : 'Sign in to your portal'}>
+      <Card title={mode === 'signup' ? t('Create your account') : t('Sign in to your portal')}>
         <form onSubmit={submit} className="stack">
           {mode === 'signup' && (
-            <Field label="Name">
+            <Field label={t('Name')}>
               <Input value={form.name} onChange={set('name')} required />
             </Field>
           )}
-          <Field label="Email">
+          <Field label={t('Email')}>
             <Input type="email" value={form.email} onChange={set('email')} required />
           </Field>
-          <Field label="Password">
+          <Field label={t('Password')}>
             <Input type="password" value={form.password} onChange={set('password')} minLength={8} required />
           </Field>
           <ErrorText error={action.error} />
-          <Button disabled={action.busy}>{mode === 'signup' ? 'Create account' : 'Sign in'}</Button>
+          <Button disabled={action.busy}>{mode === 'signup' ? t('Create account') : t('Sign in')}</Button>
           {signup && (
             <Button type="button" variant="ghost" onClick={() => setMode(mode === 'signup' ? 'login' : 'signup')}>
-              {mode === 'signup' ? 'I have an account' : 'Create an account'}
+              {mode === 'signup' ? t('I have an account') : t('Create an account')}
             </Button>
           )}
         </form>

@@ -16,7 +16,7 @@ Open http://localhost:3000 — the first account you create is the admin.
 
 - **Login, roles, team** — admin and manager; sessions in httpOnly cookies; passwords hashed with Bun.
 - **CRM** — companies, contacts with a contact page (fields, deals, history), deals kanban (drag and drop), activity log, CSV import/export (`,` or `;`, quotes, Cyrillic, formula-safe export).
-- **New record types in one command** — `crmrails add entity cars make:text! year:int --parent contacts` writes the table, endpoints with the owner filter, a list page and a record page (`/#/cars/<id>`), and the migration.
+- **New record types in one command** — `crmrails add entity cars make:text! vin:text!,unique year:int --parent contacts` writes the table, endpoints with the owner filter, a list page, a record page (`/#/cars/<id>`), a test file and the migration. Types include `datetime`; `,unique` answers 409 on duplicates (per owner on owned tables); rows under an owned parent belong to the parent's owner; `--ledger` makes add-only tables (stock moves, payments).
 - **Customer portal (pack `portal`)** — staff invite a contact by link; the customer signs in with a separate account and cookie and sees only their own requests.
 - **Helpdesk (pack `helpdesk`)** — support tickets on the same contacts: assignment (`contact-owner`, `round-robin`, `first-admin`), SLA due times in calendar minutes, internal notes, files, e-mail replies to the customer and e-mail in (Postmark or a generic JSON webhook), the customer's side in the portal. Managers see the tickets assigned to them.
 - **Shop (pack `shop`)** — catalog with images and stock, cart and checkout that write buyers into CRM contacts, orders with status changes and a stock log, payments through `manual`, Stripe Checkout or YooKassa (plain `fetch`, no SDKs), and server-rendered storefront pages (`/shop`, product pages with meta tags and JSON-LD, `/sitemap.xml`).
@@ -32,7 +32,25 @@ Open http://localhost:3000 — the first account you create is the admin.
   - no secrets in code, no environment variables in browser code;
   - a migration that deletes data is not created unless the user approves (`--allow-data-loss`), and the server refuses unapproved ones;
   - a required column without a SQL default is refused, and every migration is replayed on a database that already has rows (`crmrails db --redo` replaces a wrong migration that is not applied yet).
-- **Undo** — `crmrails snapshot` / `crmrails undo` for code.
+- **Deploy with automatic rollback** — `crmrails ship` checks the app, uploads a new release to your server, backs up the database, switches, and checks that the new release answers; if anything fails it puts the previous release and the database back by itself. See [Deploy](#deploy).
+- **Undo** — `crmrails snapshot` / `crmrails undo` for code and the local database.
+- **Russian interface** — `crmrails create my-crm --lang ru`: every text goes through one `t()` dictionary (`app/locales/ru.ts`, packs bring their own), money in rubles and dates by locale; the check warns about texts without a translation.
+
+## Deploy
+
+```bash
+ssh-copy-id root@203.0.113.10                                  # once: SSH key access (crmrails never handles passwords)
+bunx crmrails ship init root@203.0.113.10 --domain crm.example.com
+bunx crmrails ship                                             # every update
+```
+
+- `ship init` (safe to run again) installs bun and, with a domain, Caddy (apt); creates `/srv/<app>/{releases,shared,backups}`, a systemd service `crmrails-<app>` (`NODE_ENV=production`, `DATABASE_PATH=/srv/<app>/shared/data.db`, `UPLOADS_DIR`, `TRUST_PROXY=1`, secrets from `shared/.env`), a Caddy site and a daily backup timer. Secrets go in `.env.production` locally; it is uploaded with mode 600 and never printed (`PORT`, `DATABASE_PATH` and other settings ship controls are left out of it).
+- `ship`: runs the full `crmrails check` (nothing is uploaded if it fails) → takes a local snapshot (code and `data.db`) → uploads the app to `releases/<UTC time>` and runs `bun install --production --frozen-lockfile` → copies the live database to `backups/pre-<id>.db` → points `current` at the release and restarts (migrations run on start) → waits up to 30 s for `/api/health` to answer with the new release id and every migration applied, and for `GET /` to return the page. If any of that fails, it stops the service, points `current` back, restores `pre-<id>.db`, starts the previous release, checks it, and prints `ok: false, rolledBack: true` with the last 30 log lines. The newest 5 releases are kept.
+- `ship rollback` goes back one release, code only; `--data` also restores the database from before the current deploy (everything entered since is lost; the replaced database is kept in `backups/`).
+- `ship backup` runs `deploy/backup.ts` now (`VACUUM INTO` copy of the database and a tarball of uploads, newest 14 of each kept); `--pull` copies the newest to `.crmrails/backups/` on your machine, because backups on the same disk do not survive losing it.
+- `local:/abs/path` instead of `user@host` runs the same scripts in a local folder with a small `bin/svc` instead of systemd (unit files are written to `etc/` but not installed). The smoke test deploys this way. `--dry-run` prints the commands and scripts and connects to nothing.
+
+Limits: one server per target, Debian/Ubuntu with systemd (apt for Caddy); no zero-downtime switch (the service restarts, a few seconds of downtime); a migration that already ran is undone only by restoring the database copy, so data written by the failed release in those seconds is lost; the HTTPS check after a deploy is a warning, not a rollback (certificates can lag behind DNS); backups stay on the server unless you `--pull` them.
 
 ## When to use it — and when not
 
@@ -50,13 +68,16 @@ The generated code lives in your project and is yours.
 
 | Command | What it does |
 |---|---|
-| `crmrails create <dir> [--bare]` | New app with login + CRM (`--bare`: login only) |
+| `crmrails create <dir> [--bare] [--lang ru]` | New app with login + CRM (`--bare`: login only; `--lang ru`: Russian interface) |
 | `crmrails add <pack>` / `crmrails packs` | Add a ready-made feature (`crm`, `portal`, `helpdesk`, `shop`) |
-| `crmrails add entity <plural> field:type[!]… [--parent t] [--shared]` | New table + API + list page + record page |
+| `crmrails add entity <plural> field:type[!][,unique][=Label]… [--parent t] [--shared] [--ledger]` | New table + API + list page + record page + test |
 | `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
 | `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
 | `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — JSON for agents |
-| `crmrails snapshot` / `crmrails undo` | Save / restore the code |
+| `crmrails snapshot` / `crmrails undo [--code]` | Save / restore the code and the local database (`--code`: keep the data) |
+| `crmrails ship init <user@host> [--domain d]` | Set up a server once: bun, a systemd service, daily backups, Caddy with HTTPS |
+| `crmrails ship [--dry-run]` | Check, deploy, check the live app; roll back code and data by itself on failure |
+| `crmrails ship rollback [--data]` / `ship backup [--pull]` / `ship status` | Go back a release (`--data`: also the data) / back up now (`--pull`: copy here) / what runs there |
 
 ## App layout
 
@@ -90,6 +111,12 @@ node scripts/smoke.mjs   # creates an app, checks it, runs it, tests roles, CSV 
 - Guards added in `app/api/index.ts` instead of the router file are not seen; the probe calls each router directly.
 - Without bun the probe and tests do not run; `check` falls back to a text search for `requireUser`/`requireRole` and says so in `warnings`.
 
+## Limits of the languages
+
+- Two interface languages: English and Russian (`--lang ru` at create; switching later means editing `LANG` in `app/i18n.ts`). Server error messages stay English and are translated in the browser by exact text (plus "… not found", "too many requests…", "… already exists").
+- The check finds texts without a translation only where `t()` gets a literal; `t(variable)` (statuses, enum values) is not checked.
+- Russian plural forms are not handled ("{n} products" reads as "товаров — {n}").
+
 ## Limits of the packs
 
 - Files: `saveUpload` limits the size of each file, not the total per app or per user. Files are not scanned for malware.
@@ -100,7 +127,7 @@ node scripts/smoke.mjs   # creates an app, checks it, runs it, tests roles, CSV 
 ## Roadmap
 
 - **Benchmark**: 20 CRM tasks, an agent with crmrails vs. from scratch — tokens, time, success rate, security defects. Published with the script to reproduce it.
-- Packs: `realtime` (live updates), `site` (pages beyond the shop), `deploy`.
+- Packs: `realtime` (live updates), `site` (pages beyond the shop).
 - Claude Code plugin and MCP server.
 
 ## License

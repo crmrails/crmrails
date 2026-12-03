@@ -7,7 +7,8 @@ This repository is the framework, not an app. Apps are generated from it.
 - `src/probe/probe.ts` — run by `check` with bun inside the app: calls every route (access, ownership, portal). It is not copied into apps.
 - `src/commands/entity.mjs` — `crmrails add entity` (templates for table, API, list page, record page).
 - `packs/<name>/` — `pack.json` (deps, marker inserts), `files/` (copied into the app), `rules.md` (appended to the app's AGENTS.md).
-- `scripts/smoke.mjs` — end-to-end test. Run it after every change: `node scripts/smoke.mjs`.
+- `src/deploy/plan.mjs` — the POSIX sh scripts of `crmrails ship`; `src/deploy/transport.mjs` runs them over ssh or in a `local:` folder (the smoke test deploys that way).
+- `scripts/smoke.mjs` — end-to-end test. Run it after every change: `node scripts/smoke.mjs` (`SMOKE_ONLY=main|entity|ship|i18n` for one section). It runs `scripts/i18n-scan.ts`: UI text in the template and packs must go through `t()`.
 
 Rules:
 

@@ -69,17 +69,17 @@
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/requests', title: 'Requests', component: Requests },"
+      "line": "{ path: '/requests', title: t('Requests'), component: Requests },"
     },
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/portal', title: 'My requests', component: PortalHome, portal: true },"
+      "line": "{ path: '/portal', title: t('My requests'), component: PortalHome, portal: true },"
     },
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/portal/join/:token', title: 'Join the portal', component: PortalJoin, public: true },"
+      "line": "{ path: '/portal/join/:token', title: t('Join the portal'), component: PortalJoin, public: true },"
     },
     {
       "file": "app/ui/App.tsx",
@@ -100,6 +100,8 @@
       "file": "app/ui/pages/ContactCard.tsx",
       "marker": "contact-actions",
       "line": "<PortalInvite contactId={contactId} />,"
-    }
+    },
+    { "file": "app/locales/ru.ts", "marker": "locale-imports", "line": "import portal from './ru.portal'" },
+    { "file": "app/locales/ru.ts", "marker": "locale-packs", "line": "...portal," }
   ]
 }

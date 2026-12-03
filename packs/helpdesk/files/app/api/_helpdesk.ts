@@ -11,6 +11,7 @@ import { assignMode, pickAssignee } from './_assign'
 import { sendMail } from './_mail'
 import { saveUpload, type Stored } from './_files'
 import { logActivity } from './_crm'
+import { t } from '../i18n'
 
 /** The current time. Tests move it: clock.now = () => new Date(...) */
 export const clock = { now: () => new Date() }
@@ -118,8 +119,8 @@ export function createTicket(input: {
   if (input.author.kind !== 'staff' || input.author.user.id !== assignee.id) {
     sendMail({
       to: assignee.email,
-      subject: `New ticket #${ticket.id}: ${ticket.subject}`,
-      text: `${contact.name} — ${priority} priority.\n\n${input.body}\n\n${appUrl()}/#/tickets/${ticket.id}`,
+      subject: t('New ticket #{id}: {subject}', { id: ticket.id, subject: ticket.subject }),
+      text: `${t('{name} — {priority} priority.', { name: contact.name, priority: t(priority) })}\n\n${input.body}\n\n${appUrl()}/#/tickets/${ticket.id}`,
     })
   }
   return ticket
@@ -161,7 +162,7 @@ export function addMessage(
       sendMail({
         to: contact.email,
         subject: `[#${ticket.id}] ${ticket.subject}`,
-        text: `${input.body}\n\n—\nReply to this e-mail or open ${appUrl()}/#/portal/tickets/${ticket.id}`,
+        text: `${input.body}\n\n—\n${t('Reply to this e-mail or open {url}', { url: `${appUrl()}/#/portal/tickets/${ticket.id}` })}`,
         replyTo: process.env.HELPDESK_REPLY_TO || undefined,
       })
     }

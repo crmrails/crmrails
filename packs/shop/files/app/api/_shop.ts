@@ -9,11 +9,13 @@ import { assignMode, pickAssignee } from './_assign'
 import { logActivity } from './_crm'
 import { sendMail } from './_mail'
 import { activeProvider } from './_payments'
+import { LANG, LOCALE, t } from '../i18n'
 
 type Order = typeof orders.$inferSelect
 export type Customer = { name: string; email: string; phone: string; address: string; comment?: string }
 
-export const shopCurrency = () => (process.env.SHOP_CURRENCY ?? 'USD').toUpperCase()
+/** SHOP_CURRENCY, default RUB in a Russian app (app/i18n.ts), USD otherwise. */
+export const shopCurrency = () => (process.env.SHOP_CURRENCY ?? (LANG === 'ru' ? 'RUB' : 'USD')).toUpperCase()
 export const siteUrl = () => (process.env.SITE_URL ?? process.env.APP_URL ?? 'http://localhost:3000').replace(/\/$/, '')
 
 export function hashToken(token: string) {
@@ -21,7 +23,7 @@ export function hashToken(token: string) {
 }
 
 export function formatMoney(cents: number, currency = shopCurrency()) {
-  return new Intl.NumberFormat('en', { style: 'currency', currency }).format(cents / 100)
+  return new Intl.NumberFormat(LOCALE, { style: 'currency', currency }).format(cents / 100)
 }
 
 /** Orders that still need someone (counted for round-robin). */
@@ -149,8 +151,8 @@ export function markPaid(order: Order, payment: { paymentId: string; amountCents
   if (contact?.email) {
     sendMail({
       to: contact.email,
-      subject: `Order #${order.id}: payment received`,
-      text: `Thank you! We received ${formatMoney(order.totalCents, order.currency)} for order #${order.id}. We will let you know when it ships.`,
+      subject: t('Order #{id}: payment received', { id: order.id }),
+      text: t('Thank you! We received {sum} for order #{id}. We will let you know when it ships.', { sum: formatMoney(order.totalCents, order.currency), id: order.id }),
     })
   }
   return row

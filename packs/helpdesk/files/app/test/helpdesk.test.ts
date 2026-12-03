@@ -183,7 +183,8 @@ describe('helpdesk', () => {
     await a.send('POST', `/portal-tickets/${t.id}/messages`, { body: 'still wrong' })
     expect((await owner.request('GET', `/tickets/${t.id}`)).body.status).toBe('open')
     await owner.request('POST', `/tickets/${t.id}/messages`, { body: 'Fixed, sorry' })
-    const mail = db.select().from(mailOutbox).where(eq(mailOutbox.to, a.email)).all()
+    // The portal invite went to the same address; count the ticket's mail only.
+    const mail = db.select().from(mailOutbox).where(eq(mailOutbox.to, a.email)).all().filter((m) => m.subject.includes(`[#${t.id}]`))
     expect(mail.length).toBe(1)
     expect(mail[0].subject).toContain(`[#${t.id}]`)
     expect(mail[0].status).toBe('logged')

@@ -4,6 +4,7 @@ import { client, call } from './api'
 import { pages } from './pages'
 import { Button, Card, ErrorText, Field, Input, findPage, useAction, useQuery } from './kit'
 import type { SessionUser } from '../api/_guard'
+import { t } from '../i18n'
 // crmrails:app-imports
 
 const UserContext = createContext<SessionUser | null>(null)
@@ -56,7 +57,7 @@ function SignedIn() {
     return () => window.removeEventListener('crmrails:signed-out', me.reload)
   }, [me.reload])
 
-  if (!me.data) return <div className="center muted">{me.error ?? 'Loading…'}</div>
+  if (!me.data) return <div className="center muted">{me.error ?? t('Loading…')}</div>
   if (!me.data.user) return <SignIn setup={me.data.needsSetup} onDone={me.reload} />
   return (
     <UserContext.Provider value={me.data.user}>
@@ -78,7 +79,7 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
   return (
     <div className="shell">
       <nav className="nav">
-        <div className="brand">CRM</div>
+        <div className="brand">{t('CRM')}</div>
         {visible
           .filter((p) => !p.hidden && !p.path.includes(':'))
           .map((p) => (
@@ -89,10 +90,10 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
           ))}
         <div className="nav-foot">
           <div className="muted">
-            {user.name} · {user.role}
+            {user.name} · {t(user.role)}
           </div>
           <Button variant="ghost" onClick={signOut}>
-            Sign out
+            {t('Sign out')}
           </Button>
         </div>
       </nav>
@@ -119,21 +120,21 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })
   return (
     <div className="center">
-      <Card title={setup ? 'Create the admin account' : 'Sign in'}>
+      <Card title={setup ? t('Create the admin account') : t('Sign in')}>
         <form onSubmit={submit} className="stack">
           {setup && (
-            <Field label="Name">
+            <Field label={t('Name')}>
               <Input value={form.name} onChange={set('name')} required />
             </Field>
           )}
-          <Field label="Email">
+          <Field label={t('Email')}>
             <Input type="email" value={form.email} onChange={set('email')} required />
           </Field>
-          <Field label="Password">
+          <Field label={t('Password')}>
             <Input type="password" value={form.password} onChange={set('password')} minLength={8} required />
           </Field>
           <ErrorText error={action.error} />
-          <Button disabled={action.busy}>{setup ? 'Create and sign in' : 'Sign in'}</Button>
+          <Button disabled={action.busy}>{setup ? t('Create and sign in') : t('Sign in')}</Button>
         </form>
       </Card>
     </div>

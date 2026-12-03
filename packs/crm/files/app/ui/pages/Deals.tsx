@@ -2,8 +2,9 @@ import { useState, type DragEvent, type FormEvent } from 'react'
 import { client, call } from '../api'
 import { Button, Card, ErrorText, Field, Input, Select, money, useAction, useQuery } from '../kit'
 import { DEAL_STAGES, type DealStage } from '../../db/crm'
+import { t } from '../../i18n'
 
-const STAGE_TITLES: Record<DealStage, string> = { lead: 'Lead', qualified: 'Qualified', proposal: 'Proposal', won: 'Won', lost: 'Lost' }
+const STAGE_TITLES: Record<DealStage, string> = { lead: t('Lead'), qualified: t('Qualified'), proposal: t('Proposal'), won: t('Won'), lost: t('Lost') }
 
 export function Deals() {
   const deals = useQuery(() => call(client.api.deals.$get({ query: {} })))
@@ -51,7 +52,7 @@ export function Deals() {
 
   return (
     <div className="stack">
-      <Card title="Pipeline">
+      <Card title={t('Pipeline')}>
         <ErrorText error={deals.error ?? move.error ?? remove.error} />
         <div className="kanban">
           {DEAL_STAGES.map((stage) => {
@@ -94,22 +95,22 @@ export function Deals() {
           })}
         </div>
       </Card>
-      <Card title="New deal">
+      <Card title={t('New deal')}>
         <form onSubmit={submit} className="grid">
-          <Field label="Title">
+          <Field label={t('Title')}>
             <Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} required />
           </Field>
-          <Field label="Amount">
+          <Field label={t('Amount')}>
             <Input type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
           </Field>
-          <Field label="Contact">
+          <Field label={t('Contact')}>
             <Select
               value={form.contactId}
               onChange={(e) => setForm({ ...form, contactId: e.target.value })}
               options={[{ value: '', label: '—' }, ...(contacts.data ?? []).map((c) => ({ value: c.id, label: c.name }))]}
             />
           </Field>
-          <Field label="Company">
+          <Field label={t('Company')}>
             <Select
               value={form.companyId}
               onChange={(e) => setForm({ ...form, companyId: e.target.value })}
@@ -117,7 +118,7 @@ export function Deals() {
             />
           </Field>
           <ErrorText error={add.error} />
-          <Button disabled={add.busy}>Add deal</Button>
+          <Button disabled={add.busy}>{t('Add deal')}</Button>
         </form>
       </Card>
     </div>

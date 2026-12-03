@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create an app from this checkout, check it, run it, exercise the CRM over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
+// SMOKE_ONLY=main|entity|ship|i18n runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'crmrails.mjs')
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const CLI = join(ROOT, 'bin', 'crmrails.mjs')
+const ONLY = process.env.SMOKE_ONLY ?? ''
+const runs = (section) => !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity')
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 const app = join(work, 'app')
 const PORT = 3900 + Math.floor(Math.random() * 90)
@@ -20,10 +25,23 @@ const ok = (cond, what) => {
 }
 const cli = (...args) => spawnSync('node', [CLI, ...args], { cwd: app, encoding: 'utf8' })
 
-function session() {
+/**
+ * fetch, once more on a dropped connection: after a deploy restarts the server, the next request can
+ * reuse a kept-alive socket of the old process and get ECONNRESET.
+ */
+async function fetchAgain(url, init) {
+  try {
+    return await fetch(url, init)
+  } catch {
+    await new Promise((r) => setTimeout(r, 200))
+    return fetch(url, init)
+  }
+}
+
+function session(port = PORT) {
   let cookie = ''
   return async (method, path, json) => {
-    const res = await fetch(`http://localhost:${PORT}/api${path}`, {
+    const res = await fetchAgain(`http://localhost:${port}/api${path}`, {
       method,
       headers: { 'content-type': 'application/json', cookie },
       body: json === undefined ? undefined : JSON.stringify(json),
@@ -39,18 +57,70 @@ function session() {
   }
 }
 
-async function startServer(env = {}) {
-  server = spawn('bun', ['server.ts'], { cwd: app, env: { ...process.env, PORT: String(PORT), ...env }, stdio: 'pipe' })
+async function startServer(env = {}, { cwd = app, port = PORT } = {}) {
+  server = spawn('bun', ['server.ts'], { cwd, env: { ...process.env, PORT: String(port), ...env }, stdio: 'pipe' })
   for (let i = 0; i < 100; i++) {
     try {
-      if ((await fetch(`http://localhost:${PORT}/api/health`)).ok) return
+      if ((await fetch(`http://localhost:${port}/api/health`)).ok) return
     } catch {}
     await new Promise((r) => setTimeout(r, 100))
   }
   throw new Error('server did not start')
 }
 
+async function stopServer() {
+  if (!server) return
+  const s = server
+  server = null
+  const done = new Promise((r) => s.once('exit', r))
+  s.kill()
+  await done
+}
+
+/** A TCP port nobody listens on. */
+function freePort() {
+  return new Promise((resolve) => {
+    const srv = createServer()
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address()
+      srv.close(() => resolve(port))
+    })
+  })
+}
+
+/** Run a query on a SQLite file with bun; returns the parsed JSON the script prints. */
+function sqlite(file, script) {
+  const r = spawnSync('bun', ['-e', `import { Database } from 'bun:sqlite'; const db = new Database(process.argv.at(-1)); const out = (${script})(db); db.close(); console.log(JSON.stringify(out))`, file], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`sqlite on ${file}: ${r.stderr}`)
+  return JSON.parse(r.stdout.trim().split('\n').pop())
+}
+
+/** The last JSON object a command printed (ship prints progress to stderr, dry runs print scripts first). */
+function lastJson(text) {
+  const at = text.lastIndexOf('\n{')
+  return JSON.parse(at >= 0 ? text.slice(at + 1) : text)
+}
+
+let admin, mgr, mgr2, anon, mgrContact
+
 try {
+  if (runs('main')) await mainSection()
+  if (runs('entity')) await entitySection()
+  if (runs('ship')) await shipSection()
+  if (runs('i18n')) await i18nSection()
+} catch (e) {
+  console.error(e)
+  failures++
+} finally {
+  await stopServer()
+  if (!failures) rmSync(work, { recursive: true, force: true })
+  else console.log(`app kept for inspection: ${work}`)
+}
+
+console.log(failures ? `\n${failures} failed` : '\nall passed')
+process.exit(failures ? 1 : 0)
+
+async function mainSection() {
   const created = spawnSync('node', [CLI, 'create', 'app'], { cwd: work, encoding: 'utf8' })
   ok(created.status === 0, 'create app')
   const t0 = Date.now()
@@ -61,9 +131,9 @@ try {
   ok(checkSeconds < 20, `check on a fresh app takes under 20 s (${checkSeconds.toFixed(1)} s)`)
 
   await startServer()
-  const admin = session()
-  const mgr = session()
-  const anon = session()
+  admin = session()
+  mgr = session()
+  anon = session()
 
   ok((await anon('GET', '/contacts')).status === 401, 'anonymous cannot read contacts')
   ok((await admin('POST', '/auth/setup', { email: 'admin@example.com', password: 'secret123', name: 'Admin' })).status === 200, 'first account becomes admin')
@@ -74,7 +144,7 @@ try {
 
   const adminCo = (await admin('POST', '/companies', { name: 'Admin Corp' })).body
   const mgrCo = (await mgr('POST', '/companies', { name: 'Mgr LLC' })).body
-  const mgrContact = (await mgr('POST', '/contacts', { name: 'Ivan', email: 'ivan@example.com', companyId: mgrCo.id })).body
+  mgrContact = (await mgr('POST', '/contacts', { name: 'Ivan', email: 'ivan@example.com', companyId: mgrCo.id })).body
   ok(mgrContact.id > 0, 'manager creates a contact linked to own company')
   ok((await mgr('POST', '/contacts', { name: 'Sneaky', companyId: adminCo.id })).status === 404, "manager cannot link to admin's company")
   ok((await mgr('POST', '/contacts', { name: 'Bad', email: 'not-an-email' })).body.error?.includes('email'), 'invalid email gets a readable error')
@@ -162,7 +232,7 @@ try {
   ok(addCars.status === 0 && addCars.stdout.includes('app/api/cars.ts') && addCars.stdout.includes('contactId'), `add entity cars --parent contacts (${(addCars.stderr || '').trim()})`)
   const carsCheck = JSON.parse(cli('check').stdout)
   ok(carsCheck.ok && carsCheck.probe.seeded.includes('cars'), `check is green after add entity, probe included (${JSON.stringify(carsCheck.errors)})`)
-  ok(readFileSync(join(app, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes("{ key: 'cars', title: 'Cars', content: <CarsOfContact contactId={contactId} /> },"), 'add entity --parent contacts adds a Cars tab to the contact page')
+  ok(readFileSync(join(app, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes("{ key: 'cars', title: t('Cars'), content: <CarsOfContact contactId={contactId} /> },"), 'add entity --parent contacts adds a Cars tab to the contact page')
   ok(cli('add', 'entity', 'cars', 'make:text').status !== 0, 'add entity refuses a name that exists')
   const carsApi = join(app, 'app', 'api', 'cars.ts')
   const carsOriginal = readFileSync(carsApi, 'utf8')
@@ -243,7 +313,7 @@ try {
   await startServer()
   ok((await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })).status === 200, 'admin signs in again')
   await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
-  const mgr2 = session()
+  mgr2 = session()
   await admin('POST', '/users', { email: 'mgr2@example.com', password: 'secret123', name: 'Mgr2', role: 'manager' })
   ok((await mgr2('POST', '/auth/login', { email: 'mgr2@example.com', password: 'secret123' })).status === 200, 'second manager signs in')
   const otherContact = (await mgr('POST', '/contacts', { name: 'Olga' })).body
@@ -449,14 +519,265 @@ try {
   ok(afterRemoval.errors.some((e) => e.file?.endsWith('Companies.tsx')), 'removing a column flags the page that shows it')
   writeFileSync(schemaPath, original)
   ok(JSON.parse(cli('check').stdout).ok, 'reverting the schema makes check green again')
-} catch (e) {
-  console.error(e)
-  failures++
-} finally {
-  server?.kill()
-  if (!failures) rmSync(work, { recursive: true, force: true })
-  else console.log(`app kept for inspection: ${app}`)
 }
 
-console.log(failures ? `\n${failures} failed` : '\nall passed')
-process.exit(failures ? 1 : 0)
+// ---- add entity: datetime, unique, rows follow the parent's owner, ledgers, team names, test visitors ----
+async function entitySection() {
+  const adds = [
+    cli('add', 'entity', 'visits', 'startsAt:datetime!', '--parent', 'contacts'),
+    cli('add', 'entity', 'vehicles', 'vin:text!,unique', '--parent', 'contacts'),
+    cli('add', 'entity', 'plates', 'num:text!,unique', '--shared'),
+    cli('add', 'entity', 'moves', 'qty:int!', '--parent', 'products', '--shared', '--ledger'),
+  ]
+  ok(adds.every((r) => r.status === 0) && ['visits', 'vehicles', 'plates', 'moves'].every((n) => existsSync(join(app, 'app', 'test', `${n}.test.ts`))), `add entity with datetime, ,unique, --shared --ledger writes the files and a test each (${adds.map((r) => r.stderr.trim()).join(' ')})`)
+  const movesApi = readFileSync(join(app, 'app', 'api', 'moves.ts'), 'utf8')
+  ok(!movesApi.includes('.patch(') && !movesApi.includes('.delete(') && !readFileSync(join(app, 'app', 'ui', 'pages', 'MoveCard.tsx'), 'utf8').includes('$patch'), 'a ledger has no PATCH or DELETE route and a read-only record page')
+  ok(readFileSync(join(app, 'app', 'ui', 'pages', 'VisitCard.tsx'), 'utf8').includes('type="datetime-local"'), 'a datetime field is edited with datetime-local')
+  const entCheck = JSON.parse(cli('check').stdout)
+  ok(entCheck.ok && entCheck.tests.failed === 0 && entCheck.probe.seeded.includes('visits') && entCheck.probe.seeded.includes('vehicles'), `check is green with the new entities and their generated tests (${JSON.stringify({ errors: entCheck.errors, tests: entCheck.tests })})`)
+  writeFileSync(join(app, 'app', 'api', 'moves.ts'), movesApi.replace('qty: z.number().int().positive(),', 'qty: z.number().int(),'))
+  const movesBroken = JSON.parse(cli('check').stdout)
+  ok(movesBroken.errors.some((e) => e.check === 'tests' && e.file?.includes('moves.test.ts') && e.message.includes('above zero')), `the generated ledger test catches a quantity of 0 (${JSON.stringify(movesBroken.errors.map((e) => e.message))})`)
+  writeFileSync(join(app, 'app', 'api', 'moves.ts'), movesApi)
+  const redoSql = cli('db', '--redo')
+  ok(redoSql.status === 0 && redoSql.stdout.includes('CREATE TABLE') && redoSql.stdout.includes('-- drizzle/'), `crmrails db prints the SQL of the migration it wrote (${redoSql.stdout.slice(0, 120)})`)
+
+  // Visitors in tests get their own IP; one fixed IP still hits the limit.
+  writeFileSync(
+    join(app, 'app', 'test', 'visitors.test.ts'),
+    "import { expect, test } from 'bun:test'\nimport { anon } from './harness'\n\ntest('20 visitors send the form', async () => {\n  for (let i = 0; i < 20; i++) expect((await anon().request('POST', '/leads', { name: `V${i}`, email: `v${i}@example.com` })).status).toBe(200)\n})\n\ntest('one IP is rate-limited', async () => {\n  let last = 0\n  for (let i = 0; i < 6; i++) last = (await anon({ ip: '1.1.1.1' }).request('POST', '/leads', { name: 'Same', email: 'same@example.com' })).status\n  expect(last).toBe(429)\n})\n",
+  )
+  const visitors = JSON.parse(cli('check').stdout)
+  ok(visitors.ok, `20 anon() form posts pass without 429, anon({ ip }) repeated gets 429 (${JSON.stringify(visitors.errors)})`)
+  rmSync(join(app, 'app', 'test', 'visitors.test.ts'))
+
+  // /api/users/names is a protected route the probe calls.
+  const usersApi = join(app, 'app', 'api', 'users.ts')
+  const usersOriginal = readFileSync(usersApi, 'utf8')
+  writeFileSync(usersApi, usersOriginal.replace(".get('/names', requireUser, ", ".get('/names', "))
+  const namesOpen = JSON.parse(cli('check').stdout)
+  ok(namesOpen.errors.some((e) => e.check === 'access' && e.file === 'app/api/users.ts' && e.message.includes('/users/names')), `the probe calls GET /users/names and flags it without requireUser (${JSON.stringify(namesOpen.errors.map((e) => e.message))})`)
+  writeFileSync(usersApi, usersOriginal)
+
+  await startServer()
+  await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })
+  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
+  await mgr2('POST', '/auth/login', { email: 'mgr2@example.com', password: 'secret123' })
+  const mgrId = (await admin('GET', '/users')).body.find((u) => u.email === 'mgr@example.com').id
+
+  const visit = await mgr('POST', '/visits', { startsAt: '2026-05-01T10:30', contactId: mgrContact.id })
+  const visitBack = (await mgr('GET', `/visits/${visit.body.id}`)).body
+  ok(visit.status === 200 && new Date(visitBack.startsAt).getTime() === new Date('2026-05-01T10:30').getTime(), `a datetime keeps the instant it was given (${JSON.stringify(visitBack)})`)
+
+  ok((await mgr('POST', '/vehicles', { vin: 'VIN-1', contactId: mgrContact.id })).status === 200, 'a manager adds a vehicle')
+  const dupe = await mgr('POST', '/vehicles', { vin: 'VIN-1', contactId: mgrContact.id })
+  ok(dupe.status === 409 && dupe.body.error === 'vin already exists', `the same manager gets 409 on the same VIN (${JSON.stringify(dupe.body)})`)
+  const olga2 = (await mgr2('POST', '/contacts', { name: 'Olga Two' })).body
+  ok((await mgr2('POST', '/vehicles', { vin: 'VIN-1', contactId: olga2.id })).status === 200, "another manager stores the same VIN: unique per owner, no signal about others' data")
+  ok((await mgr('POST', '/plates', { num: 'A-1' })).status === 200 && (await mgr2('POST', '/plates', { num: 'A-1' })).status === 409, 'on a --shared table a duplicate is refused for everyone')
+
+  const byAdmin = (await admin('POST', '/vehicles', { vin: 'ADM-1', contactId: mgrContact.id })).body
+  ok(byAdmin.ownerId === mgrId, `a vehicle an admin adds to a manager's contact belongs to that manager (${byAdmin.ownerId} vs ${mgrId})`)
+  ok((await mgr('GET', '/vehicles')).body.some((v) => v.id === byAdmin.id) && (await mgr('GET', `/vehicles/${byAdmin.id}`)).status === 200, 'that manager sees it in the list and on its page')
+  ok((await mgr2('GET', `/vehicles/${byAdmin.id}`)).status === 404, 'another manager gets 404 on it')
+
+  const bolt = (await admin('POST', '/products', { name: 'Bolt', priceCents: 10 })).body
+  const move = await admin('POST', '/moves', { qty: 2, productId: bolt.id })
+  ok(move.status === 200, `a ledger row is added (${JSON.stringify(move.body)})`)
+  ok((await admin('PATCH', `/moves/${move.body.id}`, { qty: 5 })).status === 404 && (await admin('DELETE', `/moves/${move.body.id}`)).status === 404, 'PATCH and DELETE on a ledger row answer 404')
+  ok((await admin('POST', '/moves', { qty: 0, productId: bolt.id })).status === 400, 'a ledger quantity of 0 answers 400')
+
+  const names = await mgr('GET', '/users/names')
+  ok(names.status === 200 && names.body.length >= 3 && names.body.every((u) => Object.keys(u).sort().join() === 'id,name'), `a manager gets the team's ids and names only (${JSON.stringify(names.body)})`)
+  ok((await mgr('GET', '/users')).status === 403, 'the rest of /api/users stays admin-only')
+  await stopServer()
+}
+
+// ---- crmrails ship to a local: target, rollback of code and data, backups, undo with the database ----
+async function shipSection() {
+  const base = join(work, 'ship')
+  mkdirSync(base, { recursive: true })
+  const sapp = join(base, 'app')
+  const srv = join(base, 'srv')
+  const scli = (...args) => spawnSync('node', [CLI, ...args], { cwd: sapp, encoding: 'utf8' })
+  const sh = (r) => {
+    try {
+      return lastJson(r.stdout)
+    } catch {
+      return { parseError: (r.stdout + r.stderr).slice(-800) }
+    }
+  }
+  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create a second app for deploys')
+  ok((readFileSync(join(sapp, 'AGENTS.md'), 'utf8').match(/\n/g) ?? []).length <= 165 + 4, 'AGENTS.md of a fresh app grew by 4 lines or fewer (165 before this round)')
+  const SPORT = await freePort()
+  const live = session(SPORT)
+  const health = async () => (await fetchAgain(`http://127.0.0.1:${SPORT}/api/health`)).json()
+  const liveDb = join(srv, 'shared', 'data.db')
+  const contactsState = () => sqlite(liveDb, "(db) => { const rows = db.query('SELECT * FROM contacts ORDER BY id').all(); return { n: rows.length, hash: new Bun.CryptoHasher('sha256').update(JSON.stringify(rows)).digest('hex') } }")
+  const journal = () => JSON.parse(readFileSync(join(sapp, 'drizzle', 'meta', '_journal.json'), 'utf8')).entries.length
+
+  const init = scli('ship', 'init', `local:${srv}`, '--port', String(SPORT))
+  const unit = existsSync(join(srv, 'etc', 'crmrails-app.service')) ? readFileSync(join(srv, 'etc', 'crmrails-app.service'), 'utf8') : ''
+  ok(
+    init.status === 0 && sh(init).ok && ['releases', 'shared', 'backups', 'bin/svc'].every((p) => existsSync(join(srv, p))) && unit.includes(`DATABASE_PATH=${srv}/shared/data.db`) && unit.includes('EnvironmentFile='),
+    `ship init local:<dir> creates the folders, bin/svc and the systemd unit${init.status === 0 ? '' : ` (${init.stdout.slice(-300)}${init.stderr.slice(-300)})`}`,
+  )
+  try {
+    const r1 = sh(scli('ship'))
+    const h1 = await health().catch(() => ({}))
+    ok(r1.ok && r1.release && h1.release === r1.release && h1.migrations === journal(), `ship on a fresh app: ok, /api/health serves the release with every migration (${JSON.stringify({ r1, h1 })})`)
+
+    await live('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
+    for (const name of ['One', 'Two', 'Three']) await live('POST', '/contacts', { name })
+    const r2 = sh(scli('ship'))
+    ok(r2.ok && r2.release && r2.release !== r1.release && (await health()).release === r2.release, `a second ship deploys a new release (${JSON.stringify(r2)})`)
+    ok((await live('GET', '/contacts')).body.length === 3 && existsSync(join(srv, 'backups', `pre-${r2.release}.db`)), 'the data survives the deploy and backups/pre-<id>.db was written')
+
+    // A broken type stops the deploy before anything is uploaded.
+    const homePath = join(sapp, 'app', 'ui', 'pages', 'Home.tsx')
+    const home = readFileSync(homePath, 'utf8')
+    writeFileSync(homePath, home.replace('export function Home() {', "export function Home() {\n  const broken: number = 'text'\n  void broken"))
+    const releasesBefore = readdirSync(join(srv, 'releases')).length
+    const snapsBefore = readdirSync(join(sapp, '.crmrails', 'snapshots')).length
+    const broken = scli('ship')
+    const rb = sh(broken)
+    ok(broken.status === 1 && rb.step === 'check' && rb.errors?.some((e) => e.check === 'types') && readdirSync(join(srv, 'releases')).length === releasesBefore && readdirSync(join(sapp, '.crmrails', 'snapshots')).length === snapsBefore, `a type error stops ship at the check: nothing uploaded, no snapshot (${JSON.stringify(rb).slice(0, 300)})`)
+    writeFileSync(homePath, home)
+
+    // A real failure: a unique index that the live data breaks. The check passes (one row per table); the server does not start.
+    await live('POST', '/contacts', { name: 'Dup A', email: 'dup@example.com' })
+    await live('POST', '/contacts', { name: 'Dup B', email: 'dup@example.com' })
+    const before = contactsState()
+    const crmDb = join(sapp, 'app', 'db', 'crm.ts')
+    const crmOriginal = readFileSync(crmDb, 'utf8')
+    writeFileSync(
+      crmDb,
+      crmOriginal
+        .replace("import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core'", "import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core'")
+        .replace("(t) => [index('contacts_owner').on(t.ownerId)],", "(t) => [index('contacts_owner').on(t.ownerId), uniqueIndex('contacts_email').on(t.email)],"),
+    )
+    const idxDb = scli('db')
+    ok(idxDb.status === 0 && sh(scli('check')).ok, `the unique index migration is created and check passes (${idxDb.stdout.trim().slice(0, 200)})`)
+    const r3 = sh(scli('ship'))
+    const h3 = await health().catch(() => ({}))
+    const after = contactsState()
+    ok(r3.ok === false && r3.rolledBack === true && r3.step === 'health' && h3.release === r2.release, `the failed release is rolled back by itself (${JSON.stringify({ ...r3, logTail: r3.logTail?.slice(-3) })} health ${JSON.stringify(h3)})`)
+    ok(after.n === before.n && after.hash === before.hash && Array.isArray(r3.logTail) && r3.logTail.length > 0, `the live data is exactly as before, and the log tail explains why (${JSON.stringify({ before, after })})`)
+    writeFileSync(crmDb, crmOriginal)
+    ok(scli('db', '--redo').status === 0, 'db --redo drops the unapplied unique-index migration')
+
+    // Backups: keep the newest KEEP; --pull copies the newest off the server.
+    const bk = join(base, 'bk')
+    for (const day of ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04']) {
+      spawnSync('bun', ['deploy/backup.ts'], { cwd: sapp, encoding: 'utf8', env: { ...process.env, BACKUP_DATE: day, KEEP: '2', BACKUP_DIR: bk, DATABASE_PATH: liveDb } })
+    }
+    const kept = existsSync(bk) ? readdirSync(bk).filter((f) => /^db-.*\.db$/.test(f)).sort() : []
+    ok(kept.join() === 'db-2026-01-03.db,db-2026-01-04.db', `backup.ts with KEEP=2 keeps the newest two (${kept.join()})`)
+    const pulled = sh(scli('ship', 'backup', '--pull'))
+    ok(pulled.ok && pulled.pulled?.some((f) => f.startsWith('.crmrails/backups/db-')) && pulled.pulled.every((f) => existsSync(join(sapp, f))), `ship backup --pull copies the newest backup to .crmrails/backups (${JSON.stringify(pulled)})`)
+
+    // Manual rollback: code only, then code and data.
+    const r4 = sh(scli('ship'))
+    ok(r4.ok, `ship again after removing the index (${JSON.stringify(r4).slice(0, 300)})`)
+    await live('POST', '/contacts', { name: 'After deploy' })
+    const beforeRollback = contactsState()
+    const back1 = sh(scli('ship', 'rollback'))
+    ok(back1.ok && back1.release === r2.release && (await health()).release === r2.release && contactsState().hash === beforeRollback.hash, `ship rollback returns to the previous release and keeps the data (${JSON.stringify(back1)})`)
+    const preR2 = sqlite(join(srv, 'backups', `pre-${r2.release}.db`), "(db) => { const rows = db.query('SELECT * FROM contacts ORDER BY id').all(); return { n: rows.length, hash: new Bun.CryptoHasher('sha256').update(JSON.stringify(rows)).digest('hex') } }")
+    const back2 = sh(scli('ship', 'rollback', '--data'))
+    const afterData = contactsState()
+    ok(back2.ok && back2.release === r1.release && (await health()).release === r1.release && afterData.hash === preR2.hash && afterData.n === 3 && back2.data.includes('gone'), `ship rollback --data also puts back the data from before that deploy (${JSON.stringify({ back2, afterData, preR2 })})`)
+    const status = sh(scli('ship', 'status'))
+    ok(status.ok && status.current === r1.release && status.running === true && status.health?.release === r1.release, `ship status (${JSON.stringify(status).slice(0, 200)})`)
+  } finally {
+    spawnSync(join(srv, 'bin', 'svc'), ['stop'])
+  }
+
+  // A dry run against a real-looking server connects to nothing (no ssh on PATH).
+  const dryInit = scli('ship', 'init', 'root@203.0.113.1', '--name', 'vps', '--domain', 'crm.example.com', '--dry-run')
+  const dry = spawnSync(process.execPath, [CLI, 'ship', '--name', 'vps', '--dry-run'], { cwd: sapp, encoding: 'utf8', env: { ...process.env, PATH: '/nonexistent' } })
+  ok(dryInit.status === 0 && dry.status === 0 && dry.stdout.includes('BatchMode=yes') && dry.stdout.includes('install --production --frozen-lockfile') && dry.stdout.includes('root@203.0.113.1'), `ship --dry-run prints the ssh command and the scripts without ssh on PATH (${dry.stderr.slice(-300)})`)
+
+  // undo restores the local database too (the add entity snapshot came after the contact was entered).
+  const DPORT = await freePort()
+  const dev = session(DPORT)
+  const localDb = join(sapp, 'data.db')
+  await startServer({}, { cwd: sapp, port: DPORT })
+  await dev('POST', '/auth/setup', { email: 'dev@example.com', password: 'secret123', name: 'Dev' })
+  await stopServer()
+  ok(scli('snapshot').stdout.includes('database'), 'snapshot includes the database')
+  await startServer({}, { cwd: sapp, port: DPORT })
+  await dev('POST', '/auth/login', { email: 'dev@example.com', password: 'secret123' })
+  await dev('POST', '/contacts', { name: 'Undo me' })
+  await stopServer()
+  ok(scli('add', 'entity', 'cars', 'make:text!').status === 0, 'add entity cars (takes its own snapshot)')
+  await startServer({}, { cwd: sapp, port: DPORT })
+  await stopServer()
+  const tables = () => sqlite(localDb, "(db) => db.query(\"SELECT name FROM sqlite_master WHERE type = 'table'\").all().map((r) => r.name)")
+  const undoMe = (file) => sqlite(file, "(db) => db.query(\"SELECT count(*) AS n FROM contacts WHERE name = 'Undo me'\").get().n")
+  ok(tables().includes('cars'), 'the cars migration was applied to data.db')
+  const undo1 = scli('undo')
+  const undone = existsSync(join(sapp, '.crmrails', 'undone')) ? readdirSync(join(sapp, '.crmrails', 'undone')) : []
+  const keptDb = undone.length ? join(sapp, '.crmrails', 'undone', undone[0], 'data.db') : ''
+  ok(undo1.status === 0 && !existsSync(join(sapp, 'app', 'db', 'cars.ts')) && !tables().includes('cars') && undo1.stdout.includes('database restored'), `undo removes the code and the applied table (${undo1.stdout.trim()})`)
+  ok(keptDb && existsSync(keptDb) && sqlite(keptDb, "(db) => db.query(\"SELECT name FROM sqlite_master WHERE name = 'cars'\").all().length") === 1 && undoMe(keptDb) === 1, 'the replaced database is kept in .crmrails/undone/<time>/ with the table and the contact')
+  const undo2 = scli('undo')
+  ok(undo2.status === 0 && undoMe(localDb) === 0, `undo again returns to the manual snapshot, before the contact (${undo2.stdout.trim()})`)
+  scli('snapshot')
+  sqlite(localDb, "(db) => db.run(\"INSERT INTO contacts (name, owner_id, created_at) VALUES ('Kept', 1, 0)\")")
+  const undoCode = scli('undo', '--code')
+  ok(undoCode.status === 0 && undoCode.stdout.includes('not touched') && sqlite(localDb, "(db) => db.query(\"SELECT count(*) AS n FROM contacts WHERE name = 'Kept'\").get().n") === 1, 'undo --code leaves the database alone')
+}
+
+// ---- Russian UI: one t() dictionary, money and dates by locale, warnings for untranslated texts ----
+async function i18nSection() {
+  const scan = spawnSync('bun', [join(ROOT, 'scripts', 'i18n-scan.ts')], { encoding: 'utf8' })
+  ok(scan.status === 0 && JSON.parse(scan.stdout).length === 0, `every text in template/ and packs/*/files/app/ui goes through t() (${scan.stdout.slice(0, 400)}${scan.stderr.slice(0, 200)})`)
+  const bad = join(work, 'scan-bad')
+  mkdirSync(bad, { recursive: true })
+  writeFileSync(join(bad, 'Bad.tsx'), "import { t } from './i18n'\nexport const Bad = () => (\n  <div title=\"Raw title\">\n    <p>{t('Fine')}</p>\n    <button>Click me</button>\n  </div>\n)\n")
+  const caught = spawnSync('bun', [join(ROOT, 'scripts', 'i18n-scan.ts'), bad], { encoding: 'utf8' })
+  const caughtTexts = caught.status === 1 ? JSON.parse(caught.stdout).map((p) => p.text).sort().join('|') : ''
+  ok(caughtTexts === 'Click me|Raw title', `the scan catches a JSX text and a title outside t() (${caughtTexts || caught.stdout + caught.stderr})`)
+
+  const ru = join(work, 'ru')
+  const rcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: ru, encoding: 'utf8' })
+  ok(spawnSync('node', [CLI, 'create', 'ru', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(ru, 'crmrails.json'), 'utf8')).lang === 'ru', 'create --lang ru')
+  ok(['portal', 'helpdesk', 'shop'].every((p) => rcli('add', p).status === 0), 'a Russian app takes portal, helpdesk and shop')
+  const ruCheck = JSON.parse(rcli('check').stdout)
+  ok(ruCheck.ok && ruCheck.tests.failed === 0 && !ruCheck.warnings.some((w) => w.check === 'i18n'), `the Russian app passes check with every text translated (${JSON.stringify({ errors: ruCheck.errors, warnings: ruCheck.warnings.slice(0, 5) })})`)
+  const fmt = spawnSync('bun', ['-e', "const { money, dateTime } = await import('./app/ui/kit.tsx'); const { t, translateError } = await import('./app/i18n.ts'); console.log(JSON.stringify([money(12345).replace(/\\s/g, ' '), t('too many requests, try again in {retry} s', { retry: 5 }), translateError('contact not found'), dateTime(0)]))"], { cwd: ru, encoding: 'utf8' })
+  const [rub, retry, notFound] = fmt.status === 0 ? JSON.parse(fmt.stdout.trim().split('\n').pop()) : []
+  ok(rub === '123,45 ₽' && /[а-я]/.test(retry ?? '') && retry.includes('5') && notFound === 'Не найдено: контакт', `money() in rubles, server messages in Russian (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
+
+  // add entity: labels in Russian go straight into t(); an English one becomes a TODO and one warning.
+  ok(rcli('add', 'entity', 'cars', 'make:text!=Марка', 'vin:text', '--title', 'Автомобили').status === 0, 'add entity with Russian labels')
+  const carsPage = readFileSync(join(ru, 'app', 'ui', 'pages', 'Cars.tsx'), 'utf8')
+  ok(carsPage.includes("t('Марка')") && carsPage.includes("t('Автомобили')"), 'the list page shows the labels through t()')
+  const carsCheck = JSON.parse(rcli('check').stdout)
+  const i18nWarnings = carsCheck.warnings.filter((w) => w.check === 'i18n')
+  ok(carsCheck.ok && i18nWarnings.length === 1 && i18nWarnings[0].file === 'app/locales/ru.ts' && i18nWarnings[0].message.includes("'Vin'"), `vin without a label is the one warning, at app/locales/ru.ts (${JSON.stringify(i18nWarnings)})`)
+  const homePath = join(ru, 'app', 'ui', 'pages', 'Home.tsx')
+  const home = readFileSync(homePath, 'utf8')
+  writeFileSync(homePath, home.replace("{t('Pick a section on the left.')}", "{t('Pick a section on the left.')} {t('Brand new text')}"))
+  const newText = JSON.parse(rcli('check').stdout).warnings.filter((w) => w.check === 'i18n' && w.message.includes('Brand new text'))
+  ok(newText.length === 1 && newText[0].file === 'app/ui/pages/Home.tsx' && newText[0].line > 1 && newText[0].fix.includes('app/locales/ru.ts'), `a new t() text without a translation is a warning with file and line (${JSON.stringify(newText)})`)
+  writeFileSync(homePath, home)
+
+  const RPORT = await freePort()
+  await startServer({}, { cwd: ru, port: RPORT })
+  try {
+    const boss = session(RPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
+    const ivan = (await boss('POST', '/contacts', { name: 'Иван', email: 'ivan@example.com' })).body
+    ok((await boss('POST', '/portal-invites', { contactId: ivan.id })).status === 200, 'staff invite a contact in the Russian app')
+    const shop = await fetch(`http://localhost:${RPORT}/shop`)
+    const shopHtml = await shop.text()
+    ok(shop.ok && shopHtml.includes('<html lang="ru">') && shopHtml.includes('<h1>Магазин</h1>') && shopHtml.includes('Корзина'), 'GET /shop is in Russian with lang="ru"')
+    ok((await boss('GET', '/contacts/99999')).body.error === 'contact not found', 'server messages stay English (the browser translates them)')
+  } finally {
+    await stopServer()
+  }
+  const subjects = sqlite(join(ru, 'data.db'), "(db) => db.query('SELECT subject FROM mail_outbox').all().map((r) => r.subject)")
+  ok(subjects.includes('Ваш доступ в личный кабинет клиента'), `the portal invite e-mail has a Russian subject (${JSON.stringify(subjects)})`)
+}

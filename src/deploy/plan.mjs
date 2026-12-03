@@ -1,0 +1,382 @@
+// POSIX sh scripts for every remote step of `crmrails ship`. Both transports (ssh and local:) run these
+// same scripts with `sh -s`, so what the smoke test runs against a local folder is what a server runs.
+//
+// Layout on the target (<dir>, default /srv/<app>):
+//   releases/<id>/      one folder per deploy (the app's code + node_modules), newest 5 kept
+//   current -> releases/<id>
+//   shared/.env         secrets (mode 600), from the local .env.production
+//   shared/release.env  CRMRAILS_RELEASE=<id>, read by the service
+//   shared/data.db      the database; shared/uploads/ the uploaded files; shared/app.log (local: targets)
+//   backups/            pre-<id>.db before each deploy, db-<day>.db and uploads-<day>.tgz daily
+//   etc/                the systemd units and the Caddyfile, as written (installed only on a real server)
+//   bin/svc             local: targets only — start/stop/restart/status instead of systemctl
+
+/** A value as one sh word. */
+export const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`
+
+export const KEEP_RELEASES = 5
+/** Never copied to the server: local data, secrets, dependencies (installed there), crmrails' own files. */
+export const UPLOAD_EXCLUDES = ['node_modules', 'data.db*', '.env*', '.crmrails', 'uploads', 'backups', '.git']
+/** Settings ship controls; kept out of shared/.env so a copied .env.example cannot point the server at another database. */
+export const RESERVED_ENV = ['NODE_ENV', 'PORT', 'DATABASE_PATH', 'UPLOADS_DIR', 'TRUST_PROXY', 'CRMRAILS_RELEASE']
+
+/** Variables and helpers every script starts with. */
+function preamble(t) {
+  return [
+    'set -u',
+    'export PATH="${HOME:-/root}/.bun/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
+    `APP=${q(t.app)}`,
+    `DIR=${q(t.dir)}`,
+    `PORT=${q(t.port)}`,
+    `DOMAIN=${q(t.domain ?? '')}`,
+    `MODE=${q(t.local ? 'local' : 'systemd')}`,
+    'UNIT="crmrails-$APP"',
+    'step() { echo "@@step@@$*"; }',
+    'fail() { echo "@@error@@$*"; exit 1; }',
+    // The service: systemd on a server, bin/svc in a local: folder.
+    'svc() { if [ "$MODE" = local ]; then "$DIR/bin/svc" "$1"; else systemctl "$1" "$UNIT"; fi; }',
+    'svc_alive() { if [ "$MODE" = local ]; then "$DIR/bin/svc" status >/dev/null 2>&1; else systemctl is-active --quiet "$UNIT"; fi; }',
+    'release_of() { r=$(readlink "$DIR/current" 2>/dev/null || true); echo "${r##*/}"; }',
+    'log_tail() { if [ "$MODE" = local ]; then tail -n 30 "$DIR/shared/app.log" 2>/dev/null; else journalctl -u "$UNIT" -n 30 --no-pager 2>/dev/null; fi; }',
+    // A consistent copy of the live database (also while the app writes to it): VACUUM INTO, source read-only.
+    `db_copy() { "$BUN" -e 'import { Database } from "bun:sqlite"; const [src, dest] = process.argv.slice(-2); const d = new Database(src, { readonly: true }); d.run("VACUUM INTO ?", [dest]); d.close()' "$1" "$2"; }`,
+    'BUN=$(command -v bun || true)',
+    '',
+  ].join('\n')
+}
+
+function unitFile(t) {
+  return `[Unit]
+Description=crmrails app ${t.app}
+After=network.target
+
+[Service]
+WorkingDirectory=${t.dir}/current
+EnvironmentFile=${t.dir}/shared/.env
+EnvironmentFile=${t.dir}/shared/release.env
+Environment=NODE_ENV=production
+Environment=PORT=${t.port}
+Environment=DATABASE_PATH=${t.dir}/shared/data.db
+Environment=UPLOADS_DIR=${t.dir}/shared/uploads
+Environment=TRUST_PROXY=1
+ExecStart=@BUN@ server.ts
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+`
+}
+
+function backupUnits(t) {
+  const service = `[Unit]
+Description=crmrails backup of ${t.app}
+
+[Service]
+Type=oneshot
+WorkingDirectory=${t.dir}
+Environment=DATABASE_PATH=${t.dir}/shared/data.db
+Environment=UPLOADS_DIR=${t.dir}/shared/uploads
+Environment=BACKUP_DIR=${t.dir}/backups
+Environment=KEEP=${t.keep}
+ExecStart=@BUN@ ${t.dir}/current/deploy/backup.ts
+`
+  const timer = `[Unit]
+Description=Daily backup of crmrails app ${t.app}
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+`
+  return { service, timer }
+}
+
+/** bin/svc: the local stand-in for systemd. Same environment as the unit; logs to shared/app.log. */
+function svcScript(t) {
+  return `#!/bin/sh
+# Written by crmrails ship init for a local: target. Usage: svc start|stop|restart|status
+DIR=${q(t.dir)}
+BUN=@BUN@
+PID="$DIR/shared/app.pid"
+LOG="$DIR/shared/app.log"
+running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
+loadenv() {
+  [ -f "$1" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    k=\${line%%=*}; v=\${line#*=}; v=\${v#\\"}; v=\${v%\\"}
+    export "$k=$v"
+  done < "$1"
+}
+start() {
+  running && return 0
+  cd "$DIR/current" || exit 1
+  (
+    loadenv "$DIR/shared/.env"
+    loadenv "$DIR/shared/release.env"
+    export NODE_ENV=production PORT=${q(t.port)} DATABASE_PATH="$DIR/shared/data.db" UPLOADS_DIR="$DIR/shared/uploads" TRUST_PROXY=1
+    exec nohup "$BUN" server.ts
+  ) </dev/null >>"$LOG" 2>&1 &
+  echo $! > "$PID"
+}
+stop() {
+  if running; then
+    pid=$(cat "$PID"); kill "$pid" 2>/dev/null
+    i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID"
+}
+case "\${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) running ;;
+  *) echo "usage: svc start|stop|restart|status" >&2; exit 2 ;;
+esac
+`
+}
+
+/** Write `content` to `path` from inside a script (heredoc with a quoted marker: nothing is expanded). */
+const writeFile = (path, content) => `cat > ${path} <<'CRMRAILS_EOF'\n${content}CRMRAILS_EOF\n`
+
+/** ship init: folders, service, backup timer, proxy. Safe to run again. */
+export function setupScript(t) {
+  const { service, timer } = backupUnits(t)
+  return `${preamble(t)}
+if [ -z "$BUN" ]; then
+  [ "$MODE" = local ] && fail "bun is not installed on this machine: https://bun.sh"
+  step "installing bun"
+  command -v unzip >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq unzip curl) >/dev/null || fail "could not install unzip (needed by the bun installer)"
+  curl -fsSL https://bun.sh/install | bash >/dev/null 2>&1 || fail "could not install bun"
+  BUN="\${HOME:-/root}/.bun/bin/bun"
+fi
+step "bun $("$BUN" --version)"
+mkdir -p "$DIR/releases" "$DIR/shared/uploads" "$DIR/backups" "$DIR/etc" || fail "cannot create $DIR"
+[ -f "$DIR/shared/.env" ] || : > "$DIR/shared/.env"
+chmod 600 "$DIR/shared/.env"
+[ -f "$DIR/shared/release.env" ] || echo "CRMRAILS_RELEASE=none" > "$DIR/shared/release.env"
+step "folders in $DIR"
+${writeFile('"$DIR/etc/$UNIT.service"', unitFile(t))}${writeFile('"$DIR/etc/$UNIT-backup.service"', service)}${writeFile('"$DIR/etc/$UNIT-backup.timer"', timer)}sed -i.bak "s#@BUN@#$BUN#" "$DIR/etc/$UNIT.service" "$DIR/etc/$UNIT-backup.service" && rm -f "$DIR"/etc/*.bak
+if [ -n "$DOMAIN" ]; then
+  printf '%s {\\n\\treverse_proxy 127.0.0.1:%s\\n}\\n' "$DOMAIN" "$PORT" > "$DIR/etc/Caddyfile"
+fi
+step "unit files in $DIR/etc"
+if [ "$MODE" = local ]; then
+  mkdir -p "$DIR/bin"
+${writeFile('"$DIR/bin/svc"', svcScript(t))}  sed -i.bak "s#@BUN@#$BUN#" "$DIR/bin/svc" && rm -f "$DIR/bin/svc.bak"
+  chmod +x "$DIR/bin/svc"
+  step "local service $DIR/bin/svc (systemd and Caddy are not installed for local: targets)"
+else
+  command -v systemctl >/dev/null 2>&1 || fail "systemd is needed on the server"
+  cp "$DIR/etc/$UNIT.service" "$DIR/etc/$UNIT-backup.service" "$DIR/etc/$UNIT-backup.timer" /etc/systemd/system/ || fail "cannot write /etc/systemd/system (log in as root)"
+  systemctl daemon-reload
+  systemctl enable "$UNIT" >/dev/null 2>&1
+  systemctl enable --now "$UNIT-backup.timer" >/dev/null 2>&1
+  step "systemd: $UNIT.service, daily $UNIT-backup.timer"
+  if [ -n "$DOMAIN" ]; then
+    if ! command -v caddy >/dev/null 2>&1; then
+      step "installing caddy"
+      (apt-get update -qq && apt-get install -y -qq caddy) >/dev/null 2>&1 || fail "could not install caddy with apt; install it by hand: https://caddyserver.com/docs/install"
+    fi
+    cp "$DIR/etc/Caddyfile" "/etc/caddy/crmrails-$APP.caddy"
+    grep -q 'import /etc/caddy/crmrails-\\*.caddy' /etc/caddy/Caddyfile 2>/dev/null || echo 'import /etc/caddy/crmrails-*.caddy' >> /etc/caddy/Caddyfile
+    systemctl reload caddy 2>/dev/null || systemctl restart caddy || fail "caddy did not accept the config: caddy validate --config /etc/caddy/Caddyfile"
+    step "caddy: https://$DOMAIN -> 127.0.0.1:$PORT (the certificate arrives once DNS points here)"
+  fi
+fi
+echo "@@ok@@"
+`
+}
+
+/** After the upload: install dependencies in the new release. Prints the release that is live now. */
+export function releaseScript(t, id) {
+  return `${preamble(t)}
+[ -n "$BUN" ] || fail "bun is missing on the target; run crmrails ship init again"
+echo "@@prev@@$(release_of)"
+cd "$DIR/releases/${id}" || fail "release folder missing"
+"$BUN" install --production --frozen-lockfile >"$DIR/shared/install.log" 2>&1 || { tail -n 20 "$DIR/shared/install.log"; fail "bun install failed in the new release (log: shared/install.log)"; }
+echo "@@ok@@"
+`
+}
+
+/** A copy of the live database before the switch, so a failed deploy can put the data back. */
+export function backupBeforeScript(t, id) {
+  return `${preamble(t)}
+if [ -f "$DIR/shared/data.db" ]; then
+  db_copy "$DIR/shared/data.db" "$DIR/backups/pre-${id}.db" || fail "could not back up the database"
+  echo "@@predb@@backups/pre-${id}.db"
+fi
+echo "@@ok@@"
+`
+}
+
+/** Point current at the release, tell the service which release it runs, restart. Migrations run on start. */
+export function switchScript(t, id) {
+  return `${preamble(t)}
+ln -sfn "$DIR/releases/${id}" "$DIR/current" || fail "cannot switch current"
+echo "CRMRAILS_RELEASE=${id}" > "$DIR/shared/release.env"
+svc restart || fail "the service did not restart"
+echo "@@ok@@"
+`
+}
+
+/**
+ * Wait up to 30 s for the release to answer /api/health (the release id proves it is the new process),
+ * then report the health JSON, GET / and the number of migrations in the release's journal.
+ * Gives up early when the process is gone (it crashed on start, e.g. a migration failed).
+ */
+export function healthScript(t, id, { seconds = 30 } = {}) {
+  return `${preamble(t)}
+want='"release":"${id}"'
+out=''
+i=0
+dead=0
+while [ $i -lt ${seconds} ]; do
+  out=$(curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null || true)
+  case "$out" in *"$want"*) break ;; esac
+  if svc_alive; then dead=0; else dead=$((dead+1)); [ $dead -ge 3 ] && break; fi
+  sleep 1
+  i=$((i+1))
+done
+echo "@@health@@$out"
+echo "@@root@@$(curl -sS -o /dev/null --max-time 5 -w '%{http_code} %{content_type}' "http://127.0.0.1:$PORT/" 2>/dev/null || true)"
+n=0
+journal="$DIR/releases/${id}/drizzle/meta/_journal.json"
+[ -f "$journal" ] && n=$(grep -o '"tag"' "$journal" | wc -l | tr -d ' ')
+echo "@@journal@@$n"
+if [ -n "$DOMAIN" ]; then
+  echo "@@public@@$(curl -fsS --max-time 10 "https://$DOMAIN/api/health" 2>&1 | head -c 300)"
+fi
+echo "@@ok@@"
+`
+}
+
+/**
+ * Put the previous release back after a failed deploy: stop, point current back, restore the
+ * database copied before the deploy (if there was one), start, and remove the failed release.
+ */
+export function rollbackScript(t, failed, prev) {
+  return `${preamble(t)}
+echo "@@log@@"
+log_tail
+echo "@@endlog@@"
+svc stop
+if [ -n ${q(prev)} ]; then
+  ln -sfn "$DIR/releases/${prev}" "$DIR/current" || fail "cannot switch current back"
+  echo "CRMRAILS_RELEASE=${prev}" > "$DIR/shared/release.env"
+  if [ -f "$DIR/backups/pre-${failed}.db" ]; then
+    rm -f "$DIR/shared/data.db-wal" "$DIR/shared/data.db-shm"
+    cp "$DIR/backups/pre-${failed}.db" "$DIR/shared/data.db.restore" && mv "$DIR/shared/data.db.restore" "$DIR/shared/data.db" || fail "could not restore the database from backups/pre-${failed}.db"
+    echo "@@restored@@backups/pre-${failed}.db"
+  fi
+  svc start || fail "the previous release did not start"
+fi
+rm -rf "$DIR/releases/${failed}"
+echo "@@ok@@"
+`
+}
+
+/** Manual rollback to the release before the current one; with data, also the database copied before the current deploy. */
+export function manualRollbackScript(t, { data = false, stamp }) {
+  return `${preamble(t)}
+cur=$(release_of)
+[ -n "$cur" ] || fail "nothing is deployed yet"
+prev=$(ls -1 "$DIR/releases" | sort | awk -v c="$cur" '$0 < c' | tail -n 1)
+[ -n "$prev" ] || fail "there is no release before $cur to go back to"
+${data ? `[ -f "$DIR/backups/pre-$cur.db" ] || fail "backups/pre-$cur.db is missing: the data from before $cur was not saved (first deploy?)"
+db_copy "$DIR/shared/data.db" "$DIR/backups/replaced-${stamp}.db" || fail "could not save the current database first"
+echo "@@saved@@backups/replaced-${stamp}.db"` : ''}
+svc stop
+ln -sfn "$DIR/releases/$prev" "$DIR/current" || fail "cannot switch current back"
+echo "CRMRAILS_RELEASE=$prev" > "$DIR/shared/release.env"
+${data ? `rm -f "$DIR/shared/data.db-wal" "$DIR/shared/data.db-shm"
+cp "$DIR/backups/pre-$cur.db" "$DIR/shared/data.db.restore" && mv "$DIR/shared/data.db.restore" "$DIR/shared/data.db" || fail "could not restore the database"
+echo "@@restored@@backups/pre-$cur.db"` : ''}
+svc start || fail "the previous release did not start"
+rm -rf "$DIR/releases/$cur"
+echo "@@from@@$cur"
+echo "@@to@@$prev"
+echo "@@ok@@"
+`
+}
+
+/** Keep the newest releases (never the live one) and their pre-deploy database copies. */
+export function pruneScript(t) {
+  return `${preamble(t)}
+cur=$(release_of)
+cd "$DIR/releases" || exit 0
+n=$(ls -1 | wc -l | tr -d ' ')
+if [ "$n" -gt ${KEEP_RELEASES} ]; then
+  ls -1 | sort | head -n $((n - ${KEEP_RELEASES})) | while IFS= read -r r; do
+    [ "$r" = "$cur" ] && continue
+    rm -rf "$DIR/releases/$r"
+    echo "@@pruned@@$r"
+  done
+fi
+for f in "$DIR"/backups/pre-*.db; do
+  [ -f "$f" ] || continue
+  r=\${f##*/pre-}; r=\${r%.db}
+  [ -d "$DIR/releases/$r" ] || rm -f "$f"
+done
+echo "@@ok@@"
+`
+}
+
+/** Run deploy/backup.ts of the live release now; print the newest backups. */
+export function backupNowScript(t) {
+  return `${preamble(t)}
+[ -f "$DIR/current/deploy/backup.ts" ] || fail "the live release has no deploy/backup.ts; ship first"
+cd "$DIR" && DATABASE_PATH="$DIR/shared/data.db" UPLOADS_DIR="$DIR/shared/uploads" BACKUP_DIR="$DIR/backups" KEEP=${q(t.keep)} "$BUN" "$DIR/current/deploy/backup.ts" || fail "backup.ts failed"
+echo "@@db@@$(ls -1 "$DIR"/backups/db-*.db 2>/dev/null | sort | tail -n 1)"
+echo "@@uploads@@$(ls -1 "$DIR"/backups/uploads-*.tgz 2>/dev/null | sort | tail -n 1)"
+echo "@@ok@@"
+`
+}
+
+/** Current and previous release, health, newest backups. */
+export function statusScript(t) {
+  return `${preamble(t)}
+cur=$(release_of)
+echo "@@current@@$cur"
+echo "@@previous@@$(ls -1 "$DIR/releases" 2>/dev/null | sort | awk -v c="$cur" '$0 < c' | tail -n 1)"
+echo "@@running@@$(svc_alive && echo yes || echo no)"
+echo "@@health@@$(curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/health" 2>/dev/null || true)"
+ls -1t "$DIR/backups" 2>/dev/null | head -n 5 | while IFS= read -r f; do echo "@@backup@@$f"; done
+echo "@@ok@@"
+`
+}
+
+/** Parse the @@key@@value lines a script printed. Keys that repeat become arrays. */
+export function parseOutput(text) {
+  const out = { lines: [] }
+  let inLog = false
+  const log = []
+  for (const line of text.split('\n')) {
+    if (line === '@@log@@') {
+      inLog = true
+      continue
+    }
+    if (line === '@@endlog@@') {
+      inLog = false
+      continue
+    }
+    if (inLog) {
+      log.push(line)
+      continue
+    }
+    const m = line.match(/^@@(\w+)@@(.*)$/)
+    if (!m) {
+      if (line.trim()) out.lines.push(line)
+      continue
+    }
+    const [, k, v] = m
+    if (k === 'step' || k === 'pruned' || k === 'backup') (out[k] ??= []).push(v)
+    else out[k] = v
+  }
+  if (log.length) out.log = log.filter((l) => l !== '')
+  return out
+}

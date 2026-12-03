@@ -4,6 +4,7 @@ import { client, call } from '../api'
 import { useUser } from '../App'
 import { Badge, Button, Card, ErrorText, Field, Input, Select, Table, date, link, useAction, useQuery } from '../kit'
 import { TICKET_PRIORITIES } from '../../db/helpdesk'
+import { t } from '../../i18n'
 
 type Filter = 'mine' | 'all' | 'breached'
 
@@ -22,9 +23,9 @@ export function Tickets() {
   const empty = { contactId: '', subject: '', body: '', priority: 'normal' as (typeof TICKET_PRIORITIES)[number] }
   const [form, setForm] = useState(empty)
   const add = useAction(async () => {
-    const t = await call(client.api.tickets.$post({ json: { contactId: Number(form.contactId), subject: form.subject, body: form.body, priority: form.priority } }))
+    const tk = await call(client.api.tickets.$post({ json: { contactId: Number(form.contactId), subject: form.subject, body: form.body, priority: form.priority } }))
     setForm(empty)
-    window.location.hash = link('/tickets/:id', { id: t.id }).slice(1)
+    window.location.hash = link('/tickets/:id', { id: tk.id }).slice(1)
   })
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -34,32 +35,32 @@ export function Tickets() {
   return (
     <div className="stack">
       <Card
-        title="Tickets"
+        title={t('Tickets')}
         actions={filters.map((f) => (
           <Button key={f} variant={f === filter ? 'primary' : 'ghost'} onClick={() => setFilter(f)}>
-            {f === 'mine' ? 'Mine' : f === 'all' ? 'All' : 'Breached'}
+            {f === 'mine' ? t('Mine') : f === 'all' ? t('All') : t('Breached')}
           </Button>
         ))}
       >
         <ErrorText error={rows.error} />
         <Table
           rows={rows.data}
-          empty="No tickets"
+          empty={t('No tickets')}
           columns={[
-            { key: 'id', title: '#', render: (t) => <a href={link('/tickets/:id', { id: t.id })}>#{t.id}</a> },
-            { key: 'subject', title: 'Subject', render: (t) => <a href={link('/tickets/:id', { id: t.id })}>{t.subject}</a> },
-            { key: 'contact', title: 'Customer', render: (t) => <a href={link('/contacts/:id', { id: t.contactId })}>{t.contactName}</a> },
-            { key: 'status', title: 'Status', render: (t) => <Badge tone={statusTone(t.status)}>{t.status}</Badge> },
-            { key: 'priority', title: 'Priority', render: (t) => <Badge tone={priorityTone(t.priority)}>{t.priority}</Badge> },
-            { key: 'sla', title: 'SLA', render: (t) => <Badge tone={slaTone(t.sla)}>{t.sla.replace('_', ' ')}</Badge> },
-            { key: 'assignee', title: 'Assignee', render: (t) => t.assigneeName },
-            { key: 'updated', title: 'Updated', render: (t) => date(t.updatedAt) },
+            { key: 'id', title: '#', render: (tk) => <a href={link('/tickets/:id', { id: tk.id })}>#{tk.id}</a> },
+            { key: 'subject', title: t('Subject'), render: (tk) => <a href={link('/tickets/:id', { id: tk.id })}>{tk.subject}</a> },
+            { key: 'contact', title: t('Customer'), render: (tk) => <a href={link('/contacts/:id', { id: tk.contactId })}>{tk.contactName}</a> },
+            { key: 'status', title: t('Status'), render: (tk) => <Badge tone={statusTone(tk.status)}>{t(tk.status)}</Badge> },
+            { key: 'priority', title: t('Priority'), render: (tk) => <Badge tone={priorityTone(tk.priority)}>{t(tk.priority)}</Badge> },
+            { key: 'sla', title: t('SLA'), render: (tk) => <Badge tone={slaTone(tk.sla)}>{t(tk.sla.replace('_', ' '))}</Badge> },
+            { key: 'assignee', title: t('Assignee'), render: (tk) => tk.assigneeName },
+            { key: 'updated', title: t('Updated'), render: (tk) => date(tk.updatedAt) },
           ]}
         />
       </Card>
-      <Card title="New ticket">
+      <Card title={t('New ticket')}>
         <form onSubmit={submit} className="grid">
-          <Field label="Customer">
+          <Field label={t('Customer')}>
             <Select
               value={form.contactId}
               onChange={(e) => setForm({ ...form, contactId: e.target.value })}
@@ -67,17 +68,17 @@ export function Tickets() {
               options={[{ value: '', label: '—' }, ...(contacts.data ?? []).map((c) => ({ value: c.id, label: c.name }))]}
             />
           </Field>
-          <Field label="Subject">
+          <Field label={t('Subject')}>
             <Input value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} required />
           </Field>
-          <Field label="Priority">
-            <Select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value as typeof form.priority })} options={TICKET_PRIORITIES.map((p) => ({ value: p, label: p }))} />
+          <Field label={t('Priority')}>
+            <Select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value as typeof form.priority })} options={TICKET_PRIORITIES.map((p) => ({ value: p, label: t(p) }))} />
           </Field>
-          <Field label="What happened">
+          <Field label={t('What happened')}>
             <Input value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} required />
           </Field>
           <ErrorText error={add.error} />
-          <Button disabled={add.busy}>Open ticket</Button>
+          <Button disabled={add.busy}>{t('Open ticket')}</Button>
         </form>
       </Card>
     </div>

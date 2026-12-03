@@ -2,7 +2,8 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { client, call } from '../api'
 import { useParams } from '../App'
-import { Badge, Button, Card, DetailList, ErrorText, Field, Input, Select, Table, Tabs, date, link, money, useAction, useQuery } from '../kit'
+import { Badge, Button, Card, DetailList, ErrorText, Field, Input, Select, Table, Tabs, date, dateTime, link, money, useAction, useQuery } from '../kit'
+import { t } from '../../i18n'
 // crmrails:contact-imports
 
 /** Buttons other packs add to the card (e.g. "Invite to portal"). */
@@ -41,13 +42,13 @@ export function ContactCard() {
   }
 
   const c = contact.data
-  if (!c) return <Card title="Contact">{contact.error ? <ErrorText error={contact.error} /> : <p className="muted">Loading…</p>}</Card>
+  if (!c) return <Card title={t('Contact')}>{contact.error ? <ErrorText error={contact.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>
   const set = (k: keyof NonNullable<typeof form>) => (e: { target: { value: string } }) => form && setForm({ ...form, [k]: e.target.value })
 
   return (
     <div className="stack">
       <p>
-        <a href={link('/contacts')}>← Contacts</a>
+        <a href={link('/contacts')}>{t('← Contacts')}</a>
       </p>
       <Card
         title={c.name}
@@ -56,7 +57,7 @@ export function ContactCard() {
             {extraActions(c.id)}
             {!form && (
               <Button variant="ghost" onClick={() => setForm({ name: c.name, email: c.email ?? '', phone: c.phone ?? '', notes: c.notes ?? '', companyId: c.companyId ? String(c.companyId) : '' })}>
-                Edit
+                {t('Edit')}
               </Button>
             )}
           </>
@@ -64,37 +65,37 @@ export function ContactCard() {
       >
         {form ? (
           <form onSubmit={submit} className="grid">
-            <Field label="Name">
+            <Field label={t('Name')}>
               <Input value={form.name} onChange={set('name')} required />
             </Field>
-            <Field label="Email">
+            <Field label={t('Email')}>
               <Input type="email" value={form.email} onChange={set('email')} />
             </Field>
-            <Field label="Phone">
+            <Field label={t('Phone')}>
               <Input value={form.phone} onChange={set('phone')} />
             </Field>
-            <Field label="Company">
+            <Field label={t('Company')}>
               <Select value={form.companyId} onChange={set('companyId')} options={[{ value: '', label: '—' }, ...(companies.data ?? []).map((co) => ({ value: co.id, label: co.name }))]} />
             </Field>
-            <Field label="Notes">
+            <Field label={t('Notes')}>
               <Input value={form.notes} onChange={set('notes')} />
             </Field>
             <ErrorText error={save.error} />
             <div className="row">
-              <Button disabled={save.busy}>Save</Button>
+              <Button disabled={save.busy}>{t('Save')}</Button>
               <Button type="button" variant="ghost" onClick={() => setForm(null)}>
-                Cancel
+                {t('Cancel')}
               </Button>
             </div>
           </form>
         ) : (
           <DetailList
             items={[
-              { label: 'Email', value: c.email },
-              { label: 'Phone', value: c.phone },
-              { label: 'Company', value: c.companyName },
-              { label: 'Notes', value: c.notes },
-              { label: 'Added', value: date(c.createdAt) },
+              { label: t('Email'), value: c.email },
+              { label: t('Phone'), value: c.phone },
+              { label: t('Company'), value: c.companyName },
+              { label: t('Notes'), value: c.notes },
+              { label: t('Added'), value: date(c.createdAt) },
             ]}
           />
         )}
@@ -104,17 +105,17 @@ export function ContactCard() {
           tabs={[
             {
               key: 'deals',
-              title: `Deals${deals.data ? ` (${deals.data.length})` : ''}`,
+              title: t('Deals') + (deals.data ? ` (${deals.data.length})` : ''),
               content: (
                 <>
                   <ErrorText error={deals.error} />
                   <Table
                     rows={deals.data}
-                    empty="No deals with this contact"
+                    empty={t('No deals with this contact')}
                     columns={[
-                      { key: 'title', title: 'Deal', render: (d) => d.title },
-                      { key: 'stage', title: 'Stage', render: (d) => <Badge>{d.stage}</Badge> },
-                      { key: 'amount', title: 'Amount', render: (d) => money(d.amountCents) },
+                      { key: 'title', title: t('Deal'), render: (d) => d.title },
+                      { key: 'stage', title: t('Stage'), render: (d) => <Badge>{t(d.stage)}</Badge> },
+                      { key: 'amount', title: t('Amount'), render: (d) => money(d.amountCents) },
                     ]}
                   />
                 </>
@@ -122,15 +123,15 @@ export function ContactCard() {
             },
             {
               key: 'history',
-              title: 'History',
+              title: t('History'),
               content: (
                 <Table
                   rows={history.data}
-                  empty="No changes yet"
+                  empty={t('No changes yet')}
                   columns={[
-                    { key: 'when', title: 'When', render: (a) => new Date(a.createdAt).toLocaleString() },
-                    { key: 'who', title: 'Who', render: (a) => a.userName },
-                    { key: 'what', title: 'What', render: (a) => `${a.action}: ${a.summary}` },
+                    { key: 'when', title: t('When'), render: (a) => dateTime(a.createdAt) },
+                    { key: 'who', title: t('Who'), render: (a) => a.userName },
+                    { key: 'what', title: t('What'), render: (a) => `${t(a.action)}: ${a.summary}` },
                   ]}
                 />
               ),

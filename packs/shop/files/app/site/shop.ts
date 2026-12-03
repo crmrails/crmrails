@@ -8,8 +8,9 @@ import { db } from '../db/client'
 import { contacts, orderItems, orders } from '../db/schema'
 import { activeProduct, activeProducts } from '../api/shop'
 import { expireUnpaid, formatMoney, hashToken, shopCurrency, siteUrl } from '../api/_shop'
+import { LANG, LOCALE, t } from '../i18n'
 
-const SHOP_NAME = 'Shop'
+const SHOP_NAME = t('Shop')
 
 const css = raw(`
   body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1f2328; background: #fafafa; }
@@ -32,7 +33,7 @@ const css = raw(`
 
 function page(opts: { title: string; description?: string; path: string; image?: string; head?: unknown; refresh?: number }, body: unknown) {
   return html`<!doctype html>
-    <html lang="en">
+    <html lang="${LANG}">
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -49,10 +50,10 @@ function page(opts: { title: string; description?: string; path: string; image?:
         ${opts.head ?? ''}
       </head>
       <body>
-        <header><a href="/shop"><strong>${SHOP_NAME}</strong></a><a href="/shop/cart">Cart (<span id="cart-count">0</span>)</a></header>
+        <header><a href="/shop"><strong>${SHOP_NAME}</strong></a><a href="/shop/cart">${t('Cart')} (<span id="cart-count">0</span>)</a></header>
         <main>${body}</main>
         <script>
-          ${raw(CART_SCRIPT)}
+          ${raw(cartScript())}
         </script>
       </body>
     </html>`
@@ -64,8 +65,10 @@ const short = (s: string | null, n = 160) => (s ?? '').replace(/\s+/g, ' ').trim
 const jsonForScript = (v: unknown) => raw(JSON.stringify(v).replace(/</g, '\\u003c'))
 
 // The cart lives in localStorage: [{ productId, qty }]. Prices are never sent: the server computes the total.
-const CART_SCRIPT = `
+// Texts come in as T (translated on the server, see app/i18n.ts).
+const cartScript = () => `
 (function () {
+  var T = ${JSON.stringify({ added: t('Added'), failed: t('Something went wrong'), remove: t('Remove'), empty: t('Your cart is empty'), locale: LOCALE }).replace(/</g, '\\u003c')};
   var KEY = 'crmrails-cart';
   function read() { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { return []; } }
   function write(c) { localStorage.setItem(KEY, JSON.stringify(c)); count(); }
@@ -77,7 +80,7 @@ const CART_SCRIPT = `
     var id = Number(b.getAttribute('data-add')), c = read(), item = c.find(function (i) { return i.productId === id; });
     if (item) item.qty = Math.min(99, item.qty + 1); else c.push({ productId: id, qty: 1 });
     write(c);
-    b.textContent = 'Added';
+    b.textContent = T.added;
   });
   var form = document.getElementById('checkout');
   if (form) form.addEventListener('submit', function (e) {
@@ -89,7 +92,7 @@ const CART_SCRIPT = `
     fetch('/api/shop/checkout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
       .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
       .then(function (r) {
-        if (!r.ok) { out.textContent = r.body.error || 'Something went wrong'; form.querySelector('button').disabled = false; return; }
+        if (!r.ok) { out.textContent = r.body.error || T.failed; form.querySelector('button').disabled = false; return; }
         write([]);
         location.href = r.body.redirectUrl || r.body.orderUrl;
       });
@@ -100,11 +103,11 @@ const CART_SCRIPT = `
     c = c.filter(function (i) { return products[i.productId]; });
     c.forEach(function (i) {
       var p = products[i.productId]; total += p.priceCents * i.qty;
-      rows += '<tr><td></td><td>' + i.qty + '</td><td><button type="button" data-remove="' + i.productId + '">Remove</button></td></tr>';
+      rows += '<tr><td></td><td>' + i.qty + '</td><td><button type="button" data-remove="' + i.productId + '">' + T.remove + '</button></td></tr>';
     });
-    list.innerHTML = rows || '<tr><td>Your cart is empty</td></tr>';
+    list.innerHTML = rows || '<tr><td>' + T.empty + '</td></tr>';
     Array.prototype.forEach.call(list.querySelectorAll('tr'), function (tr, n) { if (c[n]) tr.firstChild.textContent = products[c[n].productId].name; });
-    document.getElementById('cart-total').textContent = new Intl.NumberFormat('en', { style: 'currency', currency: document.getElementById('catalog').getAttribute('data-currency') }).format(total / 100);
+    document.getElementById('cart-total').textContent = new Intl.NumberFormat(T.locale, { style: 'currency', currency: document.getElementById('catalog').getAttribute('data-currency') }).format(total / 100);
     list.addEventListener('click', function (e) { var id = e.target.getAttribute && e.target.getAttribute('data-remove'); if (id) { write(read().filter(function (i) { return i.productId !== Number(id); })); location.reload(); } });
     if (form && !c.length) form.style.display = 'none';
   }
@@ -113,12 +116,12 @@ const CART_SCRIPT = `
 `
 
 const STATUS_TEXT: Record<string, string> = {
-  pending_payment: 'Waiting for payment',
-  paid: 'Paid — we are preparing your order',
-  shipped: 'Shipped',
-  completed: 'Completed',
-  cancelled: 'Cancelled',
-  refunded: 'Refunded',
+  pending_payment: t('Waiting for payment'),
+  paid: t('Paid — we are preparing your order'),
+  shipped: t('Shipped'),
+  completed: t('Completed'),
+  cancelled: t('Cancelled'),
+  refunded: t('Refunded'),
 }
 
 export const shopSite = new Hono()
@@ -130,7 +133,7 @@ export const shopSite = new Hono()
     const items = activeProducts()
     return c.html(
       page(
-        { title: SHOP_NAME, description: `${SHOP_NAME}: ${items.length} products`, path: '/shop', image: imageUrl(items[0]?.images[0]) },
+        { title: SHOP_NAME, description: t('{shop}: {n} products', { shop: SHOP_NAME, n: items.length }), path: '/shop', image: imageUrl(items[0]?.images[0]) },
         html`<h1>${SHOP_NAME}</h1>
           <div class="grid">
             ${items.map(
@@ -139,7 +142,7 @@ export const shopSite = new Hono()
                   ${p.images[0] ? html`<img src="/api/shop/images/${p.images[0]}" alt="${p.name}" loading="lazy" />` : ''}
                   <div>${p.name}</div>
                   <div class="price">${formatMoney(p.priceCents)}</div>
-                  ${p.inStock ? '' : html`<div class="muted">Out of stock</div>`}
+                  ${p.inStock ? '' : html`<div class="muted">${t('Out of stock')}</div>`}
                 </a>`,
             )}
           </div>`,
@@ -148,7 +151,7 @@ export const shopSite = new Hono()
   })
   .get('/shop/p/:slug', (c) => {
     const p = activeProduct(c.req.param('slug'))
-    if (!p) return c.html(page({ title: 'Not found', path: '/shop' }, html`<h1>Not found</h1><p><a href="/shop">Back to the shop</a></p>`), 404)
+    if (!p) return c.html(page({ title: t('Not found'), path: '/shop' }, html`<h1>${t('Not found')}</h1><p><a href="/shop">${t('Back to the shop')}</a></p>`), 404)
     const path = `/shop/p/${p.slug}`
     const ld = {
       '@context': 'https://schema.org',
@@ -162,14 +165,14 @@ export const shopSite = new Hono()
     return c.html(
       page(
         { title: `${p.name} — ${SHOP_NAME}`, description: short(p.description) || p.name, path, image: imageUrl(p.images[0]), head: html`<script type="application/ld+json">${jsonForScript(ld)}</script>` },
-        html`<p><a href="/shop">← All products</a></p>
+        html`<p><a href="/shop">← ${t('All products')}</a></p>
           <div class="hero">
             <div>${p.images.map((n) => html`<img src="/api/shop/images/${n}" alt="${p.name}" />`)}</div>
             <div>
               <h1>${p.name}</h1>
               <p class="price">${formatMoney(p.priceCents)}</p>
               <p>${p.description ?? ''}</p>
-              ${p.inStock ? html`<button type="button" data-add="${p.id}">Add to cart</button>` : html`<p class="muted">Out of stock</p>`}
+              ${p.inStock ? html`<button type="button" data-add="${p.id}">${t('Add to cart')}</button>` : html`<p class="muted">${t('Out of stock')}</p>`}
             </div>
           </div>`,
       ),
@@ -179,46 +182,46 @@ export const shopSite = new Hono()
     const catalog = Object.fromEntries(activeProducts().map((p) => [p.id, { name: p.name, priceCents: p.priceCents }]))
     return c.html(
       page(
-        { title: `Cart — ${SHOP_NAME}`, path: '/shop/cart' },
-        html`<h1>Cart</h1>
+        { title: `${t('Cart')} — ${SHOP_NAME}`, path: '/shop/cart' },
+        html`<h1>${t('Cart')}</h1>
           <script type="application/json" id="catalog" data-currency="${shopCurrency()}">
             ${jsonForScript(catalog)}
           </script>
           <table>
             <tbody id="cart-items"></tbody>
           </table>
-          <p>Total: <strong id="cart-total"></strong></p>
+          <p>${t('Total')}: <strong id="cart-total"></strong></p>
           <form id="checkout">
-            <input name="name" placeholder="Name" required maxlength="200" />
-            <input name="email" type="email" placeholder="E-mail" required maxlength="200" />
-            <input name="phone" placeholder="Phone" required maxlength="50" />
-            <textarea name="address" placeholder="Delivery address" required maxlength="1000"></textarea>
-            <textarea name="comment" placeholder="Comment (optional)" maxlength="2000"></textarea>
+            <input name="name" placeholder="${t('Name')}" required maxlength="200" />
+            <input name="email" type="email" placeholder="${t('E-mail')}" required maxlength="200" />
+            <input name="phone" placeholder="${t('Phone')}" required maxlength="50" />
+            <textarea name="address" placeholder="${t('Delivery address')}" required maxlength="1000"></textarea>
+            <textarea name="comment" placeholder="${t('Comment (optional)')}" maxlength="2000"></textarea>
             <input name="website" style="display:none" tabindex="-1" autocomplete="off" />
             <p id="checkout-error" class="muted"></p>
-            <button>Place order</button>
+            <button>${t('Place order')}</button>
           </form>`,
       ),
     )
   })
   .get('/shop/order/:token', (c) => {
     const order = db.select().from(orders).where(eq(orders.tokenHash, hashToken(c.req.param('token')))).get()
-    if (!order) return c.html(page({ title: 'Order not found', path: '/shop' }, html`<h1>Order not found</h1>`), 404)
+    if (!order) return c.html(page({ title: t('Order not found'), path: '/shop' }, html`<h1>${t('Order not found')}</h1>`), 404)
     const items = db.select().from(orderItems).where(eq(orderItems.orderId, order.id)).all()
     const contact = db.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, order.contactId)).get()
     const waiting = order.status === 'pending_payment'
     c.header('x-robots-tag', 'noindex')
     return c.html(
       page(
-        { title: `Order #${order.id} — ${SHOP_NAME}`, path: '/shop', refresh: waiting ? 15 : undefined },
-        html`<h1>Order #${order.id}</h1>
-          <p>Thank you, ${(contact?.name ?? '').split(' ')[0]}!</p>
+        { title: `${t('Order #{id}', { id: order.id })} — ${SHOP_NAME}`, path: '/shop', refresh: waiting ? 15 : undefined },
+        html`<h1>${t('Order #{id}', { id: order.id })}</h1>
+          <p>${t('Thank you, {name}!', { name: (contact?.name ?? '').split(' ')[0] })}</p>
           <p><strong>${STATUS_TEXT[order.status] ?? order.status}</strong></p>
           <table>
             ${items.map((i) => html`<tr><td>${i.name}</td><td>${i.qty} ×</td><td>${formatMoney(i.priceCents, order.currency)}</td></tr>`)}
           </table>
-          <p class="price">Total: ${formatMoney(order.totalCents, order.currency)}</p>
-          ${waiting ? html`<p class="muted">This page updates every 15 seconds.</p>` : ''}`,
+          <p class="price">${t('Total')}: ${formatMoney(order.totalCents, order.currency)}</p>
+          ${waiting ? html`<p class="muted">${t('This page updates every 15 seconds.')}</p>` : ''}`,
       ),
     )
   })

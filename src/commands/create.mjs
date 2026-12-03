@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, mkdirSync } from 'node:fs'
+import { existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
 import { TEMPLATE_DIR, FRAMEWORK_ROOT, RUNNING_FROM_SOURCE, VERSION } from '../lib/paths.mjs'
 import { copyDir, readJSON, writeJSON, saveConfig } from '../lib/project.mjs'
@@ -6,8 +6,11 @@ import { applyPack, renderAgents } from '../lib/packs.mjs'
 import { hasBun, run } from '../lib/run.mjs'
 import { generateMigration } from './db.mjs'
 
-export async function create(dir, { bare = false, install = true } = {}) {
-  if (!dir) throw new Error('usage: crmrails create <dir>')
+export const LANGS = ['en', 'ru']
+
+export async function create(dir, { bare = false, install = true, lang = 'en' } = {}) {
+  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru]')
+  if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')}`)
   const root = resolve(dir)
   if (existsSync(root) && readdirSync(root).length > 0) throw new Error(`${dir} exists and is not empty`)
   mkdirSync(root, { recursive: true })
@@ -21,11 +24,12 @@ export async function create(dir, { bare = false, install = true } = {}) {
   pkg.devDependencies.crmrails = RUNNING_FROM_SOURCE ? `file:${FRAMEWORK_ROOT}` : `^${VERSION}`
   writeJSON(pkgPath, pkg)
 
-  saveConfig(root, { version: VERSION, packs: [] })
+  if (lang !== 'en') setLanguage(root, lang)
+  saveConfig(root, { version: VERSION, lang, packs: [] })
   renderAgents(root)
   const report = bare ? { added: [] } : applyPack(root, 'crm')
 
-  const lines = [`created ${dir} (crmrails ${VERSION})`, `packs: base${report.added.length ? ', ' + report.added.join(', ') : ''}`]
+  const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''})`, `packs: base${report.added.length ? ', ' + report.added.join(', ') : ''}`]
 
   if (!install) {
     lines.push('skipped install. Next: cd ' + dir + ' && bun install && bunx crmrails db && bun run dev')
@@ -58,4 +62,12 @@ export async function create(dir, { bare = false, install = true } = {}) {
   )
   console.log(lines.join('\n'))
   return 0
+}
+
+/** The app's language: LANG in app/i18n.ts and <html lang> in app/ui/index.html. */
+function setLanguage(root, lang) {
+  const i18n = join(root, 'app', 'i18n.ts')
+  writeFileSync(i18n, readFileSync(i18n, 'utf8').replace(/^export const LANG = '\w+' as /m, `export const LANG = '${lang}' as `))
+  const html = join(root, 'app', 'ui', 'index.html')
+  writeFileSync(html, readFileSync(html, 'utf8').replace('<html lang="en">', `<html lang="${lang}">`))
 }

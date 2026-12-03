@@ -1,4 +1,4 @@
-// Team management: admins list and add users.
+// Team management: admins list and add users. /names (id and name only) is open to every signed-in user.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
@@ -6,11 +6,14 @@ import { body } from './_validate'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { users, ROLES } from '../db/schema'
-import { requireRole, type Env } from './_guard'
+import { requireRole, requireUser, type Env } from './_guard'
 
 const publicFields = { id: users.id, email: users.email, name: users.name, role: users.role, createdAt: users.createdAt }
 
 export const teamRoutes = new Hono<Env>()
+  // Names of the team for any signed-in user: pickers, schedules, "assigned to". Registered before the
+  // admin-only line below, with its own requireUser; e-mails and roles stay admin-only.
+  .get('/names', requireUser, (c) => c.json(db.select({ id: users.id, name: users.name }).from(users).orderBy(users.name).all()))
   .use('*', requireRole('admin'))
   .get('/', (c) => c.json(db.select(publicFields).from(users).all()))
   .post(

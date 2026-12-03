@@ -13,8 +13,10 @@ The person you work for usually does not read code. Talk to them about what the 
 | A migration not applied yet is wrong | fix `app/db`, then `bunx crmrails db --redo` |
 | New kind of record (table + API + pages) | `bunx crmrails add entity <plural> field:type[!] ... [--parent <table>] [--shared]` |
 | Before a risky or large change | `bunx crmrails snapshot` |
-| Change went wrong | `bunx crmrails undo` — restores the last snapshot (code only, not data) |
+| Change went wrong | `bunx crmrails undo` — restores code and the local database to the last snapshot (`--code` keeps data) |
 | Add a ready-made feature | `bunx crmrails packs`, then `bunx crmrails add <pack>` |
+| Put the app online / update it | `bunx crmrails ship` — runs check, deploys, checks the live app, rolls code and data back by itself if anything fails. First time: `bunx crmrails ship init root@<ip> --domain <domain>` (the user gives the server and adds an SSH key) |
+| Live data must go back | `bunx crmrails ship rollback --data` loses everything entered since the deploy — ask the user first |
 
 The task is done only when `crmrails check` returns `"ok": true`.
 
@@ -35,13 +37,14 @@ The task is done only when `crmrails check` returns `"ok": true`.
 | Sending e-mail | `app/api/_mail.ts` → table `mailOutbox` | `sendMail({ to, subject, text })`; stored, then sent with `MAIL_PROVIDER` (resend, postmark); tests and dev without a provider only log |
 | Uploaded files | `app/api/_files.ts` | `saveUpload(file, { area, maxBytes, types })`, `sendStored(c, path, { name, mime })`; stored under `UPLOADS_DIR` |
 | Secrets (API keys) | `.env` → `process.env.NAME`, **server code only** | never in `app/ui`, never in code |
+| Text people see | `t('English text')` from `app/i18n.ts`; translations in `app/locales/ru.ts` | the check lists missing ones in `warnings` |
 
 Do not touch `server.ts`, `app/db/client.ts`, `drizzle/` or the `// crmrails:...` marker comments unless the task is about them.
 Do not add other frameworks or ORMs (Next.js, Express, Prisma, Redux, axios…). Everything needed is already here.
 
 ## Recipe: add a new entity (e.g. "invoices")
 
-Fastest: `bunx crmrails add entity invoices number:text! amount:money due:date paid:bool --parent companies` writes the table, the endpoints (owner filter, link check, activity log), a list page and a record page, wires them in and creates the migration. Field types: `text`, `int`, `money` (stored as `<name>Cents`), `date`, `bool`, `enum(a|b|c)`; `!` = required. `--parent <table>` links each row to a parent row (deleting a parent that still has rows is refused), `--shared` makes rows visible to everyone (see Shared data). Then adjust the generated files. By hand:
+Fastest: `bunx crmrails add entity invoices number:text! amount:money due:date paid:bool --parent companies` writes the table, the endpoints (owner filter, link check, activity log), a list page and a record page, wires them in and creates the migration. Field types: `text`, `int`, `money` (stored as `<name>Cents`), `date`, `datetime` (day and time), `bool`, `enum(a|b|c)`; `!` = required, `,unique` = no duplicates (409; per owner unless `--shared`), `=Label` = what people see; `--ledger` = add-only rows (no edit/delete, amounts above zero); rows under an owned `--parent` belong to the parent's owner. It also writes `app/test/<plural>.test.ts` — add the business rules there. `--parent <table>` links each row to a parent row (deleting a parent that still has rows is refused), `--shared` makes rows visible to everyone (see Shared data). Then adjust the generated files. By hand:
 
 1. `bunx crmrails snapshot`
 2. `app/db/invoices.ts` — table with `id`, `ownerId` (references `users.id`; `createdBy` for shared data), `createdAt`, plus fields. A link to a parent row: `.references(() => parent.id, { onDelete: 'restrict' })`. Copy the style of existing tables.
@@ -122,3 +125,4 @@ test('stock never goes negative', async () => {
 - Keep pages simple: one page per task, a table plus a form is usually enough.
 - Dates are stored as integers (`integer(..., { mode: 'timestamp' })`); money as integer cents.
 - When unsure where something goes, it goes where the table above says.
+- Secrets for the server go in `.env.production` (never in code); ship uploads it and never prints it.

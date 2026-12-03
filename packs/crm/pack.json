@@ -92,32 +92,34 @@
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/deals', title: 'Deals', component: Deals },"
+      "line": "{ path: '/deals', title: t('Deals'), component: Deals },"
     },
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/contacts', title: 'Contacts', component: Contacts },"
+      "line": "{ path: '/contacts', title: t('Contacts'), component: Contacts },"
     },
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/contacts/:id', title: 'Contact', component: ContactCard },"
+      "line": "{ path: '/contacts/:id', title: t('Contact'), component: ContactCard },"
     },
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/companies', title: 'Companies', component: Companies },"
+      "line": "{ path: '/companies', title: t('Companies'), component: Companies },"
     },
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/activity', title: 'Activity', component: Activity },"
+      "line": "{ path: '/activity', title: t('Activity'), component: Activity },"
     },
     {
       "file": "app/ui/pages.ts",
       "marker": "pages",
-      "line": "{ path: '/contact-us', title: 'Contact us', component: ContactUs, public: true },"
-    }
+      "line": "{ path: '/contact-us', title: t('Contact us'), component: ContactUs, public: true },"
+    },
+    { "file": "app/locales/ru.ts", "marker": "locale-imports", "line": "import crm from './ru.crm'" },
+    { "file": "app/locales/ru.ts", "marker": "locale-packs", "line": "...crm," }
   ]
 }

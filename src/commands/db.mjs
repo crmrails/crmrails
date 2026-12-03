@@ -103,7 +103,7 @@ export function generateMigration(root, { allowDataLoss = false } = {}) {
     const path = join(root, 'drizzle', x.f)
     writeFileSync(path, `${ALLOW_MARKER} (approved by the user)\n${readFileSync(path, 'utf8')}`)
   }
-  return { ok: true, message: `created ${created.join(', ')}${lossy.length ? ' (deletes data — approved)' : ''}; applied automatically on next start` }
+  return { ok: true, created, message: `created ${created.join(', ')}${lossy.length ? ' (deletes data — approved)' : ''}; applied automatically on next start` }
 }
 
 /** Hashes of the migrations recorded in the app's database (data.db), or null when there is no database. */
@@ -140,12 +140,26 @@ export function redoMigration(root, { allowDataLoss = false } = {}) {
   }
   discardMigration(root, file)
   const r = generateMigration(root, { allowDataLoss })
-  return { ok: r.ok, message: `removed drizzle/${file}; ${r.message}` }
+  return { ok: r.ok, created: r.created, message: `removed drizzle/${file}; ${r.message}` }
+}
+
+const SQL_LINES = 40
+
+/** The SQL of new migrations, so the agent (and the user) see what will run against the data. */
+export function migrationSql(root, files = []) {
+  const out = []
+  for (const f of files) {
+    const lines = readFileSync(join(root, 'drizzle', f), 'utf8').replace(/\n?--> statement-breakpoint/g, '').trim().split('\n')
+    out.push(`-- drizzle/${f}`, ...lines.slice(0, SQL_LINES))
+    if (lines.length > SQL_LINES) out.push(`-- … ${lines.length - SQL_LINES} more lines, see drizzle/${f}`)
+  }
+  return out.join('\n')
 }
 
 export async function db({ allowDataLoss = false, redo = false } = {}) {
   const root = findRoot()
   const r = redo ? redoMigration(root, { allowDataLoss }) : generateMigration(root, { allowDataLoss })
   console.log(r.message)
+  if (r.created?.length) console.log(migrationSql(root, r.created))
   return r.ok ? 0 : 1
 }

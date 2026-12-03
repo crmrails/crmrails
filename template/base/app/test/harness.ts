@@ -11,6 +11,11 @@
 //     expect((await b.request('GET', `/invoices/${created.body.id}`)).status).toBe(404)
 //     expect((await anon().request('GET', '/invoices')).status).toBe(401)
 //   })
+//
+// seed(table, values) inserts a row with every required column filled, for rows a test needs but
+// does not create through the API: const contact = seed(contacts, { ownerId: a.user.id })
+import { getTableColumns } from 'drizzle-orm'
+import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { db } from '../db/client'
 import { sessions, users, type Role } from '../db/schema'
 import { api } from '../api'
@@ -50,7 +55,39 @@ export function as(role: Role, name?: string) {
   return { user, request: (method: Method, path: string, json?: unknown) => send(cookie, `test-user-${user.id}`, method, path, json) }
 }
 
-/** Nobody signed in. */
-export function anon() {
-  return { request: (method: Method, path: string, json?: unknown) => send('', 'test-anon', method, path, json) }
+let visitors = 0
+
+/**
+ * Nobody signed in. Each anon() is a new visitor with its own IP, so loops of anon() calls are not
+ * rate-limited; anon({ ip: '1.1.1.1' }) reuses one IP, for testing the rate limit itself.
+ */
+export function anon({ ip }: { ip?: string } = {}) {
+  visitors++
+  const from = ip ?? `10.0.${Math.floor(visitors / 250) % 250}.${(visitors % 250) + 1}`
+  return { request: (method: Method, path: string, json?: unknown) => send('', from, method, path, json) }
+}
+
+/**
+ * Insert a row into `table` with every required column that has no default filled: text gets a unique
+ * 'Test …' string, numbers 1, dates now, enums their first value, booleans false. Required links to
+ * other tables get a seeded row of their own (a new manager for users). `values` set columns yourself.
+ */
+export function seed<T extends SQLiteTable>(table: T, values: Partial<T['$inferInsert']> = {}): T['$inferSelect'] {
+  const row: Record<string, unknown> = { ...values }
+  const parents = new Map<string, SQLiteTable>()
+  for (const fk of getTableConfig(table).foreignKeys) {
+    const ref = fk.reference()
+    if (ref.columns.length === 1) parents.set(ref.columns[0].name, ref.foreignTable)
+  }
+  for (const [key, col] of Object.entries(getTableColumns(table))) {
+    if (row[key] !== undefined || !col.notNull || col.hasDefault || col.primary) continue
+    const parent = parents.get(col.name)
+    if (parent) row[key] = parent === users ? as('manager').user.id : (seed(parent) as { id: number }).id
+    else if (col.enumValues?.length) row[key] = col.enumValues[0]
+    else if (col.dataType === 'date') row[key] = new Date()
+    else if (col.dataType === 'boolean') row[key] = false
+    else if (col.dataType === 'number') row[key] = 1
+    else row[key] = `Test ${crypto.randomUUID().slice(0, 8)}`
+  }
+  return db.insert(table).values(row as T['$inferInsert']).returning().get() as T['$inferSelect']
 }

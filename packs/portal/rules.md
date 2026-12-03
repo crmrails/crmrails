@@ -11,7 +11,7 @@ Customers (contacts) get their own accounts. They are **not** users: no role, a 
 | Customer's requests | `app/api/portal-requests.ts` (`// crmrails:portal`), page `/#/portal` |
 | Staff side of requests | `app/api/requests.ts`, page `/#/requests` |
 
-- Invites: staff press "Invite to portal" on a contact with an email → a link `/#/portal/join/<token>`, valid 7 days, works once. The contact's email becomes the login. A new invite for a contact that already has an account resets its password.
+- Invites: staff press "Invite to portal" on a contact with an email → a link `/#/portal/join/<token>` (also e-mailed to the contact; set `APP_URL` so it is absolute), valid 7 days, works once. The contact's email becomes the login. A new invite for a contact that already has an account resets its password.
 - Self sign-up is off. With `PORTAL_SIGNUP=open` in `.env`, anyone can create an account; it creates a contact owned by the first admin.
 - Never add a "client" role to `ROLES`: every `requireUser` endpoint would let customers in.
 

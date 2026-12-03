@@ -1,6 +1,7 @@
 // UI building blocks. Use these instead of writing new styled components.
 import { useCallback, useEffect, useState, type ComponentType, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type ButtonHTMLAttributes } from 'react'
 import type { Role } from '../db/auth'
+import { LANG, LOCALE, t } from '../i18n'
 
 /**
  * A page of the app.
@@ -131,8 +132,8 @@ export function ErrorText({ error }: { error: string | null | undefined }) {
 
 export type Column<T> = { key: string; title: string; render: (row: T) => ReactNode }
 
-export function Table<T extends { id: number | string }>({ rows, columns, empty = 'Nothing here yet' }: { rows: T[] | undefined; columns: Column<T>[]; empty?: string }) {
-  if (!rows) return <p className="muted">Loading…</p>
+export function Table<T extends { id: number | string }>({ rows, columns, empty = t('Nothing here yet') }: { rows: T[] | undefined; columns: Column<T>[]; empty?: string }) {
+  if (!rows) return <p className="muted">{t('Loading…')}</p>
   if (!rows.length) return <p className="muted">{empty}</p>
   return (
     <table className="table">
@@ -173,13 +174,13 @@ export function DetailList({ items }: { items: { label: string; value: ReactNode
 /** Tabs on a record page: <Tabs tabs={[{ key: 'deals', title: 'Deals', content: <DealsOf id={id} /> }]} /> */
 export function Tabs({ tabs }: { tabs: { key: string; title: string; content: ReactNode }[] }) {
   const [active, setActive] = useState(tabs[0]?.key)
-  const current = tabs.find((t) => t.key === active) ?? tabs[0]
+  const current = tabs.find((tab) => tab.key === active) ?? tabs[0]
   return (
     <div className="stack">
       <div className="tabs" role="tablist">
-        {tabs.map((t) => (
-          <button key={t.key} type="button" role="tab" aria-selected={t === current} className={t === current ? 'tab active' : 'tab'} onClick={() => setActive(t.key)}>
-            {t.title}
+        {tabs.map((tab) => (
+          <button key={tab.key} type="button" role="tab" aria-selected={tab === current} className={tab === current ? 'tab active' : 'tab'} onClick={() => setActive(tab.key)}>
+            {tab.title}
           </button>
         ))}
       </div>
@@ -188,11 +189,33 @@ export function Tabs({ tabs }: { tabs: { key: string; title: string; content: Re
   )
 }
 
-/** Format integer cents as money. */
-export function money(cents: number, currency = 'USD') {
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(cents / 100)
+/** The currency money() uses when none is given: RUB in a Russian app, USD otherwise. */
+export const DEFAULT_CURRENCY = LANG === 'ru' ? 'RUB' : 'USD'
+
+/** Format integer cents as money: money(12345) → '$123.45' (en) or '123,45 ₽' (ru). */
+export function money(cents: number, currency = DEFAULT_CURRENCY) {
+  return new Intl.NumberFormat(LOCALE, { style: 'currency', currency }).format(cents / 100)
 }
 
+/** A day: date(row.createdAt) → '5/1/2026' (en) or '01.05.2026' (ru). */
 export function date(d: string | number | Date) {
-  return new Date(d).toLocaleDateString()
+  return new Date(d).toLocaleDateString(LOCALE)
+}
+
+/** A day and time, in the viewer's time zone: dateTime(row.startsAt). */
+export function dateTime(d: string | number | Date) {
+  return new Date(d).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })
+}
+
+/** A Date (or ISO string) as the value of <input type="datetime-local">, in local time. */
+export function toLocalInput(d: string | number | Date | null | undefined) {
+  if (d == null || d === '') return ''
+  const x = new Date(d)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T${pad(x.getHours())}:${pad(x.getMinutes())}`
+}
+
+/** The value of <input type="datetime-local"> (local time) as an ISO string for the server. */
+export function fromLocalInput(value: string) {
+  return new Date(value).toISOString()
 }

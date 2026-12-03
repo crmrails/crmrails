@@ -2,7 +2,8 @@
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
 import { useParams } from '../App'
-import { Badge, Button, Card, ErrorText, link, useAction, useQuery } from '../kit'
+import { Badge, Button, Card, ErrorText, dateTime, link, useAction, useQuery } from '../kit'
+import { t } from '../../i18n'
 
 export function PortalTicket() {
   const { id } = useParams<{ id: string }>()
@@ -26,21 +27,21 @@ export function PortalTicket() {
     e.preventDefault()
     reply.run()
   }
-  const t = ticket.data
-  if (!t) return <Card title="Ticket">{ticket.error ? <ErrorText error={ticket.error} /> : <p className="muted">Loading…</p>}</Card>
+  const tk = ticket.data
+  if (!tk) return <Card title={t('Ticket')}>{ticket.error ? <ErrorText error={ticket.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>
   return (
     <div className="stack">
       <p>
-        <a href={link('/portal/tickets')}>← My tickets</a>
+        <a href={link('/portal/tickets')}>{t('← My tickets')}</a>
       </p>
       <Card
-        title={`#${t.id} ${t.subject}`}
+        title={`#${tk.id} ${tk.subject}`}
         actions={
           <>
-            <Badge tone={t.status === 'solved' || t.status === 'closed' ? 'good' : 'info'}>{t.status}</Badge>
-            {t.status !== 'solved' && t.status !== 'closed' && (
+            <Badge tone={tk.status === 'solved' || tk.status === 'closed' ? 'good' : 'info'}>{t(tk.status)}</Badge>
+            {tk.status !== 'solved' && tk.status !== 'closed' && (
               <Button variant="ghost" disabled={solve.busy} onClick={() => solve.run()}>
-                My problem is solved
+                {t('My problem is solved')}
               </Button>
             )}
           </>
@@ -48,17 +49,17 @@ export function PortalTicket() {
       >
         <ErrorText error={solve.error} />
         <div className="stack">
-          {t.messages.map((m) => (
+          {tk.messages.map((m) => (
             <div key={m.id} className="card">
               <p className="muted">
-                {m.author === 'customer' ? 'You' : (m.staffName ?? 'Support')} · {new Date(m.createdAt).toLocaleString()}
+                {m.author === 'customer' ? t('You') : (m.staffName ?? t('Support'))} · {dateTime(m.createdAt)}
               </p>
               <p style={{ whiteSpace: 'pre-wrap' }}>{m.body}</p>
-              {t.attachments
+              {tk.attachments
                 .filter((a) => a.messageId === m.id)
                 .map((a) => (
                   <div key={a.id}>
-                    <a href={`/api/portal-tickets/${t.id}/files/${a.id}`} target="_blank" rel="noreferrer">
+                    <a href={`/api/portal-tickets/${tk.id}/files/${a.id}`} target="_blank" rel="noreferrer">
                       {a.name}
                     </a>
                   </div>
@@ -67,13 +68,13 @@ export function PortalTicket() {
           ))}
         </div>
       </Card>
-      {t.status !== 'closed' && (
-        <Card title="Reply">
+      {tk.status !== 'closed' && (
+        <Card title={t('Reply')}>
           <form onSubmit={submit} className="stack">
             <textarea className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} required />
             <input type="file" multiple onChange={(e) => setFiles(e.target.files)} />
             <ErrorText error={reply.error} />
-            <Button disabled={reply.busy}>Send</Button>
+            <Button disabled={reply.busy}>{t('Send')}</Button>
           </form>
         </Card>
       )}

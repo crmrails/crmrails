@@ -14,5 +14,5 @@
     "noUncheckedIndexedAccess": false,
     "isolatedModules": true
   },
-  "include": ["server.ts", "app", "drizzle.config.ts"]
+  "include": ["server.ts", "app", "deploy", "drizzle.config.ts"]
 }

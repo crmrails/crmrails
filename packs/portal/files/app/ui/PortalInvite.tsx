@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { client, call } from './api'
 import { Button, ErrorText, useAction } from './kit'
+import { t } from '../i18n'
 
 export function PortalInvite({ contactId }: { contactId: number }) {
   const [link, setLink] = useState<string | null>(null)
@@ -14,7 +15,7 @@ export function PortalInvite({ contactId }: { contactId: number }) {
       <span className="row">
         <input className="input" readOnly value={link} onFocus={(e) => e.target.select()} style={{ width: 280 }} />
         <Button variant="ghost" onClick={() => navigator.clipboard?.writeText(link)}>
-          Copy
+          {t('Copy')}
         </Button>
       </span>
     )
@@ -23,7 +24,7 @@ export function PortalInvite({ contactId }: { contactId: number }) {
     <span className="row">
       <ErrorText error={invite.error} />
       <Button variant="ghost" disabled={invite.busy} onClick={() => invite.run()}>
-        Invite to portal
+        {t('Invite to portal')}
       </Button>
     </span>
   )

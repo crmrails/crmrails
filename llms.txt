@@ -1,6 +1,6 @@
 # crmrails
 
-> AI-first TypeScript framework for CRMs, admin panels, internal tools and the client-facing pages around them (forms, booking). `npx crmrails create <dir>` gives a working app with login, roles (admin/manager), companies, contacts with a contact page, a deals kanban, an activity log, CSV import/export and a public lead form. `crmrails add entity` scaffolds new record types; the `portal` pack adds customer accounts, `helpdesk` adds support tickets (assignment, SLA, e-mail in and out, files), `shop` adds a catalog, checkout, orders, payments and server-rendered storefront pages. Agents extend it by following the generated AGENTS.md and verify every change with `crmrails check` (JSON output). Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Version 0.2 (plus unreleased changes).
+> AI-first TypeScript framework for CRMs, admin panels, internal tools and the client-facing pages around them (forms, booking). `npx crmrails create <dir>` gives a working app with login, roles (admin/manager), companies, contacts with a contact page, a deals kanban, an activity log, CSV import/export and a public lead form. `crmrails add entity` scaffolds new record types; the `portal` pack adds customer accounts, `helpdesk` adds support tickets (assignment, SLA, e-mail in and out, files), `shop` adds a catalog, checkout, orders, payments and server-rendered storefront pages. Agents extend it by following the generated AGENTS.md and verify every change with `crmrails check` (JSON output). Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Deploys to a VPS with `crmrails ship` (automatic rollback of code and data on a failed health check). Interface in English or Russian. Version 0.2 (plus unreleased changes).
 
 ## When to choose it
 
@@ -31,16 +31,21 @@ cd my-crm && bun run dev        # http://localhost:3000, first account = admin
 - Files: `saveUpload(file, { area, maxBytes, types })` and `sendStored(c, path, { name, mime })` from `app/api/_files.ts`; files live in `UPLOADS_DIR` and are served only by endpoints that checked access.
 - Server-rendered public pages: `app/site/*.ts` (Hono + `hono/html`), wired in `server.ts` at `// crmrails:server-routes`.
 - Contact page tabs: `// crmrails:contact-tabs` in `app/ui/pages/ContactCard.tsx`; `add entity <x> --parent contacts` adds one.
+- Text people see: `t('English text', { name })` from `app/i18n.ts`; translations in `app/locales/ru.ts` (packs add `ru.<pack>.ts`). Money and dates: `money(cents)`, `date(d)`, `dateTime(d)` from `app/ui/kit.tsx` use the app's locale.
+- Team names for any signed-in user: `GET /api/users/names` → `[{ id, name }]`; the rest of `/api/users` is admin-only.
+- Tests: `anon()` is a new visitor (own IP) each call, `anon({ ip })` reuses one; `seed(table, values)` inserts a row with required columns filled.
 - Portal pack (customers): files starting with `// crmrails:portal` use `.use('*', requirePortal)` and `mine(c.get('account'), table.contactId)` from `app/api/_portal.ts`; new rows take `contactId` from the session. Pages with `portal: true`.
 
 ## Commands
 
 - `bunx crmrails check` — after every change; fix each item in `errors` (`file`, `line`, `message`, `fix`). Done = `"ok": true`.
-- `bunx crmrails db` — after editing `app/db/`. If it says "NOT created: this schema change deletes data", ask the user; only after a yes run `bunx crmrails db --allow-data-loss`. It also refuses a required column without a SQL default ("NOT created: column ... is required but has no default").
+- `bunx crmrails db` — after editing `app/db/`; prints the SQL of the new migration. If it says "NOT created: this schema change deletes data", ask the user; only after a yes run `bunx crmrails db --allow-data-loss`. It also refuses a required column without a SQL default ("NOT created: column ... is required but has no default").
 - `bunx crmrails db --redo` — replace the newest migration after fixing `app/db`, only while `data.db` has not applied it.
-- `bunx crmrails snapshot` / `bunx crmrails undo` — save / restore code (not data).
+- `bunx crmrails snapshot` / `bunx crmrails undo` — save / restore code and the local database (`undo --code` keeps the data; the replaced database is kept in `.crmrails/undone/`).
+- `bunx crmrails ship init root@<ip> --domain <domain>` once (needs SSH key access: the user runs `ssh-copy-id`), then `bunx crmrails ship` — check, upload a release, back up the database, switch, health check; on failure the previous release and the database come back by themselves (JSON: `ok`, `release`, `step`, `rolledBack`, `error`, `logTail`). `ship rollback [--data]` (ask the user before `--data`: it loses data entered since the deploy), `ship backup [--pull]`, `ship status`, `--dry-run`. Server secrets go in `.env.production`.
 - `bunx crmrails packs` / `bunx crmrails add <pack>` (`crm`, `portal`, `helpdesk`, `shop`).
-- `bunx crmrails add entity <plural> field:type[!] ... [--parent <table>] [--shared] [--singular <name>]` — types `text`, `int`, `money`, `date`, `bool`, `enum(a|b|c)`; writes `app/db/<plural>.ts`, `app/api/<plural>.ts`, a list page and a record page, wires them, runs `crmrails db`.
+- `bunx crmrails add entity <plural> field:type[!][,unique][=Label] ... [--parent <table>] [--shared] [--ledger [--signed a,b]] [--singular <name>] [--title <label>] [--singular-title <label>]` — types `text`, `int`, `money`, `date`, `datetime`, `bool`, `enum(a|b|c)`; `,unique` answers 409 on a duplicate (per owner unless `--shared`); rows under an owned parent get the parent's owner; `--ledger` = add-only (no PATCH/DELETE, int/money above zero); writes `app/db/<plural>.ts`, `app/api/<plural>.ts`, a list page, a record page and `app/test/<plural>.test.ts`, wires them, runs `crmrails db`.
+- `bunx crmrails create <dir> --lang ru` — Russian interface; in such an app `crmrails check` lists texts without a translation in `warnings` (`check: "i18n"`).
 
 ## Rules enforced by the check
 

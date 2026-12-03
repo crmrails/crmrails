@@ -20,10 +20,12 @@
     { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Products } from './pages/Products'" },
     { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Orders } from './pages/Orders'" },
     { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { OrderCard } from './pages/OrderCard'" },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/orders', title: 'Orders', component: Orders }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/orders/:id', title: 'Order', component: OrderCard }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/products', title: 'Products', component: Products }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/orders', title: t('Orders'), component: Orders }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/orders/:id', title: t('Order'), component: OrderCard }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/products', title: t('Products'), component: Products }," },
     { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-imports", "line": "import { ContactOrders } from './ContactOrders'" },
-    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-tabs", "line": "{ key: 'orders', title: 'Orders', content: <ContactOrders contactId={contactId} /> }," }
+    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-tabs", "line": "{ key: 'orders', title: t('Orders'), content: <ContactOrders contactId={contactId} /> }," },
+    { "file": "app/locales/ru.ts", "marker": "locale-imports", "line": "import shop from './ru.shop'" },
+    { "file": "app/locales/ru.ts", "marker": "locale-packs", "line": "...shop," }
   ]
 }

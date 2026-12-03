@@ -18,11 +18,13 @@
     { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { TicketCard } from './pages/TicketCard'" },
     { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { PortalTickets } from './pages/PortalTickets'" },
     { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { PortalTicket } from './pages/PortalTicket'" },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/tickets', title: 'Tickets', component: Tickets }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/tickets/:id', title: 'Ticket', component: TicketCard }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/portal/tickets', title: 'My tickets', component: PortalTickets, portal: true }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/portal/tickets/:id', title: 'Ticket', component: PortalTicket, portal: true }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/tickets', title: t('Tickets'), component: Tickets }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/tickets/:id', title: t('Ticket'), component: TicketCard }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/portal/tickets', title: t('My tickets'), component: PortalTickets, portal: true }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/portal/tickets/:id', title: t('Ticket'), component: PortalTicket, portal: true }," },
     { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-imports", "line": "import { ContactTickets } from './ContactTickets'" },
-    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-tabs", "line": "{ key: 'tickets', title: 'Tickets', content: <ContactTickets contactId={contactId} /> }," }
+    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-tabs", "line": "{ key: 'tickets', title: t('Tickets'), content: <ContactTickets contactId={contactId} /> }," },
+    { "file": "app/locales/ru.ts", "marker": "locale-imports", "line": "import helpdesk from './ru.helpdesk'" },
+    { "file": "app/locales/ru.ts", "marker": "locale-packs", "line": "...helpdesk," }
   ]
 }

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
 import { Badge, Button, Card, ErrorText, Field, Input, Select, Table, date, useAction, useQuery } from '../kit'
 import { ROLES, type Role } from '../../db/auth'
+import { t } from '../../i18n'
 
 export function Team() {
   const team = useQuery(() => call(client.api.users.$get()))
@@ -21,35 +22,35 @@ export function Team() {
   }
   return (
     <div className="stack">
-      <Card title="Team">
+      <Card title={t('Team')}>
         <ErrorText error={team.error ?? remove.error} />
         <Table
           rows={team.data}
           columns={[
-            { key: 'name', title: 'Name', render: (u) => u.name },
-            { key: 'email', title: 'Email', render: (u) => u.email },
-            { key: 'role', title: 'Role', render: (u) => <Badge tone={u.role === 'admin' ? 'info' : 'neutral'}>{u.role}</Badge> },
-            { key: 'since', title: 'Since', render: (u) => date(u.createdAt) },
-            { key: 'x', title: '', render: (u) => <Button variant="ghost" onClick={() => remove.run(u.id)}>Remove</Button> },
+            { key: 'name', title: t('Name'), render: (u) => u.name },
+            { key: 'email', title: t('Email'), render: (u) => u.email },
+            { key: 'role', title: t('Role'), render: (u) => <Badge tone={u.role === 'admin' ? 'info' : 'neutral'}>{t(u.role)}</Badge> },
+            { key: 'since', title: t('Since'), render: (u) => date(u.createdAt) },
+            { key: 'x', title: '', render: (u) => <Button variant="ghost" onClick={() => remove.run(u.id)}>{t('Remove')}</Button> },
           ]}
         />
       </Card>
-      <Card title="Add a person">
+      <Card title={t('Add a person')}>
         <form onSubmit={submit} className="grid">
-          <Field label="Name">
+          <Field label={t('Name')}>
             <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
           </Field>
-          <Field label="Email">
+          <Field label={t('Email')}>
             <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
           </Field>
-          <Field label="Temporary password">
+          <Field label={t('Temporary password')}>
             <Input value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} minLength={8} required />
           </Field>
-          <Field label="Role">
-            <Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} options={ROLES.map((r) => ({ value: r, label: r }))} />
+          <Field label={t('Role')}>
+            <Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} options={ROLES.map((r) => ({ value: r, label: t(r) }))} />
           </Field>
           <ErrorText error={add.error} />
-          <Button disabled={add.busy}>Add</Button>
+          <Button disabled={add.busy}>{t('Add')}</Button>
         </form>
       </Card>
     </div>

@@ -76,7 +76,7 @@ describe('shop', () => {
     process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test'
     const p = await product(4200, 5)
     const order = orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
-    const event = (amount: number) => JSON.stringify({ type: 'checkout.session.completed', data: { object: { id: `cs_${order.id}`, client_reference_id: String(order.id), payment_status: 'paid', amount_total: amount, currency: 'usd' } } })
+    const event = (amount: number) => JSON.stringify({ type: 'checkout.session.completed', data: { object: { id: `cs_${order.id}`, client_reference_id: String(order.id), payment_status: 'paid', amount_total: amount, currency: order.currency.toLowerCase() } } })
     const sign = (raw: string, t = Math.floor(Date.now() / 1000), secret = 'whsec_test') => `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${raw}`).digest('hex')}`
     const wrongAmount = event(1)
     expect((await webhook('stripe', wrongAmount, { 'stripe-signature': sign(wrongAmount) })).status).toBe(200)
@@ -106,10 +106,10 @@ describe('shop', () => {
     let status = 'pending'
     payHttp.fetch = async (url: string) => {
       expect(url).toBe('https://api.yookassa.ru/v3/payments/pay-1')
-      return Response.json({ id: 'pay-1', status, amount: { value: '9.99', currency: 'USD' }, metadata: { orderId: String(order.id) } })
+      return Response.json({ id: 'pay-1', status, amount: { value: '9.99', currency: order.currency }, metadata: { orderId: String(order.id) } })
     }
     try {
-      const claim = JSON.stringify({ event: 'payment.succeeded', object: { id: 'pay-1', status: 'succeeded', amount: { value: '9.99', currency: 'USD' }, metadata: { orderId: String(order.id) } } })
+      const claim = JSON.stringify({ event: 'payment.succeeded', object: { id: 'pay-1', status: 'succeeded', amount: { value: '9.99', currency: order.currency }, metadata: { orderId: String(order.id) } } })
       expect((await webhook('yookassa', claim)).status).toBe(200)
       expect(db.select().from(orders).where(eq(orders.id, order.id)).get()!.status).toBe('pending_payment')
       status = 'succeeded'

@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react'
 import { client, call } from '../api'
 import { Button, Card, ErrorText, Field, Input, Select, Table, link, useAction, useQuery } from '../kit'
+import { t } from '../../i18n'
 
 type Form = { id: number | null; name: string; email: string; phone: string; companyId: string; notes: string }
 const empty: Form = { id: null, name: '', email: '', phone: '', companyId: '', notes: '' }
@@ -28,7 +29,7 @@ export function Contacts() {
     e.target.value = ''
     if (!file) return
     const r = await call(client.api.contacts.import.$post({ json: { csv: await file.text() } }))
-    setImported(`Imported ${r.imported}, skipped ${r.skipped}${r.problems.length ? ': ' + r.problems.join('; ') : ''}`)
+    setImported(t('Imported {imported}, skipped {skipped}', { imported: r.imported, skipped: r.skipped }) + (r.problems.length ? ': ' + r.problems.join('; ') : ''))
     contacts.reload()
     companies.reload()
   })
@@ -41,15 +42,15 @@ export function Contacts() {
   return (
     <div className="stack">
       <Card
-        title="Contacts"
+        title={t('Contacts')}
         actions={
           <>
-            <Input placeholder="Search name, email, phone" value={q} onChange={(e) => setQ(e.target.value)} />
+            <Input placeholder={t('Search name, email, phone')} value={q} onChange={(e) => setQ(e.target.value)} />
             <a className="btn btn-ghost" href="/api/contacts/export.csv">
-              Export CSV
+              {t('Export CSV')}
             </a>
             <label className="btn btn-ghost">
-              Import CSV
+              {t('Import CSV')}
               <input type="file" accept=".csv,text/csv" hidden onChange={importCsv.run} />
             </label>
           </>
@@ -60,10 +61,10 @@ export function Contacts() {
         <Table
           rows={contacts.data}
           columns={[
-            { key: 'name', title: 'Name', render: (c) => <a href={link('/contacts/:id', { id: c.id })}>{c.name}</a> },
-            { key: 'email', title: 'Email', render: (c) => c.email },
-            { key: 'phone', title: 'Phone', render: (c) => c.phone },
-            { key: 'company', title: 'Company', render: (c) => c.companyName },
+            { key: 'name', title: t('Name'), render: (c) => <a href={link('/contacts/:id', { id: c.id })}>{c.name}</a> },
+            { key: 'email', title: t('Email'), render: (c) => c.email },
+            { key: 'phone', title: t('Phone'), render: (c) => c.phone },
+            { key: 'company', title: t('Company'), render: (c) => c.companyName },
             {
               key: 'x',
               title: '',
@@ -75,10 +76,10 @@ export function Contacts() {
                       setForm({ id: c.id, name: c.name, email: c.email ?? '', phone: c.phone ?? '', notes: c.notes ?? '', companyId: c.companyId ? String(c.companyId) : '' })
                     }
                   >
-                    Edit
+                    {t('Edit')}
                   </Button>
                   <Button variant="ghost" onClick={() => remove.run(c.id)}>
-                    Delete
+                    {t('Delete')}
                   </Button>
                 </div>
               ),
@@ -86,29 +87,29 @@ export function Contacts() {
           ]}
         />
       </Card>
-      <Card title={form.id ? 'Edit contact' : 'New contact'}>
+      <Card title={form.id ? t('Edit contact') : t('New contact')}>
         <form onSubmit={submit} className="grid">
-          <Field label="Name">
+          <Field label={t('Name')}>
             <Input value={form.name} onChange={set('name')} required />
           </Field>
-          <Field label="Email">
+          <Field label={t('Email')}>
             <Input type="email" value={form.email} onChange={set('email')} />
           </Field>
-          <Field label="Phone">
+          <Field label={t('Phone')}>
             <Input value={form.phone} onChange={set('phone')} />
           </Field>
-          <Field label="Company">
+          <Field label={t('Company')}>
             <Select value={form.companyId} onChange={set('companyId')} options={[{ value: '', label: '—' }, ...(companies.data ?? []).map((c) => ({ value: c.id, label: c.name }))]} />
           </Field>
-          <Field label="Notes">
+          <Field label={t('Notes')}>
             <Input value={form.notes} onChange={set('notes')} />
           </Field>
           <ErrorText error={save.error} />
           <div className="row">
-            <Button disabled={save.busy}>{form.id ? 'Save' : 'Add contact'}</Button>
+            <Button disabled={save.busy}>{form.id ? t('Save') : t('Add contact')}</Button>
             {form.id && (
               <Button type="button" variant="ghost" onClick={() => setForm(empty)}>
-                Cancel
+                {t('Cancel')}
               </Button>
             )}
           </div>

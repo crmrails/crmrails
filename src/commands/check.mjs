@@ -175,6 +175,51 @@ function migrationDrift(root) {
   }
 }
 
+const MAX_I18N_WARNINGS = 30
+const unescape = (s) => s.replace(/\\(.)/g, '$1')
+
+/** Entries of app/locales/ru*.ts: key → where it is and whether it is still a TODO. */
+function dictionary(root) {
+  const entries = new Map()
+  const dir = join(root, 'app', 'locales')
+  for (const f of listFiles(dir).filter((f) => /^ru(\.[\w-]+)?\.ts$/.test(f))) {
+    readFileSync(join(dir, f), 'utf8')
+      .split('\n')
+      .forEach((line, i) => {
+        const m = line.match(/^\s*(['"])((?:\\.|(?!\1).)*)\1\s*:\s*(['"])((?:\\.|(?!\3).)*)\3\s*,?\s*(\/\/.*)?$/)
+        if (m) entries.set(unescape(m[2]), { file: `app/locales/${f}`, line: i + 1, todo: /TODO translate/.test(m[5] ?? '') })
+      })
+  }
+  return entries
+}
+
+/**
+ * In a Russian app (crmrails.json "lang": "ru"): every literal t('…') under app/ needs an entry in app/locales/ru*.ts.
+ * Missing ones and entries still marked // TODO translate are warnings, not errors: the page falls back to English.
+ */
+function translations(root, config) {
+  if (config.lang !== 'ru') return []
+  const dict = dictionary(root)
+  const warnings = []
+  for (const [key, e] of dict) {
+    if (e.todo) warnings.push({ check: 'i18n', file: e.file, line: e.line, message: `'${key}' is not translated yet (// TODO translate)`, fix: `put the Russian text in place of the second '${key}' and remove the TODO comment` })
+  }
+  const missing = []
+  for (const rel of listFiles(join(root, 'app'), (r, name) => name === 'node_modules' || name === 'locales').map((f) => `app/${f}`)) {
+    if (!/\.tsx?$/.test(rel) || /\.test\.tsx?$/.test(rel) || rel === 'app/i18n.ts') continue
+    const text = readFileSync(join(root, rel), 'utf8')
+    for (const m of text.matchAll(/(?<![\w.$])t\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
+      const key = unescape(m[2])
+      // Text written in Russian already (labels like make:text!=Марка) needs no entry.
+      if (/[А-Яа-яЁё]/.test(key) || dict.has(key)) continue
+      missing.push({ check: 'i18n', file: rel, line: lineOf(text, m.index), message: `'${key}' has no Russian translation; the page shows English`, fix: `add '${key}': '<Russian>' to app/locales/ru.ts` })
+    }
+  }
+  warnings.push(...missing.slice(0, MAX_I18N_WARNINGS))
+  if (missing.length > MAX_I18N_WARNINGS) warnings.push({ check: 'i18n', message: `${missing.length - MAX_I18N_WARNINGS} more texts without a translation`, fix: 'add them to app/locales/ru.ts; run the check again to see them' })
+  return warnings
+}
+
 const PROBE_MARK = '@@crmrails-probe@@'
 
 /**
@@ -238,8 +283,8 @@ function appTests(root) {
   return { errors, summary }
 }
 
-export async function check({ pretty = false } = {}) {
-  const root = findRoot()
+/** Every check on the app at root; returns the result object that `crmrails check` prints. */
+export function runCheck(root) {
   const config = loadConfig(root)
   const bun = hasBun()
   const probe = bun ? routeProbe(root) : null
@@ -254,7 +299,7 @@ export async function check({ pretty = false } = {}) {
     ...migrations(root),
     ...migrationDrift(root),
   ]
-  const warnings = [...(probe?.warnings ?? [])]
+  const warnings = [...(probe?.warnings ?? []), ...translations(root, config)]
   if (!bun) warnings.push({ check: 'probe', message: 'bun is not installed: routes were not called, only a text check for requireUser/requireRole ran; tests did not run' })
   const result = {
     ok: errors.length === 0,
@@ -265,7 +310,12 @@ export async function check({ pretty = false } = {}) {
     tests: tests.summary,
   }
   if (errors.length > MAX_ERRORS) result.more = errors.length - MAX_ERRORS
+  return result
+}
 
+export async function check({ pretty = false } = {}) {
+  const result = runCheck(findRoot())
+  const warnings = result.warnings
   if (pretty) {
     if (result.ok) console.log(`✓ all checks passed${warnings.length ? ` (${warnings.length} warning)` : ''}`)
     if (result.probe.ran) console.log(`  probe: ${result.probe.routes} routes in ${result.probe.files} files called; leak test on ${result.probe.seeded.join(', ') || 'no tables'}`)

@@ -2,9 +2,10 @@
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
 import { useParams } from '../App'
-import { Badge, Button, Card, DetailList, ErrorText, Field, Select, link, useAction, useQuery } from '../kit'
+import { Badge, Button, Card, DetailList, ErrorText, Field, Select, dateTime, link, useAction, useQuery } from '../kit'
 import { TICKET_PRIORITIES, TICKET_STATUSES } from '../../db/helpdesk'
 import { priorityTone, slaTone, statusTone } from './Tickets'
+import { t } from '../../i18n'
 
 export function TicketCard() {
   const { id } = useParams<{ id: string }>()
@@ -33,69 +34,69 @@ export function TicketCard() {
     reply.run()
   }
 
-  const t = ticket.data
-  if (!t) return <Card title="Ticket">{ticket.error ? <ErrorText error={ticket.error} /> : <p className="muted">Loading…</p>}</Card>
-  const filesOf = (messageId: number) => t.attachments.filter((a) => a.messageId === messageId)
+  const tk = ticket.data
+  if (!tk) return <Card title={t('Ticket')}>{ticket.error ? <ErrorText error={ticket.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>
+  const filesOf = (messageId: number) => tk.attachments.filter((a) => a.messageId === messageId)
   return (
     <div className="stack">
       <p>
-        <a href={link('/tickets')}>← Tickets</a>
+        <a href={link('/tickets')}>{t('← Tickets')}</a>
       </p>
-      <Card title={`#${t.id} ${t.subject}`} actions={<Badge tone={slaTone(t.sla)}>SLA: {t.sla.replace('_', ' ')}</Badge>}>
+      <Card title={`#${tk.id} ${tk.subject}`} actions={<Badge tone={slaTone(tk.sla)}>{t('SLA')}: {t(tk.sla.replace('_', ' '))}</Badge>}>
         <div className="grid">
-          <Field label="Status">
-            <Select value={t.status} onChange={(e) => update.run({ status: e.target.value as (typeof TICKET_STATUSES)[number] })} options={TICKET_STATUSES.map((s) => ({ value: s, label: s }))} />
+          <Field label={t('Status')}>
+            <Select value={tk.status} onChange={(e) => update.run({ status: e.target.value as (typeof TICKET_STATUSES)[number] })} options={TICKET_STATUSES.map((s) => ({ value: s, label: t(s) }))} />
           </Field>
-          <Field label="Priority">
-            <Select value={t.priority} onChange={(e) => update.run({ priority: e.target.value as (typeof TICKET_PRIORITIES)[number] })} options={TICKET_PRIORITIES.map((p) => ({ value: p, label: p }))} />
+          <Field label={t('Priority')}>
+            <Select value={tk.priority} onChange={(e) => update.run({ priority: e.target.value as (typeof TICKET_PRIORITIES)[number] })} options={TICKET_PRIORITIES.map((p) => ({ value: p, label: t(p) }))} />
           </Field>
-          <Field label="Assignee">
-            <Select value={t.ownerId} onChange={(e) => update.run({ ownerId: Number(e.target.value) })} options={(assignees.data ?? []).map((u) => ({ value: u.id, label: u.name }))} />
+          <Field label={t('Assignee')}>
+            <Select value={tk.ownerId} onChange={(e) => update.run({ ownerId: Number(e.target.value) })} options={(assignees.data ?? []).map((u) => ({ value: u.id, label: u.name }))} />
           </Field>
         </div>
         <ErrorText error={update.error} />
         <DetailList
           items={[
-            { label: 'Customer', value: t.contact ? <a href={link('/contacts/:id', { id: t.contact.id })}>{t.contact.name}</a> : '—' },
-            { label: 'Email', value: t.contact?.email },
-            { label: 'Channel', value: t.channel },
-            { label: 'Status', value: <Badge tone={statusTone(t.status)}>{t.status}</Badge> },
-            { label: 'Priority', value: <Badge tone={priorityTone(t.priority)}>{t.priority}</Badge> },
-            { label: 'First reply due', value: t.firstRespondedAt ? `answered ${new Date(t.firstRespondedAt).toLocaleString()}` : new Date(t.firstResponseDueAt).toLocaleString() },
-            { label: 'Solve by', value: new Date(t.resolveDueAt).toLocaleString() },
+            { label: t('Customer'), value: tk.contact ? <a href={link('/contacts/:id', { id: tk.contact.id })}>{tk.contact.name}</a> : '—' },
+            { label: t('Email'), value: tk.contact?.email },
+            { label: t('Channel'), value: t(tk.channel) },
+            { label: t('Status'), value: <Badge tone={statusTone(tk.status)}>{t(tk.status)}</Badge> },
+            { label: t('Priority'), value: <Badge tone={priorityTone(tk.priority)}>{t(tk.priority)}</Badge> },
+            { label: t('First reply due'), value: tk.firstRespondedAt ? t('answered {when}', { when: dateTime(tk.firstRespondedAt) }) : dateTime(tk.firstResponseDueAt) },
+            { label: t('Solve by'), value: dateTime(tk.resolveDueAt) },
           ]}
         />
       </Card>
-      <Card title="Conversation">
+      <Card title={t('Conversation')}>
         <div className="stack">
-          {t.messages.map((m) => (
+          {tk.messages.map((m) => (
             <div key={m.id} className="card" style={m.internal ? { background: '#fff8e1' } : undefined}>
               <p className="muted">
-                {m.author === 'staff' ? (m.userName ?? 'Staff') : m.author === 'customer' ? (t.contact?.name ?? 'Customer') : 'System'}
-                {m.internal ? ' · internal note' : ''} · {new Date(m.createdAt).toLocaleString()}
+                {m.author === 'staff' ? (m.userName ?? t('Staff')) : m.author === 'customer' ? (tk.contact?.name ?? t('Customer')) : t('System')}
+                {m.internal ? ` · ${t('internal note')}` : ''} · {dateTime(m.createdAt)}
               </p>
               <p style={{ whiteSpace: 'pre-wrap' }}>{m.body}</p>
               {filesOf(m.id).map((a) => (
                 <div key={a.id}>
-                  <a href={`/api/tickets/${t.id}/files/${a.id}`} target="_blank" rel="noreferrer">
+                  <a href={`/api/tickets/${tk.id}/files/${a.id}`} target="_blank" rel="noreferrer">
                     {a.name}
                   </a>{' '}
-                  <span className="muted">({Math.ceil(a.size / 1024)} KB)</span>
+                  <span className="muted">({t('{n} KB', { n: Math.ceil(a.size / 1024) })})</span>
                 </div>
               ))}
             </div>
           ))}
         </div>
       </Card>
-      <Card title={internal ? 'Internal note (staff only)' : 'Reply to the customer'}>
+      <Card title={internal ? t('Internal note (staff only)') : t('Reply to the customer')}>
         <form onSubmit={submit} className="stack">
           <textarea className="input" rows={5} value={text} onChange={(e) => setText(e.target.value)} required />
           <label className="row">
-            <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} /> Internal note
+            <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} /> {t('Internal note')}
           </label>
           <input type="file" multiple onChange={(e) => setFiles(e.target.files)} />
           <ErrorText error={reply.error} />
-          <Button disabled={reply.busy}>{internal ? 'Add note' : 'Send reply'}</Button>
+          <Button disabled={reply.busy}>{internal ? t('Add note') : t('Send reply')}</Button>
         </form>
       </Card>
     </div>

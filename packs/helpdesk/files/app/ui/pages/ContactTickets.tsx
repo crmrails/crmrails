@@ -2,6 +2,7 @@
 import { client, call } from '../api'
 import { Badge, ErrorText, Table, date, link, useQuery } from '../kit'
 import { statusTone } from './Tickets'
+import { t } from '../../i18n'
 
 export function ContactTickets({ contactId }: { contactId: number }) {
   const rows = useQuery(() => call(client.api.tickets.$get({ query: { contactId: String(contactId) } })), [contactId])
@@ -10,11 +11,11 @@ export function ContactTickets({ contactId }: { contactId: number }) {
       <ErrorText error={rows.error} />
       <Table
         rows={rows.data}
-        empty="No tickets from this customer"
+        empty={t('No tickets from this customer')}
         columns={[
-          { key: 'subject', title: 'Ticket', render: (t) => <a href={link('/tickets/:id', { id: t.id })}>#{t.id} {t.subject}</a> },
-          { key: 'status', title: 'Status', render: (t) => <Badge tone={statusTone(t.status)}>{t.status}</Badge> },
-          { key: 'when', title: 'Opened', render: (t) => date(t.createdAt) },
+          { key: 'subject', title: t('Ticket'), render: (tk) => <a href={link('/tickets/:id', { id: tk.id })}>#{tk.id} {tk.subject}</a> },
+          { key: 'status', title: t('Status'), render: (tk) => <Badge tone={statusTone(tk.status)}>{t(tk.status)}</Badge> },
+          { key: 'when', title: t('Opened'), render: (tk) => date(tk.createdAt) },
         ]}
       />
     </>
