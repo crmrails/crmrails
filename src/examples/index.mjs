@@ -7,7 +7,8 @@ import * as crm from './crm.mjs'
 
 export const EXAMPLES = { crm }
 
-const quote = (a) => (/^[\w:!,.=()|>/-]+$/.test(a) ? a : `"${a}"`)
+// Quoted only when a shell would change it; the generator syntax needs no quotes.
+const quote = (a) => (/^[\p{L}\p{N}_:,.=/@+-]+$/u.test(a) ? a : `"${a}"`)
 
 /** Run the example's generator commands in the new app at root; returns the lines to print. */
 export async function buildExample(root, name, lang) {

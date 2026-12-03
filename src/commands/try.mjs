@@ -1,0 +1,346 @@
+// crmrails try: run the app for real and use it the way people will, then stop it.
+// Starts `bun server.ts` on a free port with a temporary database (data.db is never touched), signs up an admin,
+// adds managers A and B, and for every entity made by `crmrails add entity`: A creates, lists, reads, updates and
+// deletes a row; the admin reads it; B is refused it (404 on owned rows, 403 on edits of shared ones) and cannot
+// link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor.
+// The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
+// "all passed" or "N failed"; exit code 1 on a failure.
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { findRoot, loadConfig } from '../lib/project.mjs'
+import { hasBun } from '../lib/run.mjs'
+import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
+import { singularOf } from './entity.mjs'
+
+const PASSWORD = 'try-password-1'
+const SKIP_KEYS = new Set(['id', 'ownerId', 'createdBy', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
+
+/** A TCP port nobody listens on. */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = createServer()
+    srv.on('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address()
+      srv.close(() => resolve(port))
+    })
+  })
+}
+
+/** Columns of every table in app/db/schema.ts, read by bun (src/try/columns.ts). */
+function readColumns(root) {
+  const r = spawnSync('bun', [join(FRAMEWORK_ROOT, 'src', 'try', 'columns.ts'), root], { cwd: root, encoding: 'utf8', timeout: 30_000, env: { ...process.env, DATABASE_PATH: ':memory:', NODE_ENV: 'test' } })
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('@@crmrails-columns@@'))
+  if (!line) throw new Error(`cannot load app/db/schema.ts: ${((r.stderr ?? '') + (r.stdout ?? '')).trim().split('\n').slice(-3).join(' ')}; run bunx crmrails check`)
+  return JSON.parse(line.slice('@@crmrails-columns@@'.length))
+}
+
+export async function tryApp({ root = findRoot() } = {}) {
+  if (!hasBun()) throw new Error('bun is not installed; crmrails try runs the app with bun (https://bun.sh)')
+  if (!existsSync(join(root, 'node_modules'))) throw new Error('run bun install first')
+  const config = loadConfig(root)
+  const columns = readColumns(root)
+  const tmp = mkdtempSync(join(tmpdir(), 'crmrails-try-'))
+  const port = await freePort()
+  const base = `http://127.0.0.1:${port}`
+  const log = []
+  // NODE_ENV=test: mail stays in the outbox, uploads go to a temp folder (see app/api/_mail.ts, _files.ts).
+  const server = spawn('bun', ['server.ts'], {
+    cwd: root,
+    env: { ...process.env, PORT: String(port), DATABASE_PATH: join(tmp, 'try.db'), UPLOADS_DIR: join(tmp, 'uploads'), NODE_ENV: 'test', MAIL_PROVIDER: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let exited = null
+  server.on('exit', (code) => (exited = code ?? 'signal'))
+  for (const s of [server.stdout, server.stderr]) s.on('data', (d) => log.push(...String(d).split('\n').filter((l) => l.trim())))
+  const stop = () => {
+    if (exited === null) server.kill()
+  }
+  process.once('exit', stop)
+  process.once('SIGINT', () => {
+    stop()
+    process.exit(130)
+  })
+
+  const lines = [`crmrails try: the app on port ${port} with a temporary database; an admin, managers A and B, a signed-out visitor`]
+  let failed = 0
+  let errors500 = 0
+  const report = (name, problems, did, skipped = null) => {
+    if (skipped) lines.push(`- ${name}: not tried, ${skipped}`)
+    else if (!problems.length) lines.push(`✓ ${name}: ${did}`)
+    else {
+      failed++
+      lines.push(`✗ ${name}:`)
+      for (const p of problems.slice(0, 6)) lines.push(`    ${p}`)
+      if (problems.length > 6) lines.push(`    ${problems.length - 6} more`)
+    }
+  }
+
+  let up = false
+  try {
+    for (let i = 0; i < 150 && exited === null; i++) {
+      try {
+        if ((await fetch(`${base}/api/health`)).ok) {
+          up = true
+          break
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    if (!up) {
+      lines.push(`✗ server: bun server.ts did not start${exited !== null ? ` (exit ${exited})` : ' in 15 s'}:`, ...log.slice(-6).map((l) => `    ${l.split(root + '/').join('').slice(0, 200)}`))
+      lines.push('    fix the error above; bunx crmrails check shows more')
+      failed++
+      lines.push(`${failed} failed`)
+      console.log(lines.join('\n'))
+      return 1
+    }
+
+    // ---- people ----
+    const session = (who) => {
+      let cookie = ''
+      return async (method, path, json) => {
+        let res
+        try {
+          res = await fetch(`${base}/api${path}`, {
+            method,
+            headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+            body: json === undefined ? undefined : JSON.stringify(json),
+            signal: AbortSignal.timeout(15_000),
+          })
+        } catch (e) {
+          return { status: 0, body: null, error: `no answer (${e.name === 'TimeoutError' ? 'timed out after 15 s' : e.message})`, who, method, path }
+        }
+        const set = res.headers.get('set-cookie')
+        if (set) cookie = set.split(';')[0]
+        const text = await res.text()
+        let body = text
+        try {
+          body = JSON.parse(text)
+        } catch {}
+        if (res.status >= 500) errors500++
+        return { status: res.status, body, error: typeof body === 'object' && body ? body.error : String(text).slice(0, 120), who, method, path }
+      }
+    }
+    const admin = session('the admin')
+    const A = session('manager A')
+    const B = session('manager B')
+    const anon = session('a signed-out visitor')
+    const shown = (r) => `${r.method} /api${r.path} as ${r.who}`
+    const got = (r) => `${r.status}${r.error ? ` ${JSON.stringify(String(r.error).slice(0, 160))}` : ''}`
+    /** Adds a problem unless r.status is one of `want`. */
+    const want = (problems, r, ...codes) => {
+      if (codes.includes(r.status)) return true
+      problems.push(`${shown(r)}: expected ${codes.join(' or ')}, got ${got(r)}${r.status >= 500 ? ' (server log below)' : ''}`)
+      return false
+    }
+
+    const team = []
+    const setup = await admin('POST', '/auth/setup', { email: 'admin@example.com', password: PASSWORD, name: 'Try Admin' })
+    want(team, setup, 200)
+    for (const [who, n] of [
+      [A, 'a'],
+      [B, 'b'],
+    ]) {
+      want(team, await admin('POST', '/users', { email: `manager-${n}@example.com`, password: PASSWORD, name: `Manager ${n.toUpperCase()}`, role: 'manager' }), 200)
+      want(team, await who('POST', '/auth/login', { email: `manager-${n}@example.com`, password: PASSWORD }), 200)
+    }
+    want(team, await A('GET', '/users'), 403)
+    want(team, await A('GET', '/users/names'), 200)
+    want(team, await anon('GET', '/users/names'), 401)
+    report('team', team, 'the first account is admin; the admin adds managers; only the admin manages the team')
+    if (team.length) return finish()
+
+    // ---- entities ----
+    const entities = config.entities ?? {}
+    const rowsOfA = new Map() // table export name → a row manager A made (used for links)
+    let n = 0
+    /** A body for table `name`: config fields by type, plus any required column added by hand; links point at A's rows. */
+    const bodyFor = (name, fields) => {
+      n++
+      const out = {}
+      for (const col of columns[name] ?? []) {
+        if (col.primary || SKIP_KEYS.has(col.key) || col.ref === 'users') continue
+        const f = fields.find((x) => x.key === col.key)
+        if (col.ref) {
+          const parent = rowsOfA.get(col.ref)
+          if (parent) out[col.key] = parent.id
+          else if (col.notNull) return { missing: col.ref }
+          continue
+        }
+        if (f?.type === 'status' || (col.values.length && col.hasDefault && !f)) continue
+        if (!f && (!col.notNull || col.hasDefault)) continue
+        const type = f?.type ?? (col.values.length ? 'enum' : { string: 'text', number: 'int', boolean: 'bool', date: 'datetime' }[col.type] ?? 'text')
+        out[col.key] = {
+          text: `Try ${n}`,
+          email: `try${n}@example.com`,
+          int: n,
+          money: 1000 + n,
+          date: '2026-05-01',
+          datetime: '2026-05-01T10:30:00.000Z',
+          bool: true,
+          enum: (f?.values ?? col.values)[0],
+        }[type]
+      }
+      return { body: out }
+    }
+    for (const [plural, ent] of Object.entries(entities)) {
+      const problems = []
+      const fields = ent.fields ?? []
+      if (!columns[plural]) {
+        report(plural, [], '', `there is no table ${plural} in app/db/schema.ts`)
+        continue
+      }
+      const owned = columns[plural].some((c) => c.key === 'ownerId')
+      const made = bodyFor(plural, fields)
+      if (made.missing) {
+        report(plural, [], '', entities[made.missing] ? `it needs a ${made.missing} row and ${made.missing} failed above` : `it needs a ${made.missing} row, and try makes rows only of tables added by crmrails add entity`)
+        continue
+      }
+      const url = `/${plural}`
+      const file = `app/api/${plural}.ts`
+      const created = await A('POST', url, made.body)
+      if (!want(problems, created, 200) || typeof created.body?.id !== 'number') {
+        if (created.status === 200) problems.push(`${shown(created)}: the answer has no id`)
+        if (created.status === 400) problems.push(`the body try sent: ${JSON.stringify(made.body)}`)
+        report(plural, problems)
+        continue
+      }
+      const id = created.body.id
+      rowsOfA.set(plural, created.body)
+      const list = await A('GET', url)
+      if (want(problems, list, 200) && !(Array.isArray(list.body) && list.body.some((r) => r.id === id))) problems.push(`${shown(list)}: the new row ${id} is not in the list`)
+      const read = await A('GET', `${url}/${id}`)
+      if (want(problems, read, 200) && read.body?.id !== id) problems.push(`${shown(read)}: answered another row`)
+      const textCol = columns[plural].find((c) => c.type === 'string' && !c.values.length && !c.ref && !SKIP_KEYS.has(c.key) && (fields.find((f) => f.key === c.key)?.type ?? 'text') === 'text')
+      if (!ent.ledger) {
+        const change = textCol ? { [textCol.key]: `Try edited ${id}` } : {}
+        const patched = await A('PATCH', `${url}/${id}`, change)
+        if (want(problems, patched, 200) && textCol && patched.body?.[textCol.key] !== change[textCol.key]) problems.push(`${shown(patched)}: ${textCol.key} did not change`)
+      } else {
+        want(problems, await A('PATCH', `${url}/${id}`, {}), 404, 405)
+        want(problems, await A('DELETE', `${url}/${id}`), 404, 405)
+      }
+      want(problems, await admin('GET', `${url}/${id}`), 200)
+
+      // Manager B and a visitor.
+      const leakFix = owned ? ` (${file}: every query keeps visibleTo(user, ${plural}.ownerId))` : ''
+      const bRead = await B('GET', `${url}/${id}`)
+      if (owned && bRead.status === 200) problems.push(`${shown(bRead)}: answered manager A's row; expected 404${leakFix}`)
+      else want(problems, bRead, owned ? 404 : 200)
+      const bList = await B('GET', url)
+      if (want(problems, bList, 200) && Array.isArray(bList.body)) {
+        const sees = bList.body.some((r) => r.id === id)
+        if (owned && sees) problems.push(`${shown(bList)}: lists manager A's row${leakFix}`)
+        if (!owned && !sees) problems.push(`${shown(bList)}: a shared row of manager A is missing`)
+      }
+      if (!ent.ledger) {
+        for (const [method, json] of [
+          ['PATCH', textCol ? { [textCol.key]: 'Taken by B' } : {}],
+          ['DELETE', undefined],
+        ]) {
+          const r = await B(method, `${url}/${id}`, json)
+          if (r.status >= 200 && r.status < 300) problems.push(`${shown(r)}: changed manager A's row (answered ${r.status})${leakFix}`)
+          else want(problems, r, owned ? 404 : 403)
+        }
+      }
+      const linksToOwned = columns[plural].filter((c) => c.ref && made.body[c.key] !== undefined && columns[c.ref]?.some((x) => x.key === 'ownerId'))
+      if (linksToOwned.length) {
+        const r = await B('POST', url, bodyFor(plural, fields).body)
+        if (r.status === 200) problems.push(`${shown(r)}: linked to manager A's ${linksToOwned.map((c) => c.ref).join(', ')} row; expected 404 (${file}: assertVisible before saving)`)
+        else want(problems, r, 404)
+      }
+      want(problems, await anon('GET', url), 401)
+      want(problems, await anon('GET', `${url}/${id}`), 401)
+      want(problems, await anon('POST', url, made.body), 401)
+
+      // Delete a fresh row (the first one may now be linked from other entities' rows).
+      if (!ent.ledger) {
+        const spare = await A('POST', url, bodyFor(plural, fields).body)
+        if (want(problems, spare, 200) && spare.body?.id) {
+          want(problems, await A('DELETE', `${url}/${spare.body.id}`), 200)
+          want(problems, await A('GET', `${url}/${spare.body.id}`), 404)
+        }
+      }
+      const bDid = owned ? 'B gets 404' : ent.ledger ? 'B reads' : 'B reads, B edits get 403'
+      const bLink = linksToOwned.length ? `, B cannot link to A's ${linksToOwned.map((c) => c.ref).join(', ')}` : ''
+      const did = `${ent.ledger ? 'A adds, lists, reads (PATCH and DELETE refused)' : 'A creates, lists, reads, updates, deletes'}; the admin reads; ${bDid}${bLink}; signed-out 401`
+      report(plural, problems, did)
+    }
+    if (Object.keys(entities).length && existsSync(join(root, 'app', 'api', 'activity.ts'))) {
+      const problems = []
+      const r = await A('GET', '/activity')
+      if (want(problems, r, 200) && Array.isArray(r.body) && !r.body.length) problems.push(`${shown(r)}: empty after A's changes`)
+      report('activity', problems, "A's changes are in the log")
+    }
+
+    // ---- public forms ----
+    for (const [path, form] of Object.entries(config.forms ?? {})) {
+      const problems = []
+      const ent = entities[form.entity]
+      const all = async (plural) => {
+        const r = await admin('GET', `/${plural}`)
+        return Array.isArray(r.body) ? r.body : []
+      }
+      const before = ent ? (await all(form.entity)).length : 0
+      const alsoBefore = form.also ? (await all(form.also)).length : 0
+      const { body = {} } = bodyFor(form.entity, (ent?.fields ?? []).filter((f) => form.fields.includes(f.key)))
+      const visitorBody = Object.fromEntries(Object.entries(body).filter(([k]) => form.fields.includes(k)))
+      const sent = await anon('POST', `/forms/${path}`, visitorBody)
+      if (want(problems, sent, 200) && sent.body?.ok !== true) problems.push(`${shown(sent)}: answered ${JSON.stringify(sent.body)}, expected { ok: true }`)
+      if (sent.status === 400) problems.push(`the body try sent: ${JSON.stringify(visitorBody)}`)
+      if (sent.status === 200 && ent) {
+        const rows = await all(form.entity)
+        if (rows.length !== before + 1) problems.push(`after the send the admin sees ${rows.length - before} new ${form.entity}, expected 1`)
+        if (form.also && (await all(form.also)).length !== alsoBefore + 1) problems.push(`after the send the admin sees no new ${form.also}`)
+      }
+      report(`form /#/${path}`, problems, `a visitor sends it; a new ${singularOf(form.entity)}${form.also ? ` and ${singularOf(form.also)}` : ''} appear for the team`)
+    }
+
+    // ---- pages ----
+    {
+      const problems = []
+      const pagesText = existsSync(join(root, 'app', 'ui', 'pages.ts')) ? readFileSync(join(root, 'app', 'ui', 'pages.ts'), 'utf8') : ''
+      const count = [...pagesText.matchAll(/\bpath:\s*['"`]/g)].length
+      const build = spawnSync('bun', ['build', 'app/ui/index.html', '--outdir', join(tmp, 'ui')], { cwd: root, encoding: 'utf8', timeout: 60_000 })
+      if (build.status !== 0) {
+        const out = ((build.stderr ?? '') + (build.stdout ?? '')).split('\n').filter((l) => l.trim())
+        problems.push(`the browser bundle does not build: ${out.filter((l) => /error|at /.test(l)).slice(0, 3).join(' | ') || out.slice(-3).join(' | ')}`)
+      }
+      let assets = 0
+      try {
+        const res = await fetch(`${base}/`, { signal: AbortSignal.timeout(30_000) })
+        const html = await res.text()
+        if (res.status !== 200 || !html.includes('id="root"')) problems.push(`GET / answered ${res.status}, expected the app page`)
+        for (const m of html.matchAll(/(?:src|href)="(\/[^"]+)"/g)) {
+          const a = await fetch(base + m[1], { signal: AbortSignal.timeout(30_000) })
+          await a.arrayBuffer()
+          assets++
+          if (a.status !== 200) problems.push(`GET ${m[1]} answered ${a.status}`)
+        }
+      } catch (e) {
+        problems.push(`GET / got no answer (${e.message})`)
+      }
+      report('pages', problems, `the bundle of ${count} pages builds; / and its ${assets} assets answer 200`)
+    }
+    return finish()
+  } finally {
+    stop()
+    rmSync(tmp, { recursive: true, force: true })
+  }
+
+  function finish() {
+    if (errors500 || failed) {
+      // The app's own lines of each stack, paths relative to the app.
+      const errs = [...new Set(log.filter((l) => /error|Error|^\s*at /.test(l) && !l.includes('node_modules') && !l.includes('(bun:')).map((l) => l.split(root + '/').join('').trim()))]
+      if (errs.length) lines.push('server log:', ...errs.slice(0, 8).map((l) => `    ${l.slice(0, 200)}`))
+      if (up && log.some((l) => /no such table|no such column|has no column named/.test(l))) lines.push('a table or column is missing from the database: run bunx crmrails db, then try again')
+    }
+    lines.push(failed ? `${failed} failed` : 'all passed')
+    console.log(lines.join('\n'))
+    return failed ? 1 : 0
+  }
+}

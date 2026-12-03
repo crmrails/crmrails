@@ -11,13 +11,14 @@ import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
 
-const USAGE = `usage: crmrails add entity <plural> [field:type[!][,unique][=Label] ...] [--parent <table>] [--shared] [--ledger [--signed a,b]] [--external]
-                                    [--kanban] [--flow "a>b,c b>c"] [--singular <name>] [--title <label>] [--singular-title <label>]
-  types: text email int money date datetime bool enum(a|b) status(a|b|c) ref(<table>); "!" = required
-  status(a|b|c) = starts at a, changed by PATCH; --flow lists the allowed moves; --kanban shows the list as lanes
+const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--signed a,b]] [--external]
+                                    [--kanban] [--flow a:b,c/b:c] [--singular <name>] [--title <label>] [--singular-title <label>]
+  types: text email int money date datetime bool enum:a,b status:a,b,c ref:<table>
+  status:a,b,c  = starts at a, changed by PATCH; --flow lists the allowed moves (a:b,c = from a to b or c); --kanban shows the list as lanes
   --external    = externalSource/externalId columns for crmrails import (updates rows it imported before)
-  ref(<table>)  = optional link (set null when the row goes); ref(<table>)! = required link (delete refused)
-  example: crmrails add entity deals title:text! amount:money stage:status(new|won|lost) contact:ref(contacts) --kanban --flow "new>won,lost"`
+  ref:<table>   = optional link (set null when the row goes); ref:<table>:required = required link (delete refused)
+  example: crmrails add entity deals title:text:required amount:money stage:status:new,won,lost contact:ref:contacts --kanban --flow new:won,lost
+  (the older form title:text! stage:status(new|won) contact:ref(contacts) still works inside quotes)`
 
 const RESERVED = new Set(['id', 'ownerId', 'createdBy', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
 
@@ -32,15 +33,53 @@ export function singularOf(plural) {
   return plural
 }
 
-/** "make:text!" → { name: 'make', type: 'text', required: true, key: 'make', column: 'make' }; "vin:text,unique=VIN" adds unique and label. */
+const TYPES = ['text', 'email', 'int', 'money', 'datetime', 'date', 'bool', 'enum', 'status', 'ref']
+const FIELD_HELP = 'write name:type[:required][:unique][:label=Text], e.g. make:text:required:label=Марка price:money stage:status:new,won,lost company:ref:companies:required'
+
+/**
+ * The shell-safe form (no quoting needed in bash or zsh), the one the docs use:
+ *   make:text:required:label=Марка   vin:text:required:unique   stage:status:new,won,lost   client:ref:clients:required
+ * The older form still works when quoted: make:text!=Марка  vin:text!,unique  stage:status(new|won)  client:ref(clients)!
+ * Returns the parts of the older form: [name, type, values or table, required, unique, label].
+ */
+function readFieldSpec(spec) {
+  const old = spec.match(/^([a-z][a-zA-Z0-9]*):(text|email|int|money|datetime|date|bool|enum\(([^)]*)\)|status\(([^)]*)\)|ref\(([a-z][a-zA-Z0-9]*)\))(!?)(,unique)?(?:=([\s\S]+))?$/)
+  if (old) {
+    const [, name, rawType, enumList, statusList, refTable, bang, uniq, label] = old
+    const type = rawType.replace(/\(.*$/, '')
+    return { name, type, list: type === 'enum' ? enumList.split('|') : type === 'status' ? statusList.split('|') : [], refTable: refTable ?? null, required: bang === '!', unique: !!uniq, label }
+  }
+  const parts = spec.split(':')
+  const [name, type] = parts
+  if (!/^[a-z][a-zA-Z0-9]*$/.test(name ?? '') || !TYPES.includes(type)) throw new Error(`cannot read field "${spec}"; ${FIELD_HELP}`)
+  const out = { name, type, list: [], refTable: null, required: false, unique: false, label: undefined }
+  let i = 2
+  if (type === 'enum' || type === 'status') {
+    if (!parts[i]) throw new Error(`"${spec}": list the values after ${type}:, separated by commas, e.g. ${name}:${type}:new,won,lost`)
+    out.list = parts[i++].split(',')
+  } else if (type === 'ref') {
+    if (!/^[a-z][a-zA-Z0-9]*$/.test(parts[i] ?? '')) throw new Error(`"${spec}": name the table after ref:, e.g. ${name}:ref:clients`)
+    out.refTable = parts[i++]
+  }
+  for (; i < parts.length; i++) {
+    const p = parts[i]
+    if (p === 'required') out.required = true
+    else if (p === 'unique') out.unique = true
+    else if (p.startsWith('label=')) {
+      // The label is the rest of the spec, colons included.
+      out.label = [p.slice(6), ...parts.slice(i + 1)].join(':')
+      break
+    } else throw new Error(`"${spec}": unknown "${p}"; after the type come required, unique or label=Text`)
+  }
+  return out
+}
+
+/** "make:text:required" (or "make:text!") → { name: 'make', type: 'text', required: true, key: 'make', column: 'make' }; ":unique" and ":label=VIN" add unique and label. */
 export function parseField(spec) {
-  const m = spec.match(/^([a-z][a-zA-Z0-9]*):(text|email|int|money|datetime|date|bool|enum\(([^)]*)\)|status\(([^)]*)\)|ref\(([a-z][a-zA-Z0-9]*)\))(!?)(,unique)?(?:=([\s\S]+))?$/)
-  if (!m) throw new Error(`cannot read field "${spec}". Write name:type, e.g. make:text! email:email price:money stage:status(new|won) company:ref(companies)\n${USAGE}`)
-  const [, name, rawType, enumList, statusList, refTable, bang, uniq, label] = m
-  const type = rawType.replace(/\(.*$/, '')
-  const values = type === 'enum' ? enumList.split('|') : type === 'status' ? statusList.split('|') : []
+  const { name, type, list, refTable, required, unique: uniq, label } = readFieldSpec(spec)
+  const values = list
   if ((type === 'enum' || type === 'status') && (values.length === 0 || values.some((v) => !/^[A-Za-z0-9_ -]+$/.test(v.trim())))) {
-    throw new Error(`${type} values for "${name}" must be letters, digits, space, _ or -, separated by |`)
+    throw new Error(`${type} values for "${name}" must be letters, digits, space, _ or -`)
   }
   const key = type === 'money' ? `${name}Cents` : type === 'ref' ? `${name}Id` : name
   if (RESERVED.has(key)) throw new Error(`"${name}" is added automatically; pick another field name`)
@@ -51,7 +90,7 @@ export function parseField(spec) {
     type,
     values: values.map((v) => v.trim()),
     // A status always has a value (the first one until it is moved).
-    required: type === 'status' ? true : bang === '!',
+    required: type === 'status' ? true : required,
     unique: !!uniq,
     label: label?.trim() ?? null,
     key,
@@ -60,12 +99,12 @@ export function parseField(spec) {
   }
 }
 
-/** "lead>qualified,lost qualified>won" → { lead: ['qualified', 'lost'], qualified: ['won'] }; every value gets a key. */
+/** "lead:qualified,lost/qualified:won" (or "lead>qualified,lost qualified>won") → { lead: ['qualified', 'lost'], qualified: ['won'] }; every value gets a key. */
 export function parseFlow(text, values) {
   const flow = Object.fromEntries(values.map((v) => [v, []]))
-  for (const step of text.split(/[\s;]+/).filter(Boolean)) {
-    const m = step.match(/^([^>]+)>(.+)$/)
-    if (!m) throw new Error(`--flow: cannot read "${step}"; write from>to1,to2, e.g. --flow "new>won,lost won>lost"`)
+  for (const step of text.split(/[\s;/]+/).filter(Boolean)) {
+    const m = step.match(/^([^>:]+)[>:](.+)$/)
+    if (!m) throw new Error(`--flow: cannot read "${step}"; write from:to1,to2, steps separated by /, e.g. --flow new:won,lost/won:lost`)
     const [from, to] = [m[1], m[2].split(',').filter(Boolean)]
     for (const v of [from, ...to]) if (!values.includes(v)) throw new Error(`--flow: "${v}" is not one of ${values.join(', ')}`)
     flow[from] = [...new Set([...flow[from], ...to.filter((v) => v !== from)])]
@@ -104,11 +143,11 @@ function parseArgs(argv) {
   if (out.title !== null && !out.title?.trim()) throw new Error('--title needs a label, e.g. --title Автомобили')
   if (out.singularTitle !== null && !out.singularTitle?.trim()) throw new Error('--singular-title needs a label, e.g. --singular-title Автомобиль')
   const statuses = out.fields.filter((f) => f.type === 'status')
-  if (statuses.length > 1) throw new Error('one status field per entity; use enum(...) for the others')
+  if (statuses.length > 1) throw new Error('one status field per entity; use enum:a,b for the others')
   if (statuses.length && out.ledger) throw new Error('a --ledger row never changes, so it cannot have a status; drop one of them')
-  if (out.kanban && !statuses.length) throw new Error('--kanban needs a status field, e.g. stage:status(new|won|lost)')
+  if (out.kanban && !statuses.length) throw new Error('--kanban needs a status field, e.g. stage:status:new,won,lost')
   if (out.flow !== null) {
-    if (!statuses.length) throw new Error('--flow needs a status field, e.g. stage:status(new|won|lost)')
+    if (!statuses.length) throw new Error('--flow needs a status field, e.g. stage:status:new,won,lost')
     out.flow = parseFlow(out.flow ?? '', statuses[0].values)
   }
   return out
@@ -930,7 +969,7 @@ export function ensureActivity(root) {
 /** A table this entity links to (--parent or a ref field): where it lives, what to show of it, whether it is owned. */
 function resolveLink(root, config, { table, kind, name, key, required, title }) {
   const found = findTable(root, table)
-  const flag = kind === 'parent' ? `--parent ${table}` : `${name}:ref(${table})`
+  const flag = kind === 'parent' ? `--parent ${table}` : `${name}:ref:${table}`
   if (!found) throw new Error(`${flag}: no table "export const ${table} = sqliteTable(" in app/db; add it first (crmrails add entity ${table} ...)`)
   const indexText = readFileSync(join(root, 'app', 'api', 'index.ts'), 'utf8')
   if (!indexText.includes(`'/${table}'`)) throw new Error(`${flag}: there is no /api/${table} endpoint to pick from`)
@@ -1013,7 +1052,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   if (indexText.includes(`'/${plural}'`) || indexText.includes(` ${e.routes} `) || indexText.includes(`{ ${e.routes} }`)) throw new Error(`/api/${plural} is already mounted in app/api/index.ts; pick another name`)
 
   for (const f of e.fields.filter((f) => f.type === 'ref')) {
-    if (f.refTable === plural) throw new Error(`${f.name}:ref(${plural}): a link to the same table is not generated; add it by hand`)
+    if (f.refTable === plural) throw new Error(`${f.name}:ref:${plural}: a link to the same table is not generated; add it by hand`)
     f.link = resolveLink(root, config, { table: f.refTable, kind: 'ref', name: f.name, key: f.key, required: f.required, title: labelOf(f) })
     e.links.push(f.link)
   }
@@ -1080,18 +1119,54 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   }
   saveConfig(root, fresh)
 
-  const kind = e.shared ? 'shared: everyone reads' + (e.ledger ? '' : ', creator or admin edits') : 'owned: managers see their own' + (e.parent?.owned ? `, rows follow their ${words(e.parent.singular)}'s owner` : '')
-  const out = [`added ${plural} (${kind}${e.ledger ? '; ledger' : ''}${e.flow ? `; ${e.status.name} moves: ${e.status.constName}_FLOW` : ''}): /#/${e.url}${e.kanban ? ' (lanes)' : ''}, /#/${e.url}/:id, /api/${e.url}${tabs.length ? `; tab on ${tabs.join(', ')}` : ''}`]
-  out.push(`files: ${Object.keys(files).join(' ')}${activity.installed ? '; activity log added (/#/activity)' : ''}`)
+  const out = entitySummary(e, Object.keys(files), tabs, activity.installed)
   if (snap) out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
   if (migrate) {
     if (hasBun() && existsSync(join(root, 'node_modules', '.bin', 'drizzle-kit'))) out.push(`migration: ${generateMigration(root).message}`)
     else out.push('next: bunx crmrails db')
   }
-  out.push(`next: business rules in app/test/${plural}.test.ts, then bunx crmrails check`)
+  out.push('next: bunx crmrails check, then bunx crmrails try')
   if (!quiet) console.log(out.join('\n'))
   return 0
+}
+
+/** How a field travels in JSON, for the summary: "make* text", "priceCents int cents", "contactId id of contacts". */
+function jsonOf(f) {
+  const what = {
+    text: 'text',
+    email: 'email',
+    int: 'int',
+    money: 'int cents',
+    date: "date '2026-05-01'",
+    datetime: 'ISO time',
+    bool: 'true/false',
+    enum: f.values.join('|'),
+    status: `${f.values.join('|')}, starts at ${f.values[0]}, PATCH only`,
+    ref: `id of ${f.refTable}`,
+  }[f.type]
+  return `${f.key}${f.required && f.type !== 'status' ? '*' : ''} ${what}${f.unique ? ' unique' : ''}`
+}
+
+/**
+ * What `add entity` made, in a few lines, so an agent need not open the files to learn it:
+ * routes with methods, the JSON body, pages, files, and where business rules go.
+ */
+function entitySummary(e, files, tabs, activityAdded) {
+  const T = e.url
+  const kind = e.shared ? 'shared: everyone signed in reads' + (e.ledger ? '' : '; the creator or an admin edits') : 'owned: managers see their own, admins all' + (e.parent?.owned ? `; rows follow their ${words(e.parent.singular)}'s owner` : '')
+  const out = [`added ${e.plural} (${kind}${e.ledger ? '; ledger: rows are only added' : ''})`]
+  const filters = e.links.length ? `; list filters ${e.links.map((L) => `?${L.key}=`).join(' ')}` : ''
+  out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id${filters}`)
+  const body = [...e.fields.map(jsonOf), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : [])]
+  out.push(`  json   ${body.join(', ')}${body.some((b) => /^\w+\*/.test(b)) ? ' (* required)' : ''}`)
+  const pages = [`/#/${T} (list${e.kanban ? ', lanes' : ''})`, `/#/${T}/:id (record)`, ...tabs.map((t) => `tab on ${t}`)]
+  if (activityAdded) pages.push('/#/activity (activity log, new)')
+  out.push(`  pages  ${pages.join(', ')}`)
+  out.push(`  files  ${files.join(' ')}`)
+  const flow = e.flow ? `; allowed ${words(e.status.name)} moves: ${e.status.constName}_FLOW in app/db/${T}.ts` : ''
+  out.push(`  rules  business rules go in app/api/${T}.ts (${e.ledger ? '.post' : '.post / .patch'}, before the db call)${flow}; a test for each in app/test/${T}.test.ts`)
+  return out
 }
 
 /** Keys of every app/locales/ru*.ts dictionary. */

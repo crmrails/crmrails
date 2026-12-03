@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fewer agent turns: crmrails try, shell-safe fields, generator summaries
+
+- `crmrails try`: starts the app (`bun server.ts`, `NODE_ENV=test`) on a free port with a temporary database, signs up an admin and managers A and B, and for every entity in `crmrails.json` has A create, list, read, update and delete a row (ledgers: PATCH and DELETE refused), the admin read it, B get 404 on an owned row (403 on edits of a shared one) and 404 when linking to A's rows, and a signed-out visitor get 401. Public forms made by `add form` (now recorded in `crmrails.json` under `forms`; forms made before this are not recorded, so try does not send them) are sent once as a visitor. The browser bundle must build and `/` with its assets must answer 200. Bodies come from the tables as they are (`src/try/columns.ts`), so required columns added by hand are filled. Prints one line per area, the app's lines of any server stack, and `all passed` or `N failed` (exit 1). Under a second for the CRM example.
+- Field syntax that needs no quoting in bash or zsh: `make:text:required:label=Марка`, `vin:text:required:unique`, `stage:status:new,won,lost`, `client:ref:clients:required`, `--flow new:won,lost/won:lost`. The older `make:text!=Марка`, `status(a|b)`, `ref(clients)!`, `--flow "a>b"` still work. The crm example, the help, the rules and the error messages use the new form.
+- `add entity` prints what it wrote: routes with methods, the JSON fields (`*` required, money as `<name>Cents`, links as `<name>Id`), pages, files, and where business rules go. `add form` prints the endpoint, the fields, who owns new rows and the files.
+- The app's AGENTS.md opens with the usual path (add entity, add form, check, try) and says to run `try` instead of starting the server by hand; the CRM command block it replaced is gone (6,480 bytes for a new app, budget 6,500).
+
 ### Tools, not solutions: an empty base and stronger generators
 
 - `crmrails create <dir>` makes an empty app: sign-in, roles, team, UI kit, check, undo, ship. No contacts, deals or other business tables. `--bare` is gone (it is the default now).

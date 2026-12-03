@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { crc32, deflateRawSync } from 'node:zlib'
 import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = join(ROOT, 'bin', 'crmrails.mjs')
@@ -114,6 +114,7 @@ try {
   if (runs('ship')) await shipSection()
   if (runs('i18n')) await i18nSection()
   if (runs('import')) await importSection()
+  if (runs('try')) await trySection()
 } catch (e) {
   console.error(e)
   failures++
@@ -150,6 +151,8 @@ async function mainSection() {
   ok(check.ok && raw.trim().split('\n').length === 1, `fresh app passes check, one line of JSON ${check.ok ? '' : JSON.stringify(check.errors)}`)
   ok(check.probe?.ran && check.probe.seeded.length === 0 && !check.tests.ran, `check ran the route probe; nothing to seed, no tests yet (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
   ok(checkSeconds < 20, `check on a fresh app takes under 20 s (${checkSeconds.toFixed(1)} s)`)
+  const freshTry = cli('try')
+  ok(freshTry.status === 0 && /^✓ team: /m.test(freshTry.stdout) && /^✓ pages: /m.test(freshTry.stdout) && freshTry.stdout.trim().endsWith('all passed') && !existsSync(join(app, 'data.db')), `try passes on a fresh app and leaves data.db alone (${(freshTry.stdout + freshTry.stderr).trim()})`)
 
   await startServer()
   admin = session()
@@ -194,8 +197,8 @@ async function mainSection() {
 
   // ---- crmrails add entity ----
   const addContacts = cli('add', 'entity', 'contacts', 'name:text!', 'email:email', 'notes:text')
-  ok(addContacts.status === 0 && addContacts.stdout.includes('activity log added') && existsSync(join(app, 'app', 'api', '_activity.ts')), `the first add entity brings the activity log (${(addContacts.stderr || addContacts.stdout).trim().slice(0, 300)})`)
-  ok(addContacts.stdout.trim().split('\n').length <= 6, `add entity prints a few lines (${addContacts.stdout.trim().split('\n').length})`)
+  ok(addContacts.status === 0 && addContacts.stdout.includes('/#/activity (activity log, new)') && existsSync(join(app, 'app', 'api', '_activity.ts')), `the first add entity brings the activity log (${(addContacts.stderr || addContacts.stdout).trim().slice(0, 300)})`)
+  ok(addContacts.stdout.trim().split('\n').length <= 10, `add entity prints a few lines (${addContacts.stdout.trim().split('\n').length})`)
   const addCars = cli('add', 'entity', 'cars', 'make:text!', 'model:text', 'vin:text', 'year:int', '--parent', 'contacts')
   ok(addCars.status === 0 && addCars.stdout.includes('app/api/cars.ts') && addCars.stdout.includes('tab on /#/contacts/:id'), `add entity cars --parent contacts (${(addCars.stderr || '').trim()})`)
   const carsCheck = JSON.parse(cli('check').stdout)
@@ -608,10 +611,15 @@ async function crmSection() {
   ok(made.status === 0 && made.stdout.trim().split('\n').length <= 4, `create --example crm (${(made.stderr || made.stdout).trim().slice(0, 300)})`)
   const hand = ['crm.ts', '_crm.ts', 'leads.ts'].filter((f) => existsSync(join(capp, 'app', 'db', f)) || existsSync(join(capp, 'app', 'api', f)))
   const agents = readFileSync(join(capp, 'AGENTS.md'), 'utf8')
-  ok(hand.length === 0 && (agents.match(/bunx crmrails add (entity|form)/g) ?? []).length >= 4 + 4, `the example has no hand-written pack files, and AGENTS.md lists the commands that built it (${hand.join()})`)
+  ok(hand.length === 0 && (agents.match(/bunx crmrails add (entity|form)/g) ?? []).length >= 3 + 4, `the example has no hand-written pack files, and AGENTS.md lists the commands that built it (${hand.join()})`)
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 800, `AGENTS.md of the CRM is ${Buffer.byteLength(agents)} bytes`)
   const check = JSON.parse(ccli('check').stdout)
   ok(check.ok && ['companies', 'contacts', 'deals'].every((t) => check.probe.seeded.includes(t)) && check.tests.failed === 0 && check.tests.passed >= 10, `the CRM passes check: probe seeded companies, contacts, deals; generated tests pass (${JSON.stringify({ errors: check.errors, probe: check.probe, tests: check.tests })})`)
+  const crmTry = ccli('try')
+  ok(
+    crmTry.status === 0 && ['team', 'companies', 'contacts', 'deals', 'activity', 'form /#/contact-us', 'pages'].every((n) => crmTry.stdout.includes(`✓ ${n}: `)) && crmTry.stdout.trim().endsWith('all passed') && !existsSync(join(capp, 'data.db')),
+    `try passes on the crm example: every entity, the contact form, the pages; data.db untouched (${(crmTry.stdout + crmTry.stderr).trim()})`,
+  )
   ok(readFileSync(join(capp, 'app', 'ui', 'pages', 'Deals.tsx'), 'utf8').includes('className="kanban"') && readFileSync(join(capp, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes('<DealsOfContact contactId={r.id} />'), 'deals are a kanban; the contact page has a Deals tab')
 
   // Leak probe on the generated CRM, and the flow test catching a move it should refuse.
@@ -952,4 +960,109 @@ async function importSection() {
   } finally {
     fake.kill()
   }
+}
+
+// ---- fewer agent turns: shell-safe field syntax through real shells, generator summaries, crmrails try ----
+async function trySection() {
+  const tapp = join(work, 'tryapp')
+  const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
+  /** A command line run by a real shell, unquoted, the way an agent types it. */
+  const shell = (sh, line) => spawnSync(sh, ['-c', `node "${CLI}" ${line}`], { cwd: tapp, encoding: 'utf8' })
+  ok(spawnSync('node', [CLI, 'create', 'tryapp', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for try')
+
+  // The new form reads exactly like the older one.
+  const { parseField } = await import(pathToFileURL(join(ROOT, 'src', 'commands', 'entity.mjs')).href)
+  const pairs = [
+    ['make:text:required:label=Марка', 'make:text!=Марка'],
+    ['vin:text:required:unique', 'vin:text!,unique'],
+    ['note:text:unique:label=A: b', 'note:text,unique=A: b'],
+    ['stage:status:new,won,lost', 'stage:status(new|won|lost)'],
+    ['kind:enum:a,b:required', 'kind:enum(a|b)!'],
+    ['client:ref:clients:required', 'client:ref(clients)!'],
+    ['company:ref:companies', 'company:ref(companies)'],
+  ]
+  const same = pairs.filter(([a, b]) => JSON.stringify(parseField(a)) !== JSON.stringify(parseField(b)))
+  ok(same.length === 0, `the shell-safe form parses like the older one (${JSON.stringify(same)})`)
+  let unknown = ''
+  try {
+    parseField('make:text:requird')
+  } catch (e) {
+    unknown = e.message
+  }
+  ok(unknown.includes('unknown "requird"'), `a misspelt modifier is named in the error (${unknown})`)
+  ok(shell('sh', 'add entity bad a:ref(clients)!').status !== 0, 'the older form breaks unquoted in sh (parentheses), which is why the docs use the new one')
+
+  const zsh = spawnSync('zsh', ['-c', 'true']).status === 0 ? 'zsh' : 'bash'
+  const clients = shell('sh', 'add entity clients name:text:required:label=Имя phone:text email:email:unique')
+  const cars = shell('bash', 'add entity cars make:text:required:label=Марка vin:text:unique year:int price:money client:ref:clients:required --title Машины')
+  const deals = shell(zsh, 'add entity deals title:text:required stage:status:new,won,lost client:ref:clients --kanban --flow new:won,lost/won:lost')
+  const moves = shell(zsh, 'add entity moves qty:int:required --parent cars --shared --ledger')
+  const form = shell('sh', 'add form clients name phone email --path request --title Заявка --also deals')
+  const runs = [clients, cars, deals, moves, form]
+  ok(runs.every((r) => r.status === 0), `sh, bash and ${zsh} run the generators unquoted (${runs.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const ents = JSON.parse(readFileSync(join(tapp, 'crmrails.json'), 'utf8')).entities
+  const field = (t, n) => ents[t]?.fields.find((f) => f.name === n) ?? {}
+  ok(
+    field('clients', 'name').label === 'Имя' &&
+      field('clients', 'name').required &&
+      field('clients', 'email').unique &&
+      field('cars', 'make').label === 'Марка' &&
+      field('cars', 'client').ref === 'clients' &&
+      field('cars', 'client').required &&
+      field('deals', 'stage').values?.join() === 'new,won,lost' &&
+      readFileSync(join(tapp, 'app', 'db', 'deals.ts'), 'utf8').includes("new: ['won', 'lost'],"),
+    `what the shells passed reached the generator intact (${JSON.stringify({ clients: ents.clients?.fields, cars: ents.cars?.fields })})`,
+  )
+
+  // The summary says what was made, so nobody has to open the files.
+  const out = cars.stdout
+  ok(
+    ['GET POST /api/cars', 'GET PATCH DELETE /api/cars/:id', '?clientId=', 'make* text', 'priceCents int cents', 'clientId* id of clients', '/#/cars (list)', '/#/cars/:id (record)', 'tab on /#/clients/:id', 'app/test/cars.test.ts', 'business rules go in app/api/cars.ts', 'bunx crmrails try'].every((x) => out.includes(x)) && out.trim().split('\n').length <= 10,
+    `add entity prints routes, JSON fields, pages, files and where rules go (${out.trim()})`,
+  )
+  ok(moves.stdout.includes('GET POST /api/moves · GET /api/moves/:id') && moves.stdout.includes('carId* id of cars') && deals.stdout.includes('stage new|won|lost, starts at new, PATCH only') && deals.stdout.includes('DEAL_STAGE_FLOW'), `ledger and status summaries (${moves.stdout.split('\n')[1]} | ${deals.stdout.split('\n')[2]})`)
+  ok(form.stdout.includes('POST /api/forms/request') && form.stdout.includes('name*, phone, email') && form.stdout.includes('app/api/form-request.ts'), `add form prints the endpoint, fields and files (${form.stdout.trim()})`)
+
+  const green = JSON.parse(tcli('check').stdout)
+  ok(green.ok, `check is green on the app made through the shells (${JSON.stringify(green.errors)})`)
+  const passed = tcli('try')
+  const port = passed.stdout.match(/on port (\d+)/)?.[1]
+  const still = await fetch(`http://127.0.0.1:${port}/api/health`).then(() => true, () => false)
+  ok(
+    passed.status === 0 && ['team', 'clients', 'cars', 'deals', 'moves', 'activity', 'form /#/request', 'pages'].every((n) => passed.stdout.includes(`✓ ${n}: `)) && passed.stdout.trim().endsWith('all passed') && !still && !existsSync(join(tapp, 'data.db')),
+    `try passes, stops the server and leaves data.db alone (${passed.stdout.trim()})`,
+  )
+
+  // A leak: the list forgets the owner filter.
+  const carsApi = join(tapp, 'app', 'api', 'cars.ts')
+  const carsOriginal = edit(carsApi, '          visibleTo(user, cars.ownerId),\n', '')
+  const leak = tcli('try')
+  ok(leak.status === 1 && leak.stdout.includes('✗ cars:') && leak.stdout.includes("GET /api/cars as manager B: lists manager A's row") && leak.stdout.includes('visibleTo(user, cars.ownerId)') && leak.stdout.trim().endsWith('1 failed'), `try fails on a list that shows another manager's rows, and says where (${leak.stdout.trim()})`)
+  writeFileSync(carsApi, carsOriginal)
+
+  // A crash: an update that throws.
+  const clientsApi = join(tapp, 'app', 'api', 'clients.ts')
+  const clientsOriginal = edit(clientsApi, '      db.update(clients)', "      (() => {\n        if (Object.keys(data).length) throw new Error('crashed on purpose')\n      })(),\n      db.update(clients)")
+  const crash = tcli('try')
+  ok(
+    crash.status === 1 && /PATCH \/api\/clients\/\d+ as manager A: expected 200, got 500/.test(crash.stdout) && crash.stdout.includes('server log:') && crash.stdout.includes('crashed on purpose') && crash.stdout.includes('app/api/clients.ts:'),
+    `try fails on a route that crashes and shows the server's error with the file (${crash.stdout.trim()})`,
+  )
+  writeFileSync(clientsApi, clientsOriginal)
+
+  // A page that does not bundle.
+  const home = join(tapp, 'app', 'ui', 'pages', 'Home.tsx')
+  const homeOriginal = readFileSync(home, 'utf8')
+  writeFileSync(home, homeOriginal + "\nimport { gone } from './does-not-exist'\nexport const broken = gone\n")
+  const page = tcli('try')
+  ok(page.status === 1 && page.stdout.includes('✗ pages:') && page.stdout.includes('does-not-exist'), `try fails when the pages do not bundle (${page.stdout.trim().split('\n').slice(-3).join(' | ')})`)
+  writeFileSync(home, homeOriginal)
+
+  // A schema change without a migration: the hint says what to run.
+  const clientsDb = join(tapp, 'app', 'db', 'clients.ts')
+  const clientsDbOriginal = edit(clientsDb, "    phone: text('phone'),\n", "    phone: text('phone'),\n    city: text('city'),\n")
+  const drift = tcli('try')
+  ok(drift.status === 1 && drift.stdout.includes('run bunx crmrails db'), `try names crmrails db when a column has no migration (${drift.stdout.trim().split('\n').slice(-3).join(' | ')})`)
+  writeFileSync(clientsDb, clientsDbOriginal)
+  ok(tcli('try').status === 0, 'try passes again once everything is put back')
 }

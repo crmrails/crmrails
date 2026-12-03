@@ -3,6 +3,7 @@ import { add, listPacks } from './commands/add.mjs'
 import { addEntity } from './commands/entity.mjs'
 import { addForm } from './commands/form.mjs'
 import { check } from './commands/check.mjs'
+import { tryApp } from './commands/try.mjs'
 import { db } from './commands/db.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
@@ -15,9 +16,9 @@ const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM,
 Usage:
   crmrails create <dir> [--lang ru] [--example crm] [--no-install]
                                      empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators)
-  crmrails add entity <plural> [field:type[!][,unique][=Label]...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow "a>b,c"]
+  crmrails add entity <plural> [name:type[:required][:unique][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow a:b,c/b:c]
                                      table + API + list page + record page + test; types: text email int money date datetime
-                                     bool enum(a|b) status(a|b) ref(<table>); ! = required
+                                     bool enum:a,b status:a,b ref:<table>  (e.g. client:ref:clients:required make:text:label=Марка)
   crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
                                      public page + rate-limited endpoint that creates a row (and a linked one with --also)
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
@@ -25,12 +26,14 @@ Usage:
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
   crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
+  crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's
+                                     endpoints, public forms, pages; stops it and prints pass/fail
   crmrails snapshot | undo [--code]  save / restore code and the local database
   crmrails ship init <user@host|local:/abs/path> [--domain d] [--port n] [--name prod]
   crmrails ship [--dry-run] | ship rollback [--data] | ship backup [--pull] | ship status
   crmrails packs | add <pack> --frozen   old hand-written packs (crm, portal, helpdesk, shop), kept but not developed
 
-Agents: read AGENTS.md in the app. Run "crmrails check" after every change.`
+Agents: read AGENTS.md in the app. Run "crmrails check" after every change and "crmrails try" before you finish.`
 
 const [cmd, ...rest] = process.argv.slice(2)
 const flags = new Set(rest.filter((a) => a.startsWith('--')).map((a) => a.split('=')[0]))
@@ -60,6 +63,7 @@ const commands = {
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),
+  try: () => tryApp(),
   db: () => db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') }),
   snapshot: () => snapshot(),
   undo: () => undo({ code: flags.has('--code') }),

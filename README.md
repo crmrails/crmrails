@@ -1,7 +1,7 @@
 # crmrails
 
 **An AI-first TypeScript framework for business apps: CRMs, warehouses, booking, helpdesks, admin panels.**
-`crmrails create` gives an empty app with sign-in, roles and a team. The agent (Claude Code, Cursor, Codex…) assembles the business part with generators — one command per table, form or pipeline — and `crmrails check` tells it, in one line of JSON, what it broke.
+`crmrails create` gives an empty app with sign-in, roles and a team. The agent (Claude Code, Cursor, Codex…) assembles the business part with generators — one command per table, form or pipeline — `crmrails check` tells it, in one line of JSON, what it broke, and `crmrails try` runs the app and uses it as an admin and two managers.
 
 ```bash
 npx crmrails create my-app                 # empty: sign-in, roles, team, UI kit
@@ -16,10 +16,10 @@ Open http://localhost:3000 — the first account you create is the admin.
 ## What you get
 
 - **An empty base** — sign-in, roles (admin, manager), team management, the UI kit, `check`, `snapshot`/`undo`, `ship`. No contacts, deals or other business tables until you generate them.
-- **`crmrails add entity <plural> field:type …`** — writes the table, the endpoints with the owner filter and link checks, a list page, a record page (`/#/<plural>/<id>`), a test file and the migration, and logs every change to the activity log (added with the first entity). Field types: `text`, `email`, `int`, `money`, `date`, `datetime`, `bool`, `enum(a|b)`, `status(a|b|c)`, `ref(<table>)`.
-  - `ref(<table>)` links to another record: the link is checked (you cannot link to a record you can't see), lists show the linked name, and the linked record's page gets a tab with these rows.
-  - `status(…)` starts at its first value and changes by PATCH; `--flow "a>b,c b>c"` lists the allowed moves (others answer 409, and the generated test checks it); `--kanban` shows the list as drag-and-drop lanes.
-  - `,unique` answers 409 on duplicates (per owner on owned tables); `--parent <table>` makes rows belong to a parent row and its owner; `--shared` makes rows visible to the whole team, editable by the creator or an admin; `--ledger` makes add-only tables (stock moves, payments).
+- **`crmrails add entity <plural> name:type[:required][:unique][:label=Text] …`** — writes the table, the endpoints with the owner filter and link checks, a list page, a record page (`/#/<plural>/<id>`), a test file and the migration, and logs every change to the activity log (added with the first entity). Field types: `text`, `email`, `int`, `money`, `date`, `datetime`, `bool`, `enum:a,b`, `status:a,b,c`, `ref:<table>`. The syntax needs no quotes in bash or zsh (`client:ref:clients:required`, `make:text:required:label=Марка`); the older `client:ref(clients)!` and `make:text!=Марка` still work inside quotes. It prints the routes with methods, the JSON fields, the pages and files it wrote, and where business rules go.
+  - `ref:<table>` links to another record: the link is checked (you cannot link to a record you can't see), lists show the linked name, and the linked record's page gets a tab with these rows.
+  - `status:…` starts at its first value and changes by PATCH; `--flow a:b,c/b:c` (or the older `--flow "a>b,c b>c"`) lists the allowed moves (others answer 409, and the generated test checks it); `--kanban` shows the list as drag-and-drop lanes.
+  - `:unique` answers 409 on duplicates (per owner on owned tables); `--parent <table>` makes rows belong to a parent row and its owner; `--shared` makes rows visible to the whole team, editable by the creator or an admin; `--ledger` makes add-only tables (stock moves, payments).
 - **`crmrails add form <plural> [fields] --path <url> [--also <plural>]`** — a public page and a rate-limited endpoint (honeypot included) that create a row owned by the first admin (`FORM_ASSIGN=round-robin` spreads them), plus a linked row of another entity with `--also` (a contact and its lead deal).
 - **`--example crm`** — companies, contacts with a contact page, a deals kanban with allowed stage moves, the activity log and a public contact form, built by running the four generator commands listed in its AGENTS.md (no hand-written pack files).
 - **E-mail, files, assignment in every app** — `sendMail` writes to an outbox table and sends through Resend or Postmark only when `MAIL_PROVIDER` is set; `saveUpload` / `sendStored` check file types by content and serve files only through endpoints that checked access; `pickAssignee` hands new records to a person.
@@ -94,11 +94,12 @@ The generated code lives in your project and is yours.
 | Command | What it does |
 |---|---|
 | `crmrails create <dir> [--lang ru] [--example crm]` | New empty app (`--example crm`: a CRM built by the generators; `--lang ru`: Russian interface) |
-| `crmrails add entity <plural> field:type[!][,unique][=Label]… [--parent t] [--shared] [--ledger] [--kanban] [--flow "a>b"]` | New table + API + list page + record page + test + migration |
+| `crmrails add entity <plural> name:type[:required][:unique][:label=Text]… [--parent t] [--shared] [--ledger] [--kanban] [--flow a:b]` | New table + API + list page + record page + test + migration |
 | `crmrails add form <plural> [field…] [--path url] [--title label] [--also <plural>]` | Public page + rate-limited endpoint that creates a row |
 | `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
 | `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
 | `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — one line of JSON |
+| `crmrails try` | Starts the app on a free port with a temporary database, signs up an admin and two managers, uses every entity's endpoints and every public form, builds the pages, stops; prints pass/fail |
 | `crmrails add external <table>…` | `externalSource` / `externalId` columns (unique together) for imports; `add entity … --external` for new tables |
 | `crmrails import <table> <file \| imports/x.json> [--dry-run] [--restart] [--owner email]` | Upsert rows from a CSV/XLSX/JSON file or a REST API; resumable; snapshot before; JSON report |
 | `crmrails snapshot` / `crmrails undo [--code]` | Save / restore the code and the local database (`--code`: keep the data) |
@@ -121,7 +122,7 @@ AGENTS.md    rules for AI agents (generated + your project notes)
 
 ## For AI agents
 
-Read the app's `AGENTS.md`. Run `bunx crmrails check` after every change; the task is done when it returns `"ok": true`. Full docs in one file: [`llms.txt`](llms.txt).
+Read the app's `AGENTS.md`. Run `bunx crmrails check` after every change and `bunx crmrails try` before finishing; the task is done when check returns `"ok": true` and try prints `all passed`. Full docs in one file: [`llms.txt`](llms.txt).
 
 ## Develop crmrails itself
 

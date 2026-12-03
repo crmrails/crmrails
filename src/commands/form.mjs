@@ -3,7 +3,7 @@
 // (and, with --also, a linked row of a second entity), owned by a person picked with app/api/_assign.ts.
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { findRoot, loadConfig } from '../lib/project.mjs'
+import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { ensureActivity, labelOf, lit, localeKeys, sampleOf, tr, used } from './entity.mjs'
@@ -68,7 +68,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
     const other = config.entities?.[opts.also]
     if (!other) throw new Error(`--also ${opts.also}: not an entity made by crmrails add entity`)
     const link = other.parent === opts.plural ? { key: `${singular}Id` } : other.fields.find((f) => f.type === 'ref' && f.ref === opts.plural)
-    if (!link) throw new Error(`--also ${opts.also}: it has no link to ${opts.plural}; add a field like ${singular}:ref(${opts.plural})`)
+    if (!link) throw new Error(`--also ${opts.also}: it has no link to ${opts.plural}; add a field like ${singular}:ref:${opts.plural}`)
     const labelKey = other.label
     const stuck = other.fields.filter((f) => f.required && f.type !== 'status' && f.type !== 'bool' && f.key !== labelKey && f.key !== link.key)
     if (stuck.length) throw new Error(`--also ${opts.also}: ${stuck.map((f) => f.name).join(', ')} must be filled and the form cannot know it; make it optional`)
@@ -275,10 +275,17 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
   if (config.lang === 'ru' && !/[^\x00-\x7f]/.test(title) && !localeKeys(root).has(title)) {
     insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(title)}: ${lit(title)}, // TODO translate` })
   }
-  const out = [`added public form /#/${path} → POST /api/forms/${path} creates ${opts.plural}${also ? ` + ${also.plural}` : ''} (owner: ${opts.assign}; FORM_ASSIGN overrides; 5 sends / 10 min per IP)`]
-  out.push(`files: ${files.join(' ')}`)
+  // crmrails try sends the form once as a visitor.
+  const fresh = loadConfig(root)
+  fresh.forms = { ...fresh.forms, [path]: { entity: opts.plural, fields: fields.map((f) => f.key), ...(also ? { also: also.plural } : {}) } }
+  saveConfig(root, fresh)
+
+  const out = [`added public form /#/${path} (no sign-in) → POST /api/forms/${path} creates ${opts.plural}${also ? ` + a linked ${also.singular}` : ''}; answers { ok: true } only`]
+  out.push(`  json   ${fields.map((f) => `${f.key}${f.required ? '*' : ''}`).join(', ')}${fields.some((f) => f.required) ? ' (* required)' : ''}; a filled "website" field is a bot: ok, nothing stored`)
+  out.push(`  owner  ${opts.assign === 'first-admin' ? 'the first admin' : 'team members in turn'} (FORM_ASSIGN=first-admin|round-robin overrides); 5 sends per 10 min per IP`)
+  out.push(`  files  ${files.join(' ')}`)
   if (snap) out.push(`snapshot: ${snap}`)
-  out.push('next: bunx crmrails check')
+  out.push('next: bunx crmrails check, then bunx crmrails try')
   if (!quiet) console.log(out.join('\n'))
   return 0
 }
