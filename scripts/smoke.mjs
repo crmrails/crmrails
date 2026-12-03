@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -115,6 +115,7 @@ try {
   if (runs('i18n')) await i18nSection()
   if (runs('import')) await importSection()
   if (runs('try')) await trySection()
+  if (runs('totals')) await totalsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -1086,4 +1087,127 @@ async function trySection() {
   ok(drift.status === 1 && drift.stdout.includes('run bunx crmrails db'), `try names crmrails db when a column has no migration (${drift.stdout.trim().split('\n').slice(-3).join(' | ')})`)
   writeFileSync(clientsDb, clientsDbOriginal)
   ok(tcli('try').status === 0, 'try passes again once everything is put back')
+}
+
+// ---- add total: stock that never goes negative, rent debt (charges minus payments), bounds on PATCH/DELETE, the rule broken on purpose ----
+async function totalsSection() {
+  const tapp = join(work, 'totals')
+  const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
+  const shell = (line) => spawnSync('sh', ['-c', `node "${CLI}" ${line}`], { cwd: tapp, encoding: 'utf8' })
+  const file = (rel) => join(tapp, rel)
+  ok(spawnSync('node', [CLI, 'create', 'totals', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for totals (Russian)')
+  const help = spawnSync('node', [CLI, 'help', 'totals'], { encoding: 'utf8' })
+  const agents = readFileSync(file('AGENTS.md'), 'utf8')
+  ok(help.status === 0 && help.stdout.includes('add total items.stock sum:moves.qty --min 0') && agents.includes('crmrails help totals') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help totals prints the recipe; AGENTS.md points to it in ${Buffer.byteLength(agents)} bytes`)
+
+  // Warehouse: a ledger with in/out kinds, stock = in - out, never below 0. Typed unquoted, as an agent does.
+  const made = [
+    shell('add entity items name:text:required sku:text:required:unique --shared'),
+    shell('add entity moves qty:int:required note:text --parent items --shared --ledger --kind in,out'),
+  ]
+  const stock = shell('add total items.stock sum:moves.qty --min 0 --label Остаток')
+  ok(made.every((r) => r.status === 0) && made[1].stdout.includes('kind* in|out (in adds, out subtracts)'), `add entity --ledger --kind in,out (${made.map((r) => r.stderr.trim()).join(' ')})`)
+  ok(
+    stock.status === 0 && ['carry "stock"', 'POST /api/moves', '409 "stock cannot go below 0"', 'app/db/totals.ts', 'app/test/items-stock.test.ts'].every((x) => stock.stdout.includes(x)) && stock.stdout.trim().split('\n').length <= 10,
+    `add total items.stock prints the API field, the rule and the files (${(stock.stdout + stock.stderr).trim()})`,
+  )
+  const totalsTs = readFileSync(file('app/db/totals.ts'), 'utf8')
+  ok(totalsTs.includes('new QueryBuilder()') && totalsTs.includes('.where(eq(moves.itemId, items.id))') && readFileSync(file('app/api/moves.ts'), 'utf8').includes("{ behavior: 'immediate' }"), 'the total is a QueryBuilder subquery; the moves POST runs in an immediate transaction')
+  ok(readFileSync(file('app/ui/pages/Items.tsx'), 'utf8').includes("title: t('Остаток'), render: (r) => r.stock") && readFileSync(file('app/ui/pages/ItemCard.tsx'), 'utf8').includes("{ label: t('Остаток'), value: r.stock },") && readFileSync(file('app/locales/ru.ts'), 'utf8').includes("'stock cannot go below 0': 'Остаток не может быть меньше 0',"), 'the list and the record page show it; the 409 message has a Russian entry')
+
+  // Rent: charges minus payments, in cents; the formula form with parentheses is read too (quoted, no shell).
+  const rent = [
+    tcli('add', 'entity', 'tenants', 'name:text:required'),
+    tcli('add', 'entity', 'entries', 'amount:money:required', 'note:text', '--parent', 'tenants', '--ledger', '--kind', 'charge,payment'),
+    tcli('add', 'total', 'tenants.debt = sum(entries.amount)'),
+  ]
+  ok(rent.every((r) => r.status === 0) && rent[2].stdout.includes('charge adds, payment subtracts') && !rent[2].stdout.includes('rule '), `rent debt: add total 'tenants.debt = sum(entries.amount)', no bound (${rent.map((r) => r.stderr.trim()).join(' ')})`)
+
+  // A non-ledger child: the bound is checked on PATCH and DELETE too; a count with a filter and a cap.
+  const more = [
+    tcli('add', 'entity', 'invoices', 'title:text:required'),
+    tcli('add', 'entity', 'lines', 'label:text:required', 'amount:money:required', '--parent', 'invoices'),
+    tcli('add', 'total', 'invoices.total', 'sum:lines.amount', '--min', '0'),
+    tcli('add', 'entity', 'clients', 'name:text:required'),
+    tcli('add', 'entity', 'deals', 'title:text:required', 'stage:status:new,won,lost', 'client:ref:clients'),
+    tcli('add', 'total', 'clients.open', 'count:deals', 'where', 'stage=new', '--max', '2'),
+  ]
+  ok(more.every((r) => r.status === 0) && more[2].stdout.includes('POST, PATCH, DELETE /api/lines'), `invoices.total on lines (PATCH, DELETE too), clients.open = count of new deals, at most 2 (${more.map((r) => r.stderr.trim()).join(' ')})`)
+  const refusals = [
+    [tcli('add', 'total', 'items.weight', 'sum:moves.weight'), 'moves has no field "weight"'],
+    [tcli('add', 'total', 'tenants.moves', 'count:moves'), 'moves has no link to tenants'],
+    [tcli('add', 'entity', 'points', 'qty:int:required', '--parent', 'clients', '--ledger'), null],
+    [tcli('add', 'total', 'clients.points', 'sum:points.qty', '--min', '0'), 'this total only grows'],
+    [tcli('add', 'total', 'items.stock', 'count:moves'), 'already has "stock"'],
+  ]
+  ok(refusals.every(([r, msg]) => (msg ? r.status === 1 && r.stderr.includes(msg) : r.status === 0)), `add total refuses an unknown field, a missing link, a floor on a ledger that only grows, a name taken (${refusals.map(([r]) => r.stderr.trim()).join(' | ')})`)
+
+  const green = JSON.parse(tcli('check').stdout)
+  ok(green.ok && green.tests.failed === 0 && green.tests.passed >= 20, `check is green; the generated total tests pass (${JSON.stringify({ errors: green.errors, tests: green.tests })})`)
+  const tried = tcli('try')
+  ok(tried.status === 0 && ['items', 'moves', 'tenants', 'entries', 'invoices', 'lines', 'clients', 'deals'].every((n) => tried.stdout.includes(`✓ ${n}: `)) && tried.stdout.trim().endsWith('all passed'), `try passes with the bounds in place (${tried.stdout.trim()})`)
+
+  // Over HTTP.
+  const TPORT = await freePort()
+  await startServer({}, { cwd: tapp, port: TPORT })
+  try {
+    const boss = session(TPORT)
+    const b = session(TPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
+    await boss('POST', '/users', { email: 'b@example.com', password: 'secret123', name: 'B', role: 'manager' })
+    await b('POST', '/auth/login', { email: 'b@example.com', password: 'secret123' })
+    const bolt = (await boss('POST', '/items', { name: 'Bolt', sku: 'B-1' })).body
+    const nut = (await boss('POST', '/items', { name: 'Nut', sku: 'N-1' })).body
+    const statuses = [await boss('POST', '/moves', { itemId: bolt.id, kind: 'in', qty: 5 }), await boss('POST', '/moves', { itemId: bolt.id, kind: 'out', qty: 3 })].map((r) => r.status)
+    const boltNow = async () => (await boss('GET', `/items/${bolt.id}`)).body.stock
+    const list = (await b('GET', '/items')).body
+    ok(statuses.join() === '200,200' && (await boltNow()) === 2 && list.find((r) => r.id === bolt.id)?.stock === 2 && list.find((r) => r.id === nut.id)?.stock === 0, `stock = in - out, per item, in the record and in the list (${JSON.stringify({ statuses, list })})`)
+    const tooMuch = await boss('POST', '/moves', { itemId: bolt.id, kind: 'out', qty: 3 })
+    ok(tooMuch.status === 409 && tooMuch.body.error === 'stock cannot go below 0' && (await boltNow()) === 2 && (await boss('GET', `/moves?itemId=${bolt.id}`)).body.length === 2, `taking 3 of 2 answers 409 and saves nothing (${JSON.stringify(tooMuch.body)})`)
+    const race = await Promise.all(Array.from({ length: 8 }, () => boss('POST', '/moves', { itemId: bolt.id, kind: 'out', qty: 1 })))
+    const won = race.filter((r) => r.status === 200).length
+    ok(won === 2 && race.every((r) => r.status === 200 || r.status === 409) && (await boltNow()) === 0, `8 issues of 1 sent at once: exactly 2 pass, stock ends at 0 (${race.map((r) => r.status).join(',')})`)
+
+    const flat = (await boss('POST', '/tenants', { name: 'Flat 1' })).body
+    const flat2 = (await boss('POST', '/tenants', { name: 'Flat 2' })).body
+    for (const [kind, amountCents] of [['charge', 50000], ['charge', 50000], ['payment', 30000]]) await boss('POST', '/entries', { tenantId: flat.id, kind, amountCents })
+    const tenants = (await boss('GET', '/tenants')).body
+    ok((await boss('GET', `/tenants/${flat.id}`)).body.debt === 70000 && tenants.find((r) => r.id === flat2.id)?.debt === 0, `rent debt = charges - payments, in cents (${JSON.stringify(tenants)})`)
+    ok((await b('GET', `/tenants/${flat.id}`)).status === 404 && (await b('GET', '/tenants')).body.length === 0, "another manager still gets 404 on the boss's tenant")
+
+    const inv = (await boss('POST', '/invoices', { title: 'March' })).body
+    const big = (await boss('POST', '/lines', { invoiceId: inv.id, label: 'Work', amountCents: 500 })).body
+    const disc = (await boss('POST', '/lines', { invoiceId: inv.id, label: 'Discount', amountCents: -200 })).body
+    const invTotal = async () => (await boss('GET', `/invoices/${inv.id}`)).body.total
+    const patched = await boss('PATCH', `/lines/${big.id}`, { amountCents: 100 })
+    const deleted = await boss('DELETE', `/lines/${big.id}`)
+    ok((await invTotal()) === 300 && patched.status === 409 && deleted.status === 409 && (await boss('GET', `/lines/${big.id}`)).body.amountCents === 500, `a line PATCH or DELETE that takes the invoice below 0 answers 409 and changes nothing (${patched.status} ${deleted.status})`)
+    ok((await boss('DELETE', `/lines/${disc.id}`)).status === 200 && (await invTotal()) === 500 && (await boss('PATCH', `/lines/${big.id}`, { amountCents: 0 })).status === 200 && (await invTotal()) === 0, 'deleting the discount and setting the line to 0 pass')
+
+    const client = (await boss('POST', '/clients', { name: 'Acme' })).body
+    const deals = []
+    for (const title of ['A', 'B', 'C']) deals.push(await boss('POST', '/deals', { title, clientId: client.id }))
+    await boss('PATCH', `/deals/${deals[0].body.id}`, { stage: 'won' })
+    const third = await boss('POST', '/deals', { title: 'C again', clientId: client.id })
+    ok(deals.map((r) => r.status).join() === '200,200,409' && deals[2].body.error === 'open cannot go above 2' && third.status === 200 && (await boss('GET', `/clients/${client.id}`)).body.open === 2, `count of new deals: a third is refused, once one is won a new one fits (${deals.map((r) => r.status).join()} ${third.status})`)
+  } finally {
+    await stopServer()
+  }
+
+  // The rule broken on purpose: the generated test catches it.
+  const movesApi = file('app/api/moves.ts')
+  const movesOriginal = edit(movesApi, '        checkTotals(tx, row)\n', '')
+  const noRule = JSON.parse(tcli('check').stdout)
+  ok(!noRule.ok && noRule.errors.some((e) => e.check === 'tests' && e.file?.includes('items-stock.test.ts') && e.message.includes('stock cannot go below 0')), `removing the check from the moves POST fails the generated test (${JSON.stringify(noRule.errors.map((e) => e.file + ' ' + e.message))})`)
+  writeFileSync(movesApi, movesOriginal)
+
+  // The SQL written the usual wrong way: check names the file and line, and the generated test sees the wrong numbers.
+  const totalsPath = file('app/db/totals.ts')
+  const generated = readFileSync(totalsPath, 'utf8').match(/export const itemStock = [\s\S]*?\}, 0\)`/)[0]
+  const totalsOriginal = edit(totalsPath, generated, "export const itemStock = sql<number>`(select coalesce(sum(case when ${moves.kind} = 'in' then ${moves.qty} else -${moves.qty} end), 0) from ${moves} where ${moves.itemId} = ${items.id})`")
+  const naive = JSON.parse(tcli('check').stdout)
+  const sqlErr = naive.errors.find((e) => e.check === 'sql')
+  ok(sqlErr?.file === 'app/db/totals.ts' && sqlErr.line > 1 && sqlErr.message.includes('items.id') && sqlErr.fix.includes('QueryBuilder') && naive.errors.some((e) => e.check === 'tests' && e.file?.includes('items-stock.test.ts')), `a sql\`\` subquery reading items.id is flagged, and the stock test fails on its numbers (${JSON.stringify(naive.errors.map((e) => e.check + ' ' + e.file + ' ' + e.message.slice(0, 80)))})`)
+  writeFileSync(totalsPath, totalsOriginal)
+  ok(JSON.parse(tcli('check').stdout).ok, 'putting both back makes check green')
 }

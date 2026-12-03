@@ -156,6 +156,9 @@ export async function tryApp({ root = findRoot() } = {}) {
 
     // ---- entities ----
     const entities = config.entities ?? {}
+    // Totals with --min/--max (crmrails add total): rows try adds move them by 1, upward when there is a floor.
+    const bounded = Object.values(config.totals ?? {}).filter((x) => x.min !== undefined || x.max !== undefined)
+    const boundMessages = (name) => bounded.filter((x) => x.child === name).flatMap((x) => Object.values(x.messages ?? {}))
     const rowsOfA = new Map() // table export name → a row manager A made (used for links)
     let n = 0
     /** A body for table `name`: config fields by type, plus any required column added by hand; links point at A's rows. */
@@ -184,6 +187,10 @@ export async function tryApp({ root = findRoot() } = {}) {
           bool: true,
           enum: (f?.values ?? col.values)[0],
         }[type]
+      }
+      for (const x of bounded.filter((x) => x.child === name)) {
+        if (x.field) out[x.field] = 1
+        if (x.sign) out[x.sign.key] = x.min === undefined ? x.sign.minus[0] : x.sign.plus[0]
       }
       return { body: out }
     }
@@ -260,7 +267,9 @@ export async function tryApp({ root = findRoot() } = {}) {
       // Delete a fresh row (the first one may now be linked from other entities' rows).
       if (!ent.ledger) {
         const spare = await A('POST', url, bodyFor(plural, fields).body)
-        if (want(problems, spare, 200) && spare.body?.id) {
+        // A second row may be one more than a --max of crmrails add total allows: that 409 is the rule working.
+        const refused = spare.status === 409 && boundMessages(plural).includes(spare.error)
+        if (!refused && want(problems, spare, 200) && spare.body?.id) {
           want(problems, await A('DELETE', `${url}/${spare.body.id}`), 200)
           want(problems, await A('GET', `${url}/${spare.body.id}`), 404)
         }

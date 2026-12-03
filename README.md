@@ -20,6 +20,7 @@ Open http://localhost:3000 — the first account you create is the admin.
   - `ref:<table>` links to another record: the link is checked (you cannot link to a record you can't see), lists show the linked name, and the linked record's page gets a tab with these rows.
   - `status:…` starts at its first value and changes by PATCH; `--flow a:b,c/b:c` (or the older `--flow "a>b,c b>c"`) lists the allowed moves (others answer 409, and the generated test checks it); `--kanban` shows the list as drag-and-drop lanes.
   - `:unique` answers 409 on duplicates (per owner on owned tables); `--parent <table>` makes rows belong to a parent row and its owner; `--shared` makes rows visible to the whole team, editable by the creator or an admin; `--ledger` makes add-only tables (stock moves, payments).
+- **`crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where f=v] [--min n] [--max n]`** — a value computed from child rows (stock, rent debt, invoice total, points): one SQL subquery in `app/db/totals.ts`, carried by the table's list and record API and shown on its pages. A ledger made with `--kind in,out` is summed with signs (in adds, out subtracts), so amounts stay positive. With `--min`/`--max` every write to the child runs in a transaction that checks the bound after the write and answers 409; a test for the sum and the bound is written.
 - **`crmrails add form <plural> [fields] --path <url> [--also <plural>]`** — a public page and a rate-limited endpoint (honeypot included) that create a row owned by the first admin (`FORM_ASSIGN=round-robin` spreads them), plus a linked row of another entity with `--also` (a contact and its lead deal).
 - **`--example crm`** — companies, contacts with a contact page, a deals kanban with allowed stage moves, the activity log and a public contact form, built by running the four generator commands listed in its AGENTS.md (no hand-written pack files).
 - **E-mail, files, assignment in every app** — `sendMail` writes to an outbox table and sends through Resend or Postmark only when `MAIL_PROVIDER` is set; `saveUpload` / `sendStored` check file types by content and serve files only through endpoints that checked access; `pickAssignee` hands new records to a person.
@@ -96,6 +97,7 @@ The generated code lives in your project and is yours.
 | `crmrails create <dir> [--lang ru] [--example crm]` | New empty app (`--example crm`: a CRM built by the generators; `--lang ru`: Russian interface) |
 | `crmrails add entity <plural> name:type[:required][:unique][:label=Text]… [--parent t] [--shared] [--ledger] [--kanban] [--flow a:b]` | New table + API + list page + record page + test + migration |
 | `crmrails add form <plural> [field…] [--path url] [--title label] [--also <plural>]` | Public page + rate-limited endpoint that creates a row |
+| `crmrails add total <table>.<name> sum:<child>.<field> \| count:<child> [--where f=v] [--sign f] [--min n] [--max n]` | Computed value in the API and pages; a bound checked in one transaction (409) |
 | `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
 | `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
 | `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — one line of JSON |
@@ -149,7 +151,7 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 
 ## Limits of the generators and the frozen packs
 
-- Generators write one entity per command; a link to the same table, many-to-many links, CSV import/export and computed fields are written by hand. `--flow` covers one status field per entity; a status starts at its first value.
+- Generators write one entity per command; a link to the same table, many-to-many links and CSV import/export are written by hand. `add total` covers sums and counts over one child table (with signs and one filter); averages, totals over two levels (lines of orders of a client) and values from other formulas are written by hand. Its bound is checked only on writes through the child's generated endpoints, not on `crmrails import` or hand-written endpoints. `--flow` covers one status field per entity; a status starts at its first value.
 - `add form` creates rows of entities made by `add entity` only, without required links; its owner is the first admin or round-robin.
 - The generators read what earlier generators wrote from `crmrails.json`; tables edited by hand afterwards are not re-read (labels and links come from the record there).
 

@@ -184,6 +184,62 @@ function migrationDrift(root) {
   }
 }
 
+/** The literal parts and the ${…} expressions of the template that starts at the backtick `start`. */
+function readTemplate(text, start) {
+  const literal = []
+  const exprs = []
+  for (let i = start + 1; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (ch === '`') return { literal: literal.join(''), exprs }
+    if (ch === '$' && text[i + 1] === '{') {
+      let depth = 0
+      let j = i + 1
+      for (; j < text.length; j++) {
+        if (text[j] === '{') depth++
+        else if (text[j] === '}' && --depth === 0) break
+      }
+      exprs.push({ code: text.slice(i + 2, j), before: literal.join('') })
+      literal.push(' ')
+      i = j
+      continue
+    }
+    literal.push(ch)
+  }
+  return null
+}
+
+/**
+ * A subquery written as sql`(select … ${items.id})` that reads a column of a table it does not select from.
+ * In a select from one table drizzle prints sql`` columns without their table name, so ${items.id} becomes "id" and
+ * means the subquery's own id: the total comes out wrong for every row, with no error.
+ */
+function correlatedSql(root) {
+  const errors = []
+  for (const rel of listFiles(join(root, 'app'), (r, name) => name === 'node_modules').map((f) => `app/${f}`)) {
+    if (!/\.tsx?$/.test(rel) || /\.test\.tsx?$/.test(rel)) continue
+    const text = readFileSync(join(root, rel), 'utf8')
+    for (const m of text.matchAll(/\bsql(?:<[^>`]*>)?`/g)) {
+      const tpl = readTemplate(text, m.index + m[0].length - 1)
+      if (!tpl || !/\bselect\b/i.test(tpl.literal)) continue
+      const from = new Set(tpl.exprs.filter((e) => /\b(from|join)\s*$/i.test(e.before)).map((e) => e.code.trim()))
+      const outside = tpl.exprs.map((e) => e.code.trim().match(/^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/)).find((c) => c && !from.has(c[1]))
+      if (!outside) continue
+      errors.push({
+        check: 'sql',
+        file: rel,
+        line: lineOf(text, m.index),
+        message: `a subquery in sql\`\` reads \${${outside[0]}} from outside it; in a select from one table drizzle prints it as "${outside[2]}" without the table, and inside the subquery that names the subquery's own column: wrong values, no error`,
+        fix: 'build the subquery with QueryBuilder from drizzle-orm/sqlite-core, as bunx crmrails add total does in app/db/totals.ts (bunx crmrails help totals)',
+      })
+    }
+  }
+  return errors
+}
+
 const MAX_I18N_WARNINGS = 30
 const unescape = (s) => s.replace(/\\(.)/g, '$1')
 
@@ -305,6 +361,7 @@ export function runCheck(root) {
     ...(probe?.errors ?? []),
     ...tests.errors,
     ...secrets(root),
+    ...correlatedSql(root),
     ...importConfigs(root),
     ...migrations(root),
     ...migrationDrift(root),

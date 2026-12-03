@@ -16,7 +16,7 @@ const BY_HAND = (name) =>
   `add these to the columns of ${name} by hand:\n    ${EXTERNAL_COMMENT}\n    ${EXTERNAL_COLUMNS.join('\n    ')}\n  and ${externalIndex('<sql name>')} to its indexes, then run bunx crmrails db`
 
 /** Index of the bracket that closes the one at `open`; strings and comments are skipped. */
-function matchClose(text, open) {
+export function matchClose(text, open) {
   const pairs = { '(': ')', '{': '}', '[': ']' }
   const stack = []
   for (let i = open; i < text.length; i++) {
@@ -42,7 +42,7 @@ function indentAt(text, at) {
 }
 
 /** Insert `item` as the last element before the closing bracket at `close`, keeping the list's layout. */
-function appendItem(text, open, close, item) {
+export function appendItem(text, open, close, item) {
   const inner = text.slice(open + 1, close)
   if (!inner.includes('\n')) {
     const body = inner.trim().replace(/,$/, '')
