@@ -27,6 +27,7 @@ type Options = {
   configDir: string
   dryRun: boolean
   owner: string | null
+  org: string | null
   statePath: string
   state: { next: Position; label: string; counts: Counts; pages: number; rejects: Reject[] } | null
   stateBase: Record<string, unknown>
@@ -457,22 +458,39 @@ async function main() {
   const ent = cfg.entities[opts.entity]
   const { table, cols } = tableOf(opts.entity)
 
-  // Who owns the new rows: --owner <email>, else the first admin.
+  // Who owns the new rows: --owner <email>, else the first admin. In an app with organizations the rows go to
+  // the organization of --org <slug> (owner: its first admin) or of --owner; every lookup stays inside it.
   const ownerKey = cols.ownerId ? 'ownerId' : cols.createdBy ? 'createdBy' : null
+  const users = schema.users
+  const tenant = !!schema.organizations && !!getTableColumns(users).orgId
+  let orgId: number | null = null
+  if (tenant) {
+    if (!cols.orgId) throw new Fatal(`table ${opts.entity} has no orgId column; in an app with organizations every imported table needs one`)
+    if (!opts.org && !opts.owner) throw new Fatal('this app has organizations: pass --org <slug> (the code shown under the menu) or --owner <email>')
+    if (opts.org) {
+      const org = db.select().from(schema.organizations).where(eq(schema.organizations.slug, opts.org)).get()
+      if (!org) throw new Fatal(`no organization with the code ${opts.org}`)
+      orgId = org.id
+    }
+  } else if (opts.org) throw new Fatal('--org is for apps with organizations (crmrails create --tenants); this one has none')
+  const sameOrg = (column: Json) => (orgId === null ? undefined : eq(column, orgId))
   let ownerId: number | null = null
-  if (ownerKey) {
-    const users = schema.users
-    const u = opts.owner ? db.select().from(users).where(eq(users.email, opts.owner.toLowerCase())).get() : db.select().from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).get()
-    if (!u) throw new Fatal(opts.owner ? `no user with e-mail ${opts.owner}` : 'there are no users yet: start the app (bun run dev), create the first account, then import')
+  if (ownerKey || tenant) {
+    const u = opts.owner
+      ? db.select().from(users).where(and(eq(users.email, opts.owner.toLowerCase()), tenant ? sameOrg(users.orgId) : undefined)).get()
+      : db.select().from(users).where(and(eq(users.role, 'admin'), tenant ? sameOrg(users.orgId) : undefined)).orderBy(asc(users.id)).get()
+    if (!u) throw new Fatal(opts.owner ? `no user with e-mail ${opts.owner}${opts.org ? ` in organization ${opts.org}` : ''}` : 'there are no users yet: start the app (bun run dev), create the first account, then import')
     ownerId = u.id
+    if (tenant) orgId = u.orgId
   }
+  const inOrg = (t: Json) => (orgId === null ? undefined : eq(t.orgId, orgId))
 
   // The source rows (files are read whole; APIs page by page).
   const fileSource = opts.mode === 'file'
   const from = fileSource ? `file ${cfg.file}` : `api ${String(cfg.baseUrl).replace(/\/$/, '')}${ent.endpoint}`
   const pages = fileSource ? filePages(cfg, opts.state?.next ?? null) : apiPages(cfg, ent, opts.state?.next ?? null)
 
-  const SKIP = new Set(['id', 'externalSource', 'externalId', 'ownerId', 'createdBy', 'createdAt', 'updatedAt'])
+  const SKIP = new Set(['id', 'externalSource', 'externalId', 'ownerId', 'createdBy', 'createdAt', 'updatedAt', 'orgId'])
   let fields: Record<string, Spec> | null = ent.fields ?? null
   let idPath: string | null = ent.id ?? null
   const ignored: string[] = []
@@ -516,7 +534,7 @@ async function main() {
     const k = `${spec.ref}\u0000${src}\u0000${value}`
     if (!refCache.has(k)) {
       const { table: t } = tableOf(spec.ref)
-      refCache.set(k, db.select({ id: t.id }).from(t).where(and(eq(t.externalSource, src), eq(t.externalId, String(value)))).get()?.id ?? null)
+      refCache.set(k, db.select({ id: t.id }).from(t).where(and(eq(t.externalSource, src), eq(t.externalId, String(value)), inOrg(t))).get()?.id ?? null)
     }
     const id = refCache.get(k)
     if (id == null) throw new Error(`${field}: ${spec.ref} with external id ${value} (source ${src}) is not imported; import ${spec.ref} first`)
@@ -563,7 +581,7 @@ async function main() {
         const v = valueOf(raw, spec, key)
         values[key] = typeof spec === 'object' && spec.ref ? refId(spec, v, key) : coerce(key, v)
       }
-      const existing = db.select().from(table).where(and(eq(cols.externalSource, source), eq(cols.externalId, ext))).get()
+      const existing = db.select().from(table).where(and(eq(cols.externalSource, source), eq(cols.externalId, ext), inOrg(table))).get()
       if (existing) {
         const changes = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== undefined && !same(existing[k], v)))
         if (!Object.keys(changes).length) return { result: 'unchanged', ext }
@@ -572,13 +590,14 @@ async function main() {
         return { result: 'updated', ext }
       }
       for (const [key, col] of Object.entries<Json>(cols)) {
-        if (!col.notNull || col.hasDefault || col.primary || key === ownerKey || key === 'externalSource' || key === 'externalId') continue
+        if (!col.notNull || col.hasDefault || col.primary || key === ownerKey || key === 'orgId' || key === 'externalSource' || key === 'externalId') continue
         if (values[key] === undefined || values[key] === null) throw new Error(key in values ? `${key} is required but empty in the source` : `${key} is required: map it in "fields"`)
       }
       const row: Record<string, Json> = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined))
       row.externalSource = source
       row.externalId = ext
       if (ownerKey) row[ownerKey] = ownerId
+      if (orgId !== null) row.orgId = orgId
       db.insert(table).values(row).run()
       if (opts.dryRun && dryCreated.has(ext)) return { result: 'updated', ext }
       if (opts.dryRun) dryCreated.add(ext)

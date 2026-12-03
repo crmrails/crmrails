@@ -56,6 +56,7 @@ No other frameworks or ORMs. Leave `server.ts`, `app/db/client.ts`, `drizzle/` a
 It calls every route against an in-memory database (never `data.db`):
 - Every route answers 401/403 without a session: register routes after `.use('*', requireUser)`. Files open to visitors: `crmrails help public`.
 - Manager B never reads, edits or deletes manager A's rows: every query on a table with `ownerId` has `visibleTo(c.get('user'), table.ownerId)`; a link is checked with `assertVisible` before saving.
+{{tenants}}- Organization B never reads or changes organization A's rows: every table has `orgId` from `c.get('user').orgId` (never the body); shared tables filter with `inOrg`. Read `bunx crmrails help tenants` before writing tables, forms, imports or tests.
 - Public routes: writes start with `rateLimit(...)`; a public GET returns no table rows unless app/db marks the table `// crmrails:public-read: <table>` (only with the user's consent).
 - `bun test` passes. A business rule (no negative stock, no double booking) gets a test.
 - PATCH/PUT with `{}` answers 400, not 500.

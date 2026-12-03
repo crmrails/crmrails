@@ -5,6 +5,8 @@
 // A's record (--parent or a required link) is A's; B is refused it (404 on owned rows, 403 on edits of shared ones)
 // and cannot link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor; every
 // booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel.
+// In an app with organizations (crmrails.json "tenants") the admin signs up a first organization and the admin of
+// a second one sees, edits and links to none of its rows; forms are sent to the first organization's slug.
 // The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
 // "all passed" or "N failed"; exit code 1 on a failure.
 import { spawn, spawnSync } from 'node:child_process'
@@ -18,7 +20,7 @@ import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { sample, singularOf } from './entity.mjs'
 
 const PASSWORD = 'try-password-1'
-const SKIP_KEYS = new Set(['id', 'ownerId', 'createdBy', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
+const SKIP_KEYS = new Set(['id', 'ownerId', 'createdBy', 'orgId', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
 
 /** A TCP port nobody listens on. */
 function freePort() {
@@ -47,6 +49,7 @@ export async function tryApp({ root = findRoot() } = {}) {
   if (!hasBun()) throw new Error('bun is not installed; crmrails try runs the app with bun (https://bun.sh)')
   if (!existsSync(join(root, 'node_modules'))) throw new Error('run bun install first')
   const config = loadConfig(root)
+  const tenants = !!config.tenants
   const columns = readColumns(root)
   const tmp = mkdtempSync(join(tmpdir(), 'crmrails-try-'))
   const port = await freePort()
@@ -70,7 +73,7 @@ export async function tryApp({ root = findRoot() } = {}) {
     process.exit(130)
   })
 
-  const lines = [`crmrails try: the app on port ${port} with a temporary database; an admin, managers A and B, a signed-out visitor`]
+  const lines = [`crmrails try: the app on port ${port} with a temporary database; an admin, managers A and B, a signed-out visitor${tenants ? ", the admin of another organization" : ''}`]
   let failed = 0
   let errors500 = 0
   const report = (name, problems, did, skipped = null) => {
@@ -134,6 +137,8 @@ export async function tryApp({ root = findRoot() } = {}) {
     const A = session('manager A')
     const B = session('manager B')
     const anon = session('a signed-out visitor')
+    // Organizations: X is the admin of a second organization.
+    const X = tenants ? session("another organization's admin") : null
     const shown = (r) => `${r.method} /api${r.path} as ${r.who}`
     const got = (r) => `${r.status}${r.error ? ` ${JSON.stringify(String(r.error).slice(0, 160))}` : ''}`
     /** Adds a problem unless r.status is one of `want`. */
@@ -144,7 +149,9 @@ export async function tryApp({ root = findRoot() } = {}) {
     }
 
     const team = []
-    const setup = await admin('POST', '/auth/setup', { email: 'admin@example.com', password: PASSWORD, name: 'Try Admin' })
+    const setup = tenants
+      ? await admin('POST', '/auth/signup', { organization: 'Try organization', email: 'admin@example.com', password: PASSWORD, name: 'Try Admin' })
+      : await admin('POST', '/auth/setup', { email: 'admin@example.com', password: PASSWORD, name: 'Try Admin' })
     want(team, setup, 200)
     for (const [who, n] of [
       [A, 'a'],
@@ -156,7 +163,27 @@ export async function tryApp({ root = findRoot() } = {}) {
     want(team, await A('GET', '/users'), 403)
     want(team, await A('GET', '/users/names'), 200)
     want(team, await anon('GET', '/users/names'), 401)
-    report('team', team, 'the first account is admin; the admin adds managers; only the admin manages the team')
+    let org = null // the first organization: { id, slug }
+    let otherOrgId = null
+    if (X) {
+      const me = await admin('GET', '/auth/me')
+      org = me.body?.organization ? { id: me.body.user?.orgId, slug: me.body.organization.slug } : null
+      if (!org?.slug) team.push(`${shown(me)}: no organization in the answer (app/api/auth.ts)`)
+      want(team, await X('POST', '/auth/signup', { organization: 'Try other organization', email: 'other-admin@example.com', password: PASSWORD, name: 'Other Admin' }), 200)
+      otherOrgId = (await X('GET', '/auth/me')).body?.user?.orgId ?? null
+      if (otherOrgId == null || otherOrgId === org?.id) team.push(`POST /api/auth/signup as ${"another organization's admin"}: did not make a second organization`)
+      const meA = (await A('GET', '/auth/me')).body?.user
+      for (const path of ['/users', '/users/names']) {
+        const r = await X('GET', path)
+        if (want(team, r, 200) && Array.isArray(r.body) && r.body.some((u) => u.id === meA?.id)) team.push(`${shown(r)}: lists a person of another organization (app/api/users.ts: inOrg(c.get('user'), users.orgId))`)
+      }
+      if (meA?.id) {
+        const r = await X('DELETE', `/users/${meA.id}`)
+        if (r.status >= 200 && r.status < 300) team.push(`${shown(r)}: removed a person of another organization`)
+        else want(team, r, 404)
+      }
+    }
+    report('team', team, tenants ? "sign-up makes an organization and its admin; the admin adds managers; only the admin manages the team; another organization's admin sees none of them" : 'the first account is admin; the admin adds managers; only the admin manages the team')
     if (team.length) return finish()
 
     // ---- entities ----
@@ -286,6 +313,32 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (r.status === 200) problems.push(`${shown(r)}: linked to manager A's ${linksToOwned.map((c) => c.ref).join(', ')} row; expected 404 (${file}: assertVisible before saving)`)
         else want(problems, r, 404)
       }
+      if (X) {
+        const orgFix = ` (${file}: ${owned ? `visibleTo(user, ${plural}.ownerId)` : `inOrg(user, ${plural}.orgId)`} in every query)`
+        const xRead = await X('GET', `${url}/${id}`)
+        if (xRead.status === 200) problems.push(`${shown(xRead)}: answered a row of another organization; expected 404${orgFix}`)
+        else want(problems, xRead, 404)
+        const xList = await X('GET', url)
+        if (want(problems, xList, 200) && rowsOf(xList.body)?.some((r) => r.id === id)) problems.push(`${shown(xList)}: lists a row of another organization${orgFix}`)
+        if (!ent.ledger) {
+          for (const [method, json] of [
+            ['PATCH', textCol ? { [textCol.key]: 'Taken by another organization' } : change],
+            ['DELETE', undefined],
+          ]) {
+            const r = await X(method, `${url}/${id}`, json)
+            if (r.status >= 200 && r.status < 300) problems.push(`${shown(r)}: changed a row of another organization (answered ${r.status})${orgFix}`)
+            else want(problems, r, 404)
+          }
+        }
+        const links = columns[plural].filter((c) => c.ref && made.body[c.key] !== undefined)
+        if (links.length) {
+          const r = await X('POST', url, bodyFor(plural, fields).body)
+          if (r.status === 200) problems.push(`${shown(r)}: linked to another organization's ${links.map((c) => c.ref).join(', ')} row; expected 404 (${file}: assertVisible before saving)`)
+          else want(problems, r, 404)
+        }
+        const forged = await A('POST', url, { ...bodyFor(plural, fields).body, orgId: otherOrgId })
+        if (want(problems, forged, 200) && forged.body?.orgId !== org?.id) problems.push(`${shown(forged)} with orgId of another organization in the body: the row went to organization ${forged.body?.orgId}; orgId comes from c.get('user').orgId (${file})`)
+      }
       want(problems, await anon('GET', url), 401)
       want(problems, await anon('GET', `${url}/${id}`), 401)
       want(problems, await anon('POST', url, made.body), 401)
@@ -304,14 +357,19 @@ export async function tryApp({ root = findRoot() } = {}) {
       const bLink = linksToOwned.length ? `, B cannot link to A's ${linksToOwned.map((c) => c.ref).join(', ')}` : ''
       const lists = paged ? `lists (a page${searchedBy ? `, a search by ${searchedBy}` : ''})` : 'lists'
       const inherits = owned && ent.ownerFrom ? `; a row the admin links to A's ${columns[plural].find((c) => c.key === ent.ownerFrom)?.ref ?? ent.ownerFrom} is A's` : ''
-      const did = `${ent.ledger ? `A adds, ${lists}, reads (PATCH and DELETE refused)` : `A creates, ${lists}, reads, updates (empty PATCH 400), deletes`}; the admin reads${inherits}; ${bDid}${bLink}; signed-out 401`
+      const xDid = X ? "; another organization's admin gets 404 and orgId in the body is ignored" : ''
+      const did = `${ent.ledger ? `A adds, ${lists}, reads (PATCH and DELETE refused)` : `A creates, ${lists}, reads, updates (empty PATCH 400), deletes`}; the admin reads${inherits}; ${bDid}${bLink}${xDid}; signed-out 401`
       report(plural, problems, did)
     }
     if (Object.keys(entities).length && existsSync(join(root, 'app', 'api', 'activity.ts'))) {
       const problems = []
       const r = await A('GET', '/activity')
       if (want(problems, r, 200) && rowsOf(r.body) && !rowsOf(r.body).length) problems.push(`${shown(r)}: empty after A's changes`)
-      report('activity', problems, "A's changes are in the log")
+      if (X) {
+        const x = await X('GET', '/activity')
+        if (want(problems, x, 200) && rowsOf(x.body)?.length) problems.push(`${shown(x)}: shows ${rowsOf(x.body).length} changes of another organization`)
+      }
+      report('activity', problems, `A's changes are in the log${X ? "; not in another organization's" : ''}`)
     }
 
     // ---- public forms ----
@@ -327,7 +385,8 @@ export async function tryApp({ root = findRoot() } = {}) {
       const alsoBefore = form.also ? await all(form.also) : 0
       const { body = {} } = bodyFor(form.entity, (ent?.fields ?? []).filter((f) => form.fields.includes(f.key)))
       const visitorBody = Object.fromEntries(Object.entries(body).filter(([k]) => form.fields.includes(k)))
-      const sent = await anon('POST', `/forms/${path}`, visitorBody)
+      // In an app with organizations the form's path ends with the organization's slug.
+      const sent = await anon('POST', `/forms/${path}${org ? `/${org.slug}` : ''}`, visitorBody)
       if (want(problems, sent, 200) && sent.body?.ok !== true) problems.push(`${shown(sent)}: answered ${JSON.stringify(sent.body)}, expected { ok: true }`)
       if (sent.status === 400) problems.push(`the body try sent: ${JSON.stringify(visitorBody)}`)
       if (sent.status === 200 && ent) {
@@ -335,7 +394,12 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (now !== before + 1) problems.push(`after the send the admin sees ${now - before} new ${form.entity}, expected 1`)
         if (form.also && (await all(form.also)) !== alsoBefore + 1) problems.push(`after the send the admin sees no new ${form.also}`)
       }
-      report(`form /#/${path}`, problems, `a visitor sends it; a new ${singularOf(form.entity)}${form.also ? ` and ${singularOf(form.also)}` : ''} appear for the team`)
+      if (X) {
+        const r = await X('GET', `/${form.entity}`)
+        if (rowsOf(r.body)?.length) problems.push(`${shown(r)}: the visitor's ${singularOf(form.entity)} went to another organization too`)
+        want(problems, await anon('POST', `/forms/${path}/no-such-organization`, visitorBody), 404)
+      }
+      report(`form /#/${path}${org ? '/<slug>' : ''}`, problems, `a visitor sends it; a new ${singularOf(form.entity)}${form.also ? ` and ${singularOf(form.also)}` : ''} appear for the team${X ? ' of that organization only; an unknown slug gets 404' : ''}`)
     }
 
     // ---- bookings (crmrails add booking) ----

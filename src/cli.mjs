@@ -11,6 +11,7 @@ import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
 import { importData } from './commands/import.mjs'
 import { addExternal } from './commands/external.mjs'
+import { addTenants } from './commands/tenants.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,8 +19,10 @@ import { join } from 'node:path'
 const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM, warehouse, booking, helpdesk…)
 
 Usage:
-  crmrails create <dir> [--lang ru] [--example crm] [--no-install]
-                                     empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators)
+  crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--no-install]
+                                     empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators;
+                                     --tenants: organizations, each with its own users and data)
+  crmrails add tenants               organizations in an app that has no entities yet
   crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban]
                      [--flow a:b,c/b:c] [--owner-from <link>|creator]
                                      table + API + list page (search, filters, pages) + record page + test; types: text email int
@@ -32,12 +35,13 @@ Usage:
   crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]
                                      working hours, free slots, no double booking (409), APP_TZ; staff schedule + public booking page
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
-  crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--id <column>]
+  crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
   crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
   crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's
-                                     endpoints, public forms, pages; stops it and prints pass/fail
+                                     endpoints, public forms, pages (--tenants apps: and a second organization's admin);
+                                     stops it and prints pass/fail
   crmrails snapshot | undo [--code]  save / restore code and the local database
   crmrails ship init <user@host|local:/abs/path> [--domain d] [--port n] [--name prod]
   crmrails ship [--dry-run] | ship rollback [--data] | ship backup [--pull] | ship status
@@ -61,7 +65,7 @@ optionValue('--example')
 const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
 const commands = {
-  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example') }),
+  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants') }),
   add: () =>
     args[0] === 'entity'
       ? addEntity(rest.slice(rest.indexOf('entity') + 1))
@@ -73,7 +77,9 @@ const commands = {
             ? addBooking(rest.slice(rest.indexOf('booking') + 1))
             : args[0] === 'external'
               ? addExternal(args.slice(1))
-              : add(args[0], { frozen: flags.has('--frozen') }),
+              : args[0] === 'tenants'
+                ? addTenants()
+                : add(args[0], { frozen: flags.has('--frozen') }),
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),

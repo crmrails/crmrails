@@ -103,6 +103,8 @@ function sharedEntity(root, config, table, flag) {
 export async function addBooking(argv, { root = findRoot(), snapshot = true, migrate = true, quiet = false } = {}) {
   const opts = parseArgs(argv)
   const config = loadConfig(root)
+  // Bookings, working hours and the public booking page have no organization yet (no orgId, no slug in the public path).
+  if (config.tenants) throw new Error('add booking does not support apps with organizations (crmrails create --tenants) yet: its tables have no orgId and the public page names no organization. Write bookings by hand (crmrails help booking, crmrails help tenants)')
   const R = sharedEntity(root, config, opts.resource, '--resource')
   const S = opts.service ? sharedEntity(root, config, opts.service, '--service') : null
   if (S) {

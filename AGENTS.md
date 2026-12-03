@@ -7,11 +7,12 @@ The framework, not an app. `crmrails create` makes an empty app; generators add 
 - Generators: `src/commands/entity.mjs`, `src/commands/form.mjs`, `src/commands/total.mjs`, `src/commands/booking.mjs`; they record entities, forms, totals and bookings in the app's `crmrails.json`. Field syntax needs no shell quoting (`a:ref:t:required`); the older `a:ref(t)!` is still read.
 - `src/examples/<name>.mjs` — `create --example <name>`: generator commands, nothing copied.
 - `src/probe/probe.ts` — run by `check` inside the app: calls every route (access, ownership, portal).
+- `src/commands/tenants.mjs` — `create --tenants` / `add tenants`: copies `template/tenants/base` over base files (and `template/tenants/activity` with the first entity); `crmrails.json` `"tenants": true` makes generators, import, the probe and `try` add organizations; the rules are `src/rules/topics/tenants.md` (`crmrails help tenants`), with one line in base.md only in tenant apps.
 - `src/commands/try.mjs` — `crmrails try`: runs the app on a temp database, calls every entity and form in `crmrails.json` over HTTP as admin, two managers and a visitor.
 - `src/commands/import.mjs` — `crmrails import` (arguments, config check, resume, snapshot, report); `src/import/engine.ts` runs with bun inside the app and writes rows; `src/import/config.mjs` is the config shape, shared with `check`. `src/commands/external.mjs` — `crmrails add external`. `scripts/fake-saas.mjs` is the fake API the smoke test imports from.
 - `src/deploy/` — `crmrails ship` (sh scripts over ssh or a `local:` folder).
 - `frozen/` — old hand-written packs, installed only with `add <pack> --frozen`; not developed.
-- `scripts/smoke.mjs` — run after every change (`SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking`); it also checks UI text goes through `t()`.
+- `scripts/smoke.mjs` — run after every change (`SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants`); it also checks UI text goes through `t()`.
 
 Rules:
 
