@@ -129,6 +129,32 @@ function apiGuards(root, { probed }) {
   return errors
 }
 
+// Tables that belong to the whole app, not to one organization.
+const ORG_FREE_TABLES = new Set(['sessions', 'organizations', 'mailOutbox'])
+
+/** In an app with organizations (crmrails.json "tenants"): every table in app/db has orgId, or its rows are shared by every organization. */
+function tenantTables(root, config) {
+  if (!config.tenants) return []
+  const errors = []
+  for (const f of listFiles(join(root, 'app', 'db')).filter((f) => f.endsWith('.ts') && f !== 'client.ts' && f !== 'schema.ts')) {
+    const text = readFileSync(join(root, 'app', 'db', f), 'utf8')
+    for (const m of text.matchAll(/export const (\w+)\s*=\s*sqliteTable\(/g)) {
+      if (ORG_FREE_TABLES.has(m[1])) continue
+      const block = text.slice(m.index, m.index + 4000)
+      const end = block.search(/\n\)/)
+      if (/\borgId\s*:/.test(end > 0 ? block.slice(0, end) : block)) continue
+      errors.push({
+        check: 'tenants',
+        file: `app/db/${f}`,
+        line: lineOf(text, m.index),
+        message: `table ${m[1]} has no orgId, so every organization shares its rows`,
+        fix: "add orgId: integer('org_id').notNull().references(() => organizations.id) (import organizations from './auth'), set it from c.get('user').orgId and filter queries with inOrg/visibleTo; then bunx crmrails db",
+      })
+    }
+  }
+  return errors
+}
+
 /** Every router file must be mounted in app/api/index.ts, otherwise its endpoints silently do not exist. */
 function apiMounted(root) {
   const index = join(root, 'app', 'api', 'index.ts')
@@ -301,6 +327,7 @@ export function runCheck(root) {
   const errors = [
     ...typecheck(root),
     ...apiMounted(root),
+    ...tenantTables(root, config),
     ...apiGuards(root, { probed: !!probe?.stats }),
     ...(probe?.errors ?? []),
     ...tests.errors,

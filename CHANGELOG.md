@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Organizations (multi-tenancy) as an option
+
+- `crmrails create <dir> --tenants`, or `crmrails add tenants` in an app without entities or frozen packs yet, replaces a few base files with tenant versions (`template/tenants/base`): an `organizations` table (`name`, `slug`), `users.orgId`, `POST /api/auth/signup` (a new organization and its first admin; replaces `/auth/setup`), a team limited to one organization (adding a person always uses the admin's organization; removing one from another organization answers 404), `inOrg()` and a `visibleTo()` that filters by organization before owner, `pickAssignee` inside one organization, a test harness with `newOrg()` and `as(role, { org })`, and a sign-up form in the app shell. `add tenants` moves people who already have accounts into "My organization" (code `main`) by rebuilding the users table in the migration (SQLite cannot add a required foreign-key column to a table with rows); their sessions end.
+- In such an app (`crmrails.json` `"tenants": true`) `add entity` writes `orgId` (from the session) into every table, filters shared tables with `inOrg`, makes unique fields of shared tables unique per organization and writes two more tests (another organization's admin gets 404; `orgId` in the body is ignored). The activity log gets `orgId`. `add form` puts the organization's slug in the path (`/#/<path>/<slug>`, `POST /api/forms/<path>/<slug>`). `add external` and `--external` make the external ids unique per organization. `crmrails import` needs `--org <slug>` or `--owner <email>` and looks rows up inside that organization.
+- `crmrails check` in such an app: the probe seeds organization A in every table with `orgId` and calls every staff route as an admin and a manager of organization B (GET, and POST/PATCH/PUT/DELETE with ids of A's rows); a row of A in a response or any change to A's rows (including its users) is an error with a fix. A table in `app/db` without `orgId` is an error too. Apps made without `--tenants` are unchanged, and their AGENTS.md has no organization rules (about 650 bytes more in tenant apps).
+- Frozen packs cannot be added to a tenant app.
+
 ### Tools, not solutions: an empty base and stronger generators
 
 - `crmrails create <dir>` makes an empty app: sign-in, roles, team, UI kit, check, undo, ship. No contacts, deals or other business tables. `--bare` is gone (it is the default now).

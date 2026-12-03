@@ -9,21 +9,22 @@ import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { importConfigProblems, isImportConfig, lineOfKey } from '../import/config.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 
-const USAGE = `usage: crmrails import <entity> <source> [--dry-run] [--restart] [--owner <email>]
+const USAGE = `usage: crmrails import <entity> <source> [--dry-run] [--restart] [--owner <email>] [--org <slug>]
   <source>: imports/<service>.json (a REST API or a file described by a config), or a .csv/.tsv/.xlsx/.json file
   file without a config: columns named like the fields are imported; --id <column> (default "id"),
             --name <source name> (default: the file name), --sheet <name> (xlsx), --items <path> (json)
   --dry-run  report what would be created, updated and rejected; write nothing
   --restart  ignore the position saved by an interrupted run and start from the beginning
-  --owner    who owns the new rows (default: the first admin)`
+  --owner    who owns the new rows (default: the first admin)
+  --org      in an app with organizations: the organization the rows go to (owner: its first admin)`
 
 const MAX_PRINTED_REJECTS = 10
 const SNAP_DIR = '.crmrails/snapshots'
 const IMPORT_DIR = '.crmrails/imports'
 
 function parseArgs(argv) {
-  const out = { entity: null, source: null, dryRun: false, restart: false, owner: null, id: null, name: null, sheet: null, items: null }
-  const valued = { '--owner': 'owner', '--id': 'id', '--name': 'name', '--sheet': 'sheet', '--items': 'items' }
+  const out = { entity: null, source: null, dryRun: false, restart: false, owner: null, org: null, id: null, name: null, sheet: null, items: null }
+  const valued = { '--owner': 'owner', '--org': 'org', '--id': 'id', '--name': 'name', '--sheet': 'sheet', '--items': 'items' }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const [flag, inline] = a.split(/=(.*)/s)
@@ -103,6 +104,7 @@ export async function importData(argv) {
     configDir: root,
     dryRun: a.dryRun,
     owner: a.owner,
+    org: a.org,
     statePath,
     state,
     stateBase: { source: config.source, entity: a.entity, fingerprint, snapshot },

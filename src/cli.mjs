@@ -8,20 +8,23 @@ import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
 import { importData } from './commands/import.mjs'
 import { addExternal } from './commands/external.mjs'
+import { addTenants } from './commands/tenants.mjs'
 import { VERSION } from './lib/paths.mjs'
 
 const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM, warehouse, booking, helpdesk…)
 
 Usage:
-  crmrails create <dir> [--lang ru] [--example crm] [--no-install]
-                                     empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators)
+  crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--no-install]
+                                     empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators;
+                                     --tenants: organizations, each with its own users and data)
+  crmrails add tenants               organizations in an app that has no entities yet
   crmrails add entity <plural> [field:type[!][,unique][=Label]...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow "a>b,c"]
                                      table + API + list page + record page + test; types: text email int money date datetime
                                      bool enum(a|b) status(a|b) ref(<table>); ! = required
   crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
                                      public page + rate-limited endpoint that creates a row (and a linked one with --also)
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
-  crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--id <column>]
+  crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
   crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
@@ -48,7 +51,7 @@ optionValue('--example')
 const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
 const commands = {
-  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example') }),
+  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants') }),
   add: () =>
     args[0] === 'entity'
       ? addEntity(rest.slice(rest.indexOf('entity') + 1))
@@ -56,7 +59,9 @@ const commands = {
         ? addForm(rest.slice(rest.indexOf('form') + 1))
         : args[0] === 'external'
           ? addExternal(args.slice(1))
-          : add(args[0], { frozen: flags.has('--frozen') }),
+          : args[0] === 'tenants'
+            ? addTenants()
+            : add(args[0], { frozen: flags.has('--frozen') }),
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),

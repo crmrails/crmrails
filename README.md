@@ -6,6 +6,7 @@
 ```bash
 npx crmrails create my-app                 # empty: sign-in, roles, team, UI kit
 npx crmrails create my-crm --example crm   # a CRM assembled by four generator commands
+npx crmrails create my-saas --tenants      # organizations: each company signs up and gets its own space
 cd my-app && bun run dev
 ```
 
@@ -23,10 +24,12 @@ Open http://localhost:3000 — the first account you create is the admin.
 - **`crmrails add form <plural> [fields] --path <url> [--also <plural>]`** — a public page and a rate-limited endpoint (honeypot included) that create a row owned by the first admin (`FORM_ASSIGN=round-robin` spreads them), plus a linked row of another entity with `--also` (a contact and its lead deal).
 - **`--example crm`** — companies, contacts with a contact page, a deals kanban with allowed stage moves, the activity log and a public contact form, built by running the four generator commands listed in its AGENTS.md (no hand-written pack files).
 - **E-mail, files, assignment in every app** — `sendMail` writes to an outbox table and sends through Resend or Postmark only when `MAIL_PROVIDER` is set; `saveUpload` / `sendStored` check file types by content and serve files only through endpoints that checked access; `pickAssignee` hands new records to a person.
+- **Organizations, when you ask for them** — `crmrails create <dir> --tenants` (or `crmrails add tenants` before the first entity): sign-up creates an organization and its first admin, admins add people to their own organization, roles are per organization. Every table `add entity` writes gets `orgId` from the session, `visibleTo` filters by organization before owner, shared tables filter with `inOrg`, public forms name their organization in the path (`/#/contact-us/<slug>`), `import --org <slug>` writes into one organization. An app made without the flag has none of it, and its AGENTS.md says nothing about it.
 - **Typed end to end** — change a database column and the page that shows it fails the check. No hand-written fetch code.
 - **Guard rails the agent can't switch off**
   - `check` calls every route against an in-memory database: each must answer 401/403 without a session (unless the file starts with `// crmrails:public`), and a row owned by one manager must not reach another manager (GET) or be changed by them (PATCH/DELETE);
   - public GET routes (and server-rendered pages in `app/site/`) are called as a visitor and must not return a manager's rows;
+  - in an app with organizations, every route is called by an admin and a manager of a second organization: a row of the first one in a response, or a change to one of its rows, fails, and so does a table without `orgId`;
   - public endpoints that change data must be rate-limited;
   - the app's tests (`app/**/*.test.ts`, `bun test`, in-memory database) must pass;
   - no secrets in code, no environment variables in browser code;
@@ -93,14 +96,15 @@ The generated code lives in your project and is yours.
 
 | Command | What it does |
 |---|---|
-| `crmrails create <dir> [--lang ru] [--example crm]` | New empty app (`--example crm`: a CRM built by the generators; `--lang ru`: Russian interface) |
+| `crmrails create <dir> [--lang ru] [--example crm] [--tenants]` | New empty app (`--example crm`: a CRM built by the generators; `--lang ru`: Russian interface; `--tenants`: organizations) |
+| `crmrails add tenants` | Organizations in an app that has no entities yet |
 | `crmrails add entity <plural> field:type[!][,unique][=Label]… [--parent t] [--shared] [--ledger] [--kanban] [--flow "a>b"]` | New table + API + list page + record page + test + migration |
 | `crmrails add form <plural> [field…] [--path url] [--title label] [--also <plural>]` | Public page + rate-limited endpoint that creates a row |
 | `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
 | `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
 | `crmrails check [--pretty]` | Types, route probe (access, ownership), tests, secrets, migrations — one line of JSON |
 | `crmrails add external <table>…` | `externalSource` / `externalId` columns (unique together) for imports; `add entity … --external` for new tables |
-| `crmrails import <table> <file \| imports/x.json> [--dry-run] [--restart] [--owner email]` | Upsert rows from a CSV/XLSX/JSON file or a REST API; resumable; snapshot before; JSON report |
+| `crmrails import <table> <file \| imports/x.json> [--dry-run] [--restart] [--owner email] [--org slug]` | Upsert rows from a CSV/XLSX/JSON file or a REST API; resumable; snapshot before; JSON report |
 | `crmrails snapshot` / `crmrails undo [--code]` | Save / restore the code and the local database (`--code`: keep the data) |
 | `crmrails ship init <user@host> [--domain d]` | Set up a server once: bun, a systemd service, daily backups, Caddy with HTTPS |
 | `crmrails ship [--dry-run]` | Check, deploy, check the live app; roll back code and data by itself on failure |
@@ -126,7 +130,7 @@ Read the app's `AGENTS.md`. Run `bunx crmrails check` after every change; the ta
 ## Develop crmrails itself
 
 ```bash
-node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs, ship, Russian UI
+node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs, ship, Russian UI, import, organizations
 ```
 
 ## Limits of the check
@@ -137,6 +141,7 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 - The migration replay inserts one row per table with only required columns filled; a migration that fails only on particular values (a unique index over duplicate data, a CHECK constraint) can still pass.
 - The ownership probe needs to insert a row into each owned table; if it cannot (unusual constraints), it skips that table with a warning. It sends a minimal PATCH body, so a PATCH that rejects it as invalid is not tested. GET routes that need query parameters answer 400 and are not leak-tested.
 - Guards added in `app/api/index.ts` instead of the router file are not seen; the probe calls each router directly.
+- Organizations: the probe calls routes of organization B with ids of organization A's rows and watches those rows; a POST without an id in the path (a create) is not checked for writing into organization A (the generated test checks that `orgId` in the body is ignored). A route that reads organization A's data by something other than an id in the path (a query parameter, a slug) is not found. Public routes are not called as another organization.
 - Without bun the probe and tests do not run; `check` falls back to a text search for `requireUser`/`requireRole` and says so in `warnings`.
 
 ## Limits of the languages
@@ -150,6 +155,7 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 
 - Generators write one entity per command; a link to the same table, many-to-many links, CSV import/export and computed fields are written by hand. `--flow` covers one status field per entity; a status starts at its first value.
 - `add form` creates rows of entities made by `add entity` only, without required links; its owner is the first admin or round-robin.
+- Organizations: `add tenants` refuses an app that already has entities or frozen packs (their tables have no `orgId`); start a new app with `--tenants` and run the same generator commands. One account per e-mail, so a person belongs to one organization. No organization switcher, no deleting an organization, no per-organization settings or billing. Sign-up is open to anyone (rate-limited); an app that should not allow it closes `/api/auth/signup` by hand.
 - The generators read what earlier generators wrote from `crmrails.json`; tables edited by hand afterwards are not re-read (labels and links come from the record there).
 
 - Files: `saveUpload` limits the size of each file, not the total per app or per user. Files are not scanned for malware.

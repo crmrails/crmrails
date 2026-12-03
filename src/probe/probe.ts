@@ -3,6 +3,8 @@
 //   access    — every route of a protected file answers 401/403 without a session (and with the wrong kind of session);
 //   ownership — rows owned by manager A never reach manager B (GET), and B cannot PATCH/DELETE them;
 //   portal    — rows of portal account A never reach portal account B;
+//   tenants   — in an app with organizations, rows of organization A never reach an admin or a manager of organization B,
+//               and no route they call changes them;
 //   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return an owned row to a visitor;
 //   migrations-on-data — each migration also applies to a database that already has a row in every table.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
@@ -19,7 +21,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats = { files: 0, routes: 0, seeded: [] as string[] }
+const stats: { files: number; routes: number; seeded: string[]; orgSeeded?: string[] } = { files: 0, routes: 0, seeded: [] }
 const ENV = { ip: 'crmrails-probe' }
 // Handlers really run during the probe; nothing may reach the network (payment, mail and other outside services).
 const blockedCalls = new Set<string>()
@@ -28,6 +30,8 @@ globalThis.fetch = ((input: unknown) => {
   return Promise.reject(new Error('crmrails check: network calls are blocked during the probe'))
 }) as unknown as typeof fetch
 const CANARY = 'crmrails-canary'
+// Rows of organization A that are not owned by one person (shared tables, the team): a leak only to another organization.
+const ORG_CANARY = 'crmrails-orgcanary'
 const NEUTRAL = 'crmrails-probe'
 
 /** Comment lines at the top of the file: that is where crmrails:public / crmrails:portal must be. */
@@ -147,11 +151,18 @@ async function main() {
   } catch {}
   const sid = guard.SESSION_COOKIE ?? 'sid'
   const later = new Date(Date.now() + 3600_000)
-  const manager = (n: string) => {
-    const u = db.insert(users).values({ email: `probe-${n}@crmrails.invalid`, name: `Probe ${n}`, passwordHash: 'x', role: 'manager' }).returning().get()
+  // Organizations (crmrails create --tenants): managers A and B work in organization A; X (admin) and Y (manager) in B.
+  const organizations = schema.organizations
+  const tenant = !!organizations && 'orgId' in (orm.getTableColumns(users) as Record<string, unknown>)
+  const org = (slug: string, name: string) => (tenant ? (db.insert(organizations).values({ name, slug }).returning().get().id as number) : undefined)
+  const orgA = org('probe-a', `${ORG_CANARY}-organizations`)
+  const orgB = org('probe-b', 'Probe organization B')
+  const manager = (n: string, { role = 'manager', orgId = orgA }: { role?: string; orgId?: number } = {}) => {
+    const name = tenant && orgId === orgA ? `${ORG_CANARY}-users ${n}` : `Probe ${n}`
+    const u = db.insert(users).values({ email: `probe-${n}@crmrails.invalid`, name, passwordHash: 'x', role, ...(tenant ? { orgId } : {}) }).returning().get()
     const id = crypto.randomUUID()
     db.insert(sessions).values({ id, userId: u.id, expiresAt: later }).run()
-    return { id: u.id as number, cookie: `${sid}=${id}` }
+    return { id: u.id as number, cookie: `${sid}=${id}`, session: id }
   }
   const A = manager('a')
   const B = manager('b')
@@ -162,8 +173,11 @@ async function main() {
   // get neutral text, so a shared list that shows them is not a leak.
   const seeded = new Map<any, Record<string, unknown>>()
   const canaryRows: Record<string, unknown>[] = []
+  // Every row of organization A, in insertion order (parents first): what the tenant probe watches.
+  const orgRows: { table: any; id: unknown }[] = []
   const inProgress = new Set<any>()
-  const skipTable = (t: any) => [users, sessions].includes(t) || orm.getTableName(t).startsWith('portal_')
+  const skipTable = (t: any) => [users, sessions, organizations].includes(t) || orm.getTableName(t).startsWith('portal_')
+  const hasOrg = (t: any) => tenant && 'orgId' in (orm.getTableColumns(t) as Record<string, unknown>)
   const isOwnedTable = (t: any) => {
     const cols = orm.getTableColumns(t) as Record<string, unknown>
     return 'ownerId' in cols || ('contactId' in cols && !('createdBy' in cols))
@@ -175,7 +189,7 @@ async function main() {
     inProgress.add(table)
     try {
       const name = orm.getTableName(table)
-      const mark = `${canary ? CANARY : NEUTRAL}-${name}`
+      const mark = `${canary ? CANARY : hasOrg(table) ? ORG_CANARY : NEUTRAL}-${name}`
       const cols = orm.getTableColumns(table) as Record<string, any>
       const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
       const fkFor = new Map<string, { parent: any; column: any }>()
@@ -192,6 +206,10 @@ async function main() {
         if (col.primary && col.dataType === 'number') continue
         if (key === 'ownerId' || key === 'createdBy') {
           row[key] = A.id
+          continue
+        }
+        if (key === 'orgId' && tenant) {
+          row[key] = orgA
           continue
         }
         const fk = fkFor.get(key)
@@ -243,6 +261,7 @@ async function main() {
         }
       }
       const inserted = db.insert(table).values(row).returning().get()
+      if (hasOrg(table) && inserted.orgId === orgA) orgRows.push({ table, id: inserted.id })
       if (!Object.keys(overrides).length) {
         seeded.set(table, inserted)
         if (canary) {
@@ -264,6 +283,15 @@ async function main() {
       warnings.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
     }
   }
+  // Organization A also gets a row in every other table that has orgId (shared tables, the activity log).
+  for (const [, t] of tables.filter(([, t]) => hasOrg(t) && !skipTable(t) && !seeded.has(t))) {
+    try {
+      seed(t)
+    } catch (e) {
+      warnings.push({ check: 'tenants', message: `could not seed ${orm.getTableName(t)}; organization probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+    }
+  }
+  if (tenant) stats.orgSeeded = [...new Set(orgRows.map((r) => orm.getTableName(r.table) as string))]
 
   // Portal accounts: A is linked to the canary contact, B to a contact of its own.
   let portal: { A: string; B: string } | null = null
@@ -367,6 +395,105 @@ async function main() {
       : 'filter every query of this file with visibleTo(c.get("user"), <table>.ownerId) on the owned table it reads (or on the owned parent it joins)'
   }
   const who = (kind: Kind) => (kind === 'portal' ? 'another customer' : 'another manager')
+
+  // (b0) organizations: every route of a staff file, called by an admin and a manager of organization B, must not
+  // return a row of organization A or change one. Runs first: it puts back whatever a leaky route changed.
+  if (tenant) {
+    const X = manager('x', { role: 'admin', orgId: orgB })
+    const Y = manager('y', { orgId: orgB })
+    const callers = [
+      { cookie: X.cookie, as: 'an admin' },
+      { cookie: Y.cookie, as: 'a manager' },
+    ]
+    const byId = (t: any, id: unknown) => orm.eq(t.id, id)
+    const watched = [
+      ...[A, B].map((u) => ({ table: users, id: u.id, report: true })),
+      ...[A, B].map((u) => ({ table: sessions, id: u.session, report: false })),
+      { table: organizations, id: orgA, report: true },
+      ...orgRows.map((r) => ({ ...r, report: true })),
+    ]
+    const read = () => watched.map((w) => db.select().from(w.table).where(byId(w.table, w.id)).get() as Record<string, unknown> | undefined)
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+    const original = read()
+    /** The first reported row that a call changed or removed; every watched row is put back as it was. */
+    const changedAndRestore = () => {
+      const now = read()
+      let hit: string | undefined
+      watched.forEach((w, i) => {
+        if (same(now[i], original[i])) return
+        if (w.report && !hit) hit = orm.getTableName(w.table)
+        try {
+          if (now[i]) db.update(w.table).set(original[i]).where(byId(w.table, w.id)).run()
+          else db.insert(w.table).values(original[i]).run()
+        } catch {}
+      })
+      return hit
+    }
+    const idsFor = (file: string) => {
+      const own = tableFor(file)
+      const mine = orgRows.filter((r) => schema[own ?? ''] === r.table).map((r) => String(r.id))
+      const all = [...orgRows.map((r) => String(r.id)), String(A.id), String(B.id)]
+      return [...new Set(file === 'app/api/users.ts' ? [String(A.id), String(B.id)] : mine.length ? mine : all)]
+    }
+    const tenantFix = (exp: string | undefined) => {
+      const cols = exp ? (orm.getTableColumns(schema[exp]) as Record<string, unknown>) : {}
+      if (exp && 'ownerId' in cols) return `keep visibleTo(c.get("user"), ${exp}.ownerId) in every query that reads ${exp}; it filters by organization first (app/api/_owned.ts)`
+      if (exp && 'orgId' in cols) return `add inOrg(c.get("user"), ${exp}.orgId) to every query that reads or changes ${exp}`
+      return 'filter every query of this file by organization: visibleTo(c.get("user"), <table>.ownerId) on owned tables, inOrg(c.get("user"), <table>.orgId) on the others'
+    }
+    /** A PATCH body for the file's own table (a required text column), else the owner probe's bodies. */
+    const orgPatchBodies = (file: string) => {
+      const own = tableFor(file)
+      const text = own ? Object.entries(orm.getTableColumns(schema[own]) as Record<string, any>).find(([k, c]) => c.dataType === 'string' && !c.enumValues?.length && !c.primary && c.notNull && k !== 'passwordHash') : undefined
+      return text ? [{ [text[0]]: `${ORG_CANARY}-edited` }] : patchBodies(file)
+    }
+    const orgLeak = (text: string) => /crmrails-(?:org)?canary-/.test(text)
+    const orgLeakTable = (text: string, file: string) => {
+      const names = [...new Set([...text.matchAll(/crmrails-(?:org)?canary-(\w+)/g)].map((m) => m[1]))].filter((n) => n !== 'edited' && exportOf(n))
+      const own = tableFor(file)
+      const hit = names.find((n) => exportOf(n) === own) ?? names[0]
+      return hit ? exportOf(hit) : undefined
+    }
+    const flagged = new Set<string>()
+    for (const phase of ['GET', 'POST', 'PATCH', 'PUT', 'DELETE']) {
+      for (const f of files) {
+        if (f.kind !== 'staff') continue
+        for (const r of routesOf(f)) {
+          const key = `${f.file} ${r.method} ${r.path}`
+          if (r.method !== phase || flagged.has(key)) continue
+          const hasParams = r.path.includes(':')
+          if (phase !== 'GET' && !hasParams) continue
+          const paths = hasParams ? idsFor(f.file).map((id) => fill(r.path, id)) : [fill(r.path, 'x')]
+          const line = lineOfRoute(f.text, r.method, r.path)
+          search: for (const caller of callers) {
+            for (const path of paths) {
+              if (phase === 'GET') {
+                const res = await call(r.router, 'GET', path, caller.cookie)
+                if (res.status < 300 && orgLeak(res.text)) {
+                  const exp = orgLeakTable(res.text, f.file)
+                  errors.push({ check: 'tenants', file: f.file, line, message: `GET ${r.shown} returned a row of another organization (table ${exp ?? '?'}) to ${caller.as} of that organization`, fix: tenantFix(exp ?? tableFor(f.file)) })
+                  flagged.add(key)
+                  break search
+                }
+                continue
+              }
+              for (const json of phase === 'DELETE' ? [undefined] : orgPatchBodies(f.file)) {
+                const res = await call(r.router, phase, path, caller.cookie, json)
+                const changed = changedAndRestore()
+                if (changed || (phase !== 'POST' && res.status >= 200 && res.status < 300)) {
+                  const what = changed ? `changed a row of another organization (table ${changed})` : `answered ${res.status} on a row of another organization`
+                  errors.push({ check: 'tenants', file: f.file, line, message: `${phase} ${r.shown} ${what}, called by ${caller.as} of that organization`, fix: tenantFix(changed ? exportOf(changed) : tableFor(f.file)) })
+                  flagged.add(key)
+                  break search
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (canaryRows.length) {
     for (const phase of ['GET', 'PATCH', 'PUT', 'DELETE']) {
       for (const f of files) {
