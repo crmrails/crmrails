@@ -1,22 +1,25 @@
-// crmrails add entity <plural> [field:type[!][,unique][=Label] ...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow ...]
+// crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow ...] [--owner-from <link>|creator]
 // Writes plain Drizzle/Hono/React files (and a test) for a new kind of record and wires them in at the markers.
 // What it wrote is recorded in crmrails.json ("entities"), so `crmrails add form` knows the fields.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { copyDir, findRoot, listFiles, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
-import { ACTIVITY_DIR } from '../lib/paths.mjs'
+import { ACTIVITY_DIR, TEMPLATE_DIR } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
 
-const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--signed a,b]] [--external]
-                                    [--kanban] [--flow a:b,c/b:c] [--singular <name>] [--title <label>] [--singular-title <label>]
+const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--signed a,b]] [--external]
+                                    [--kanban] [--flow a:b,c/b:c] [--owner-from <field>|creator] [--singular <name>] [--title <label>] [--singular-title <label>]
   types: text email int money date datetime bool enum:a,b status:a,b,c ref:<table>
   status:a,b,c  = starts at a, changed by PATCH; --flow lists the allowed moves (a:b,c = from a to b or c); --kanban shows the list as lanes
   --external    = externalSource/externalId columns for crmrails import (updates rows it imported before)
   ref:<table>   = optional link (set null when the row goes); ref:<table>:required = required link (delete refused)
+  :unique       = 409 on a second row with the same value of the same owner; :unique:global = across all owners (VIN, SKU)
+  --owner-from  = which required link decides the owner of a new row (default: --parent, else the first required link
+                  to an owned table); creator = whoever adds it
   example: crmrails add entity deals title:text:required amount:money stage:status:new,won,lost contact:ref:contacts --kanban --flow new:won,lost
   (the older form title:text! stage:status(new|won) contact:ref(contacts) still works inside quotes)`
 
@@ -34,25 +37,25 @@ export function singularOf(plural) {
 }
 
 const TYPES = ['text', 'email', 'int', 'money', 'datetime', 'date', 'bool', 'enum', 'status', 'ref']
-const FIELD_HELP = 'write name:type[:required][:unique][:label=Text], e.g. make:text:required:label=Марка price:money stage:status:new,won,lost company:ref:companies:required'
+const FIELD_HELP = 'write name:type[:required][:unique[:global]][:label=Text], e.g. make:text:required:label=Марка price:money stage:status:new,won,lost company:ref:companies:required'
 
 /**
  * The shell-safe form (no quoting needed in bash or zsh), the one the docs use:
  *   make:text:required:label=Марка   vin:text:required:unique   stage:status:new,won,lost   client:ref:clients:required
  * The older form still works when quoted: make:text!=Марка  vin:text!,unique  stage:status(new|won)  client:ref(clients)!
- * Returns the parts of the older form: [name, type, values or table, required, unique, label].
+ * Returns the parts: name, type, values or table, required, unique, global (unique across owners), label.
  */
 function readFieldSpec(spec) {
-  const old = spec.match(/^([a-z][a-zA-Z0-9]*):(text|email|int|money|datetime|date|bool|enum\(([^)]*)\)|status\(([^)]*)\)|ref\(([a-z][a-zA-Z0-9]*)\))(!?)(,unique)?(?:=([\s\S]+))?$/)
+  const old = spec.match(/^([a-z][a-zA-Z0-9]*):(text|email|int|money|datetime|date|bool|enum\(([^)]*)\)|status\(([^)]*)\)|ref\(([a-z][a-zA-Z0-9]*)\))(!?)(,unique(:global)?)?(?:=([\s\S]+))?$/)
   if (old) {
-    const [, name, rawType, enumList, statusList, refTable, bang, uniq, label] = old
+    const [, name, rawType, enumList, statusList, refTable, bang, uniq, global, label] = old
     const type = rawType.replace(/\(.*$/, '')
-    return { name, type, list: type === 'enum' ? enumList.split('|') : type === 'status' ? statusList.split('|') : [], refTable: refTable ?? null, required: bang === '!', unique: !!uniq, label }
+    return { name, type, list: type === 'enum' ? enumList.split('|') : type === 'status' ? statusList.split('|') : [], refTable: refTable ?? null, required: bang === '!', unique: !!uniq, global: !!global, label }
   }
   const parts = spec.split(':')
   const [name, type] = parts
   if (!/^[a-z][a-zA-Z0-9]*$/.test(name ?? '') || !TYPES.includes(type)) throw new Error(`cannot read field "${spec}"; ${FIELD_HELP}`)
-  const out = { name, type, list: [], refTable: null, required: false, unique: false, label: undefined }
+  const out = { name, type, list: [], refTable: null, required: false, unique: false, global: false, label: undefined }
   let i = 2
   if (type === 'enum' || type === 'status') {
     if (!parts[i]) throw new Error(`"${spec}": list the values after ${type}:, separated by commas, e.g. ${name}:${type}:new,won,lost`)
@@ -65,18 +68,22 @@ function readFieldSpec(spec) {
     const p = parts[i]
     if (p === 'required') out.required = true
     else if (p === 'unique') out.unique = true
+    else if (p === 'global' && parts[i - 1] === 'unique') out.global = true
     else if (p.startsWith('label=')) {
       // The label is the rest of the spec, colons included.
       out.label = [p.slice(6), ...parts.slice(i + 1)].join(':')
       break
-    } else throw new Error(`"${spec}": unknown "${p}"; after the type come required, unique or label=Text`)
+    } else throw new Error(`"${spec}": unknown "${p}"; after the type come required, unique (or unique:global) or label=Text`)
   }
   return out
 }
 
-/** "make:text:required" (or "make:text!") → { name: 'make', type: 'text', required: true, key: 'make', column: 'make' }; ":unique" and ":label=VIN" add unique and label. */
+/**
+ * "make:text:required" (or "make:text!") → { name: 'make', type: 'text', required: true, key: 'make', column: 'make' }; ":unique" and ":label=VIN" add unique and label.
+ * ":unique" on an owned table means unique among one owner's rows; ":unique:global" means unique in the whole table (global: true).
+ */
 export function parseField(spec) {
-  const { name, type, list, refTable, required, unique: uniq, label } = readFieldSpec(spec)
+  const { name, type, list, refTable, required, unique: uniq, global, label } = readFieldSpec(spec)
   const values = list
   if ((type === 'enum' || type === 'status') && (values.length === 0 || values.some((v) => !/^[A-Za-z0-9_ -]+$/.test(v.trim())))) {
     throw new Error(`${type} values for "${name}" must be letters, digits, space, _ or -`)
@@ -92,6 +99,7 @@ export function parseField(spec) {
     // A status always has a value (the first one until it is moved).
     required: type === 'status' ? true : required,
     unique: !!uniq,
+    global: !!global,
     label: label?.trim() ?? null,
     key,
     column: snake(key),
@@ -113,7 +121,7 @@ export function parseFlow(text, values) {
 }
 
 function parseArgs(argv) {
-  const out = { plural: null, fields: [], parent: null, shared: false, singular: null, ledger: false, signed: [], title: null, singularTitle: null, kanban: false, flow: null, external: false }
+  const out = { plural: null, fields: [], parent: null, shared: false, singular: null, ledger: false, signed: [], title: null, singularTitle: null, kanban: false, flow: null, external: false, ownerFrom: null }
   const value = (a, i, name) => (a.includes('=') ? [a.slice(name.length + 3), i] : [argv[i + 1], i + 1])
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -127,11 +135,12 @@ function parseArgs(argv) {
     else if (opt === 'shared') out.shared = true
     else if (opt === 'kanban') out.kanban = true
     else if (opt === 'external') out.external = true
-    else if (['signed', 'title', 'singular-title', 'parent', 'singular', 'flow'].includes(opt)) {
+    else if (['signed', 'title', 'singular-title', 'parent', 'singular', 'flow', 'owner-from'].includes(opt)) {
       let v
       ;[v, i] = value(a, i, opt)
       if (opt === 'signed') out.signed = (v ?? '').split(',').filter(Boolean)
       else if (opt === 'singular-title') out.singularTitle = v
+      else if (opt === 'owner-from') out.ownerFrom = v ?? ''
       else out[opt] = v
     } else throw new Error(`unknown option ${a}\n${USAGE}`)
   }
@@ -142,6 +151,8 @@ function parseArgs(argv) {
   if (out.signed.length && !out.ledger) throw new Error('--signed only makes sense with --ledger')
   if (out.title !== null && !out.title?.trim()) throw new Error('--title needs a label, e.g. --title Автомобили')
   if (out.singularTitle !== null && !out.singularTitle?.trim()) throw new Error('--singular-title needs a label, e.g. --singular-title Автомобиль')
+  if (out.ownerFrom !== null && !/^[a-z][a-zA-Z0-9]*$/.test(out.ownerFrom)) throw new Error('--owner-from needs a link field name (e.g. --owner-from client) or creator')
+  if (out.ownerFrom !== null && out.shared) throw new Error('--owner-from is for owned rows; a --shared table has no owner (only createdBy)')
   const statuses = out.fields.filter((f) => f.type === 'status')
   if (statuses.length > 1) throw new Error('one status field per entity; use enum:a,b for the others')
   if (statuses.length && out.ledger) throw new Error('a --ledger row never changes, so it cannot have a status; drop one of them')
@@ -177,10 +188,17 @@ export const tr = (s) => `t(${lit(s)})`
 /** What people see for a field: its =Label, or the field name in English words. */
 export const labelOf = (f) => f.label ?? pascal(words(f.name))
 
+/** Generated code without its comments, for `used` (a comment that says "and" imports nothing). */
+const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+
 /** Names from `candidates` that the generated code uses (so imports list only what is needed). */
 export const used = (code, candidates) => candidates.filter((n) => new RegExp(`(^|[^\\w.$']|\\.\\.\\.)${n.replace('$', '\\$')}\\b`).test(code))
 
 const isChoice = (f) => f.type === 'enum' || f.type === 'status'
+/** Fields the list endpoint filters by: ?stage=won, ?clientId=5, ?boughtOnFrom=…&boughtOnTo=… */
+const isFilter = (f) => isChoice(f) || f.type === 'ref' || f.type === 'date' || f.type === 'datetime'
+/** Fields ?q= searches. */
+const isSearched = (f) => f.type === 'text' || f.type === 'email'
 
 function dbFile(e) {
   const lines = []
@@ -239,9 +257,12 @@ function dbFile(e) {
   lines.push(`  },`)
   const idx = [`index('${e.sql}_${snake(e.ownerKey).replace(/_id$/, '')}').on(t.${e.ownerKey})`]
   for (const L of e.links) idx.push(`index('${e.sql}_${snake(L.key).replace(/_id$/, '')}').on(t.${L.key})`)
+  // The list filters by these (?stage=, ?boughtOnFrom=); a unique index below serves its field already.
+  for (const f of e.fields.filter((f) => isFilter(f) && f.type !== 'ref' && !f.unique)) idx.push(`index('${e.sql}_${f.column}').on(t.${f.key})`)
   for (const f of e.fields.filter((f) => f.unique)) {
     // Owned rows: unique per owner, so a 409 never tells a manager what another manager stored.
-    idx.push(e.shared ? `uniqueIndex('${e.sql}_${f.column}').on(t.${f.key})` : `uniqueIndex('${e.sql}_${f.column}_owner').on(t.${e.ownerKey}, t.${f.key})`)
+    // :unique:global: one row per value in the whole table; the 409 then says that the value exists, nothing more.
+    idx.push(e.shared || f.global ? `uniqueIndex('${e.sql}_${f.column}').on(t.${f.key})` : `uniqueIndex('${e.sql}_${f.column}_owner').on(t.${e.ownerKey}, t.${f.key})`)
   }
   if (e.external) idx.push(externalIndex(e.sql))
   if (idx.length > 2) {
@@ -282,30 +303,50 @@ function zodOf(f) {
   return `${base}.nullable().optional()`
 }
 
+/** The most rows one list request returns (?limit=); pages ask for PAGE_SIZE, link pickers for this many. */
+export const LIST_MAX = 500
+
 function apiFile(e) {
   const S = e.singular
-  const P = e.parent
   const T = e.plural
   const owned = !e.shared
-  // A row of an owned table under an owned parent belongs to the parent's owner (see ownerOf below).
-  const inherit = owned && !!P?.owned
+  // The link whose row decides the owner of a new row (--parent or a required link to an owned table; see ownerOf below).
+  const O = e.ownerLink
   const uniques = e.fields.filter((f) => f.unique)
   const St = e.status
   const label = e.labelField ? `String(row.${e.labelField.key} ?? '#' + row.id)` : '`#${row.id}`'
   const log = (action, summary = label) => `\n    logActivity(user, '${S}', row.id, '${action}', ${summary})`
   const write = (expr) => (uniques.length ? `refuseDuplicates(() =>\n      ${expr.replace(/\n/g, '\n  ')},\n    )` : expr)
-  const ownerFn = P ? `ownerOf${pascal(P.singular)}` : ''
-  // Links that are checked with assertVisible before saving (an inherited parent is checked by ownerOf).
-  const asserted = e.links.filter((L) => !(L.kind === 'parent' && inherit))
+  const ownerFn = O ? `ownerOf${pascal(O.name)}` : ''
+  // Links that are checked with assertVisible before saving (the owner link is checked by ownerOf).
+  const asserted = e.links.filter((L) => L !== O)
   const joined = e.links.filter((L) => L.label)
   const from = joined.length ? 'selectRows(user)' : `db.select().from(${T})`
+  const searched = e.fields.filter(isSearched)
+  const choices = e.fields.filter(isChoice)
+  const dates = e.fields.filter((f) => f.type === 'date' || f.type === 'datetime')
   const L_ = []
   L_.push(`const input = z.object({`)
   for (const f of e.fields.filter((f) => f.type !== 'status')) L_.push(`  ${f.key}: ${zodOf(f)},`)
-  if (P) L_.push(`  ${P.key}: z.number().int(),`)
+  if (e.parent) L_.push(`  ${e.parent.key}: z.number().int(),`)
   L_.push(`})`)
   if (St) L_.push(`// The ${words(St.name)} is not set on create (it starts at '${St.values[0]}'); it changes by PATCH.`)
   const patchInput = St ? `input.partial().extend({ ${St.key}: z.enum(${St.constName}).optional() })` : 'input.partial()'
+  L_.push('')
+  L_.push(`/**`)
+  L_.push(` * GET / takes these; every one is optional. limit/offset page through the rows (newest first),`)
+  L_.push(` * and the answer is { rows, total }, total counting every match.`)
+  if (searched.length) L_.push(` * q: a part of ${searched.map((f) => words(f.name)).join(', ')} (SQLite LIKE: case is ignored for Latin letters only).`)
+  if (dates.length) L_.push(` * <field>From / <field>To: from and to that moment, both included.`)
+  L_.push(` */`)
+  L_.push(`const listQuery = z.object({`)
+  if (searched.length) L_.push(`  q: z.string().trim().max(200).optional(),`)
+  for (const L of e.links) L_.push(`  ${L.key}: z.coerce.number().int().optional(),`)
+  for (const f of choices) L_.push(`  ${f.key}: z.enum(${f.constName}).optional(),`)
+  for (const f of dates) L_.push(`  ${f.key}From: z.coerce.date().optional(),`, `  ${f.key}To: z.coerce.date().optional(),`)
+  L_.push(`  limit: z.coerce.number().int().min(1).max(${LIST_MAX}).default(50),`)
+  L_.push(`  offset: z.coerce.number().int().min(0).default(0),`)
+  L_.push(`})`)
   L_.push('')
   if (!owned && !e.ledger) {
     L_.push(`/** The row, if it exists and this user may change it (its creator or an admin). */`)
@@ -334,20 +375,20 @@ function apiFile(e) {
     }
     L_.push('')
   }
-  if (inherit) {
+  if (O) {
     L_.push(`/**`)
-    L_.push(` * The owner of ${P.singular} \`id\`, if this user may see it (404 otherwise).`)
-    L_.push(` * New ${words(T)} belong to their ${words(P.singular)}'s owner, not to whoever typed them in: when an admin`)
-    L_.push(` * adds one to a manager's ${words(P.singular)}, that manager sees it.`)
+    L_.push(` * The owner of ${O.singular} \`id\`, if this user may see it (404 otherwise).`)
+    L_.push(` * New ${words(T)} belong to their ${words(O.name)}'s owner, not to whoever typed them in: when an admin`)
+    L_.push(` * adds one to a manager's ${words(O.singular)}, that manager sees it. (\`--owner-from creator\` generates the other way.)`)
     L_.push(` */`)
     L_.push(`function ${ownerFn}(user: SessionUser, id: number) {`)
-    L_.push(`  const parent = db`)
-    L_.push(`    .select({ ownerId: ${P.table}.ownerId })`)
-    L_.push(`    .from(${P.table})`)
-    L_.push(`    .where(and(eq(${P.table}.id, id), visibleTo(user, ${P.table}.ownerId)))`)
+    L_.push(`  const linked = db`)
+    L_.push(`    .select({ ownerId: ${O.table}.ownerId })`)
+    L_.push(`    .from(${O.table})`)
+    L_.push(`    .where(and(eq(${O.table}.id, id), visibleTo(user, ${O.table}.ownerId)))`)
     L_.push(`    .get()`)
-    L_.push(`  if (!parent) notFound('${words(P.singular)}')`)
-    L_.push(`  return parent.ownerId`)
+    L_.push(`  if (!linked) notFound('${words(O.singular)}')`)
+    L_.push(`  return linked.ownerId`)
     L_.push(`}`)
     L_.push('')
   }
@@ -361,7 +402,11 @@ function apiFile(e) {
     L_.push('')
   }
   if (uniques.length) {
-    L_.push(`/** A second row with the same ${uniques.map((f) => words(f.name)).join(' or ')} answers 409 instead of a server error. */`)
+    const scope = owned ? uniques.map((f) => `${words(f.name)}: ${f.global ? 'across all owners' : 'among one owner\'s rows'}`).join('; ') : 'in the whole table'
+    L_.push(`/**`)
+    L_.push(` * A second row with the same ${uniques.map((f) => words(f.name)).join(' or ')} answers 409 instead of a server error (unique ${scope}).`)
+    L_.push(` * The message names only the field: never the other row, its id or its owner.`)
+    L_.push(` */`)
     L_.push(`function refuseDuplicates<T>(save: () => T): T {`)
     L_.push(`  try {`)
     L_.push(`    return save()`)
@@ -377,15 +422,20 @@ function apiFile(e) {
   }
   L_.push(`export const ${e.routes} = new Hono<Env>()`)
   L_.push(`  .use('*', requireUser)`)
-  if (e.links.length) L_.push(`  // ${e.links.map((L) => `?${L.key}=`).join(' ')} — only the ${words(T)} of one record (for its page)`)
-  const q = e.links.length ? `z.object({ ${e.links.map((L) => `${L.key}: z.coerce.number().int().optional()`).join(', ')} })` : `z.object({})`
-  L_.push(`  .get('/', query(${q}), (c) => {`)
+  L_.push(`  .get('/', query(listQuery), (c) => {`)
   if (joined.length || owned) L_.push(`    const user = c.get('user')`)
-  if (e.links.length) L_.push(`    const { ${e.links.map((L) => L.key).join(', ')} } = c.req.valid('query')`)
-  const filters = [...(owned ? [`visibleTo(user, ${T}.ownerId)`] : []), ...e.links.map((L) => `${L.key} === undefined ? undefined : eq(${T}.${L.key}, ${L.key})`)]
-  const where = filters.length === 0 ? '' : filters.length === 1 ? `\n      .where(${filters[0]})` : `\n      .where(\n        and(\n          ${filters.join(',\n          ')},\n        ),\n      )`
-  L_.push(`    const rows = ${from}${where}\n      .orderBy(desc(${T}.id))\n      .all()`)
-  L_.push(`    return c.json(rows)`)
+  L_.push(`    const f = c.req.valid('query')`)
+  const conds = []
+  if (owned) conds.push(`visibleTo(user, ${T}.ownerId)`)
+  if (searched.length === 1) conds.push(`f.q ? like(${T}.${searched[0].key}, \`%\${f.q}%\`) : undefined`)
+  else if (searched.length) conds.push(`f.q ? or(${searched.map((x) => `like(${T}.${x.key}, \`%\${f.q}%\`)`).join(', ')}) : undefined`)
+  for (const L of e.links) conds.push(`f.${L.key} === undefined ? undefined : eq(${T}.${L.key}, f.${L.key})`)
+  for (const x of choices) conds.push(`f.${x.key} === undefined ? undefined : eq(${T}.${x.key}, f.${x.key})`)
+  for (const x of dates) conds.push(`f.${x.key}From === undefined ? undefined : gte(${T}.${x.key}, f.${x.key}From)`, `f.${x.key}To === undefined ? undefined : lte(${T}.${x.key}, f.${x.key}To)`)
+  L_.push(conds.length ? `    const where = and(\n      ${conds.join(',\n      ')},\n    )` : `    const where = undefined`)
+  L_.push(`    const rows = ${from}.where(where).orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset).all()`)
+  L_.push(`    const total = db.select({ n: count() }).from(${T}).where(where).get()?.n ?? 0`)
+  L_.push(`    return c.json({ rows, total })`)
   L_.push(`  })`)
   L_.push(`  .get('/:id', (c) => {`)
   if (joined.length) L_.push(`    const user = c.get('user')`)
@@ -399,8 +449,8 @@ function apiFile(e) {
   L_.push(`    const user = c.get('user')`)
   L_.push(`    const data = c.req.valid('json')`)
   L_.push(...assertLines('data'))
-  if (inherit) {
-    L_.push(`    const ownerId = ${ownerFn}(user, data.${P.key})`)
+  if (O) {
+    L_.push(`    const ownerId = ${ownerFn}(user, data.${O.key})`)
     L_.push(`    const row = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId })\n      .returning()\n      .get()`)}${log('created')}`)
   } else {
     L_.push(`    const row = ${write(`db\n      .insert(${T})\n      .values({ ...data, ${e.ownerKey}: user.id })\n      .returning()\n      .get()`)}${log('created')}`)
@@ -413,6 +463,7 @@ function apiFile(e) {
     L_.push(`    const user = c.get('user')`)
     L_.push(`    const id = Number(c.req.param('id'))`)
     L_.push(`    const data = c.req.valid('json')`)
+    L_.push(`    if (!Object.keys(data).length) throw new HTTPException(400, { message: 'nothing to change: send at least one field' })`)
     L_.push(...assertLines('data'))
     if (owned) {
       if (St) {
@@ -420,9 +471,9 @@ function apiFile(e) {
         L_.push(`    if (!before) notFound('${words(S)}')`)
         if (e.flow) L_.push(`    checkMove(before.${St.key}, data.${St.key})`)
       }
-      if (inherit) {
-        L_.push(`    // Moved to another ${words(P.singular)}: it now belongs to that ${words(P.singular)}'s owner.`)
-        L_.push(`    const owner = data.${P.key} === undefined ? {} : { ownerId: ${ownerFn}(user, data.${P.key}) }`)
+      if (O) {
+        L_.push(`    // Moved to another ${words(O.name)}: it now belongs to that ${words(O.name)}'s owner.`)
+        L_.push(`    const owner = data.${O.key} === undefined ? {} : { ownerId: ${ownerFn}(user, data.${O.key}) }`)
         L_.push(`    const row = ${write(`db.update(${T}).set({ ...data, ...owner }).where(visibleRow(user, id)).returning().get()`)}`)
       } else {
         L_.push(`    const row = ${write(`db.update(${T}).set(data).where(visibleRow(user, id)).returning().get()`)}`)
@@ -449,7 +500,8 @@ function apiFile(e) {
     L_.push(`  })`)
   }
   const code = L_.join('\n')
-  const schemaImports = [...new Set([T, ...e.links.map((L) => L.table), ...(e.flow ? [`${St.constName}_FLOW`] : []), ...e.fields.filter(isChoice).map((f) => f.constName)])].filter((n) => used(code, [n]).length)
+  const bare = stripComments(code)
+  const schemaImports = [...new Set([T, ...e.links.map((L) => L.table), ...(e.flow ? [`${St.constName}_FLOW`] : []), ...e.fields.filter(isChoice).map((f) => f.constName)])].filter((n) => used(bare, [n]).length)
   const H = []
   H.push(`// ${pascal(words(T))}: generated by \`crmrails add entity\`. Edit freely; tests in app/test/${T}.test.ts.`)
   H.push(
@@ -461,12 +513,12 @@ function apiFile(e) {
   H.push(`import { Hono } from 'hono'`)
   if (code.includes('HTTPException')) H.push(`import { HTTPException } from 'hono/http-exception'`)
   H.push(`import { z } from 'zod'`)
-  H.push(`import { ${used(code, ['and', 'desc', 'eq', 'getTableColumns']).join(', ')} } from 'drizzle-orm'`)
+  H.push(`import { ${['and', 'count', 'desc', 'eq', 'getTableColumns', 'gte', 'like', 'lte', 'or'].filter((n) => new RegExp(`(^|[^\\w.$]|\\.\\.\\.)${n}\\(`).test(bare)).join(', ')} } from 'drizzle-orm'`)
   H.push(`import { db } from '../db/client'`)
   H.push(`import { ${schemaImports.join(', ')} } from '../db/schema'`)
-  H.push(`import { ${used(code, ['requireUser', 'Env', 'SessionUser']).map((n) => (n === 'requireUser' ? n : `type ${n}`)).join(', ')} } from './_guard'`)
-  H.push(`import { ${used(code, ['body', 'query']).join(', ')} } from './_validate'`)
-  H.push(`import { ${used(code, ['assertVisible', 'notFound', 'visibleTo']).join(', ')} } from './_owned'`)
+  H.push(`import { ${used(bare, ['requireUser', 'Env', 'SessionUser']).map((n) => (n === 'requireUser' ? n : `type ${n}`)).join(', ')} } from './_guard'`)
+  H.push(`import { ${used(bare, ['body', 'query']).join(', ')} } from './_validate'`)
+  H.push(`import { ${used(bare, ['assertVisible', 'notFound', 'visibleTo']).join(', ')} } from './_owned'`)
   H.push(`import { logActivity } from '${e.logFrom}'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }
@@ -531,7 +583,7 @@ function formFields(e, indent, { withStatus = false, statusFrom = null } = {}) {
   const pad = ' '.repeat(indent)
   const out = []
   const select = (L, key, required) =>
-    `<Select value={form.${key}} onChange={set('${key}')}${required ? ' required' : ''} options={[{ value: '', label: '—' }, ...(${L.query}.data ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`
+    `<Select value={form.${key}} onChange={set('${key}')}${required ? ' required' : ''} options={[{ value: '', label: '—' }, ...(${L.items} ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`
   for (const f of e.fields) {
     if (f.type === 'status' && !withStatus) continue
     const req = f.required ? ' required' : ''
@@ -572,7 +624,7 @@ function cellOf(f, row) {
   }[f.type]
 }
 
-const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'Input', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
+const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'Input', 'Pager', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
 /** The import lines of a page, from what its code uses. */
 function pageImports(e, code, { params = false } = {}) {
   const consts = [...e.fields.filter(isChoice).map((f) => f.constName), ...(e.flow ? [`${e.status.constName}_FLOW`] : [])]
@@ -608,7 +660,7 @@ function kanban(e, L) {
   L.push(`        <ErrorText error={rows.error ?? move.error} />`)
   L.push(`        <div className="kanban">`)
   L.push(`          {${S.constName}.map((lane) => {`)
-  L.push(`            const items = (rows.data ?? []).filter((r) => r.${S.key} === lane)`)
+  L.push(`            const items = (rows.data?.rows ?? []).filter((r) => r.${S.key} === lane)`)
   L.push(`            return (`)
   L.push(`              <div`)
   L.push(`                key={lane}`)
@@ -622,7 +674,7 @@ function kanban(e, L) {
   L.push(`                  e.preventDefault()`)
   L.push(`                  setOver(null)`)
   L.push(`                  const id = Number(e.dataTransfer.getData('text/plain'))`)
-  L.push(`                  if (rows.data?.find((r) => r.id === id)?.${S.key} !== lane) move.run(id, lane)`)
+  L.push(`                  if (rows.data?.rows.find((r) => r.id === id)?.${S.key} !== lane) move.run(id, lane)`)
   L.push(`                }}`)
   L.push(`              >`)
   L.push(`                <div className="lane-head">`)
@@ -643,17 +695,77 @@ function kanban(e, L) {
   L.push(`        </div>`)
 }
 
+/**
+ * The filter bar of a list page: state keys (the names GET /api/<plural> takes), how each goes into the query, and the inputs.
+ * Text fields share one search box (?q=); enums, statuses and links get a select; dates a from/to pair.
+ */
+function listFilters(e) {
+  const init = []
+  const query = []
+  const bar = []
+  const all = `{ value: '', label: t('All') }`
+  const field = (label, input) => [`<Field label={${label}}>`, `  ${input}`, `</Field>`]
+  if (e.fields.some(isSearched)) {
+    init.push(`q: ''`)
+    query.push(`q: filter.q || undefined`)
+    bar.push(...field(`t('Search')`, `<Input value={filter.q} onChange={narrow('q')} />`))
+  }
+  for (const L of e.links) {
+    init.push(`${L.key}: ''`)
+    query.push(`${L.key}: filter.${L.key} || undefined`)
+    bar.push(...field(tr(L.title), `<Select value={filter.${L.key}} onChange={narrow('${L.key}')} options={[${all}, ...(${L.items} ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`))
+  }
+  for (const f of e.fields.filter(isChoice)) {
+    init.push(`${f.key}: ''`)
+    query.push(`${f.key}: (filter.${f.key} || undefined) as (typeof ${f.constName})[number] | undefined`)
+    bar.push(...field(tr(labelOf(f)), `<Select value={filter.${f.key}} onChange={narrow('${f.key}')} options={[${all}, ...${f.constName}.map((v) => ({ value: v, label: t(v) }))]} />`))
+  }
+  for (const f of e.fields.filter((f) => f.type === 'date' || f.type === 'datetime')) {
+    const type = f.type === 'date' ? 'date' : 'datetime-local'
+    for (const [end, text] of [
+      ['From', '{field} from'],
+      ['To', '{field} to'],
+    ]) {
+      const k = `${f.key}${end}`
+      init.push(`${k}: ''`)
+      // datetime-local is local time without a zone; send the instant.
+      query.push(f.type === 'date' ? `${k}: filter.${k} || undefined` : `${k}: filter.${k} ? fromLocalInput(filter.${k}) : undefined`)
+      bar.push(...field(`t(${lit(text)}, { field: ${tr(labelOf(f))} })`, `<Input type="${type}" value={filter.${k}} onChange={narrow('${k}')} />`))
+    }
+  }
+  return { init, query, bar }
+}
+
 function listPage(e) {
   const { init, toJson } = formParts(e)
   const labelCell = e.labelField ? `r.${e.labelField.key} || '#' + r.id` : "'#' + r.id"
   const cols = [`{ key: 'name', title: ${tr(e.labelField ? labelOf(e.labelField) : e.singularTitle)}, render: (r) => <a href={link('/${e.url}/:id', { id: r.id })}>{${labelCell}}</a> }`]
   for (const f of e.fields.filter((f) => f !== e.labelField)) cols.push(`{ key: '${f.key}', title: ${tr(labelOf(f))}, render: (r) => ${cellOf(f, 'r')} }`)
   if (e.parent) cols.push(`{ key: '${e.parent.key}', title: ${tr(e.parent.title)}, render: (r) => ${linkCell(e.parent, 'r')} }`)
+  const filters = listFilters(e)
   const L = []
+  L.push(`/** Rows per page of the ${e.kanban ? 'board' : 'list'} (the API allows up to ${LIST_MAX}). */`)
+  L.push(`const PAGE = ${e.kanban ? 200 : 50}`)
   L.push(`const empty = { ${init.join(', ')} }`)
+  const filtered = filters.init.length > 0
+  if (filtered) L.push(`const noFilter = { ${filters.init.join(', ')} }`)
   L.push('')
   L.push(`export function ${e.Plural}() {`)
-  L.push(`  const rows = useQuery(() => call(client.api.${e.url}.$get({ query: {} })))`)
+  if (filtered) L.push(`  const [filter, setFilter] = useState(noFilter)`)
+  L.push(`  const [offset, setOffset] = useState(0)`)
+  L.push(`  const rows = useQuery(`)
+  L.push(`    () =>`)
+  L.push(`      call(`)
+  L.push(`        client.api.${e.url}.$get({`)
+  L.push(`          query: {`)
+  for (const q of filters.query) L.push(`            ${q},`)
+  L.push(`            limit: String(PAGE),`)
+  L.push(`            offset: String(offset),`)
+  L.push(`          },`)
+  L.push(`        }),`)
+  L.push(`      ),`)
+  L.push(`    [${filtered ? 'filter, ' : ''}offset],`)
+  L.push(`  )`)
   L.push(...linkQueries(e, '  '))
   L.push(`  const [form, setForm] = useState(empty)`)
   if (e.kanban) {
@@ -674,20 +786,33 @@ function listPage(e) {
   L.push(`    add.run()`)
   L.push(`  }`)
   L.push(`  const set = (k: keyof typeof empty) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })`)
+  if (filtered) {
+    L.push(`  /** A changed filter starts again from the first page. */`)
+    L.push(`  const narrow = (k: keyof typeof noFilter) => (e: { target: { value: string } }) => {`)
+    L.push(`    setFilter({ ...filter, [k]: e.target.value })`)
+    L.push(`    setOffset(0)`)
+    L.push(`  }`)
+  }
   L.push('')
   L.push(`  return (`)
   L.push(`    <div className="stack">`)
   L.push(`      <Card title={${tr(e.title)}}>`)
+  if (filters.bar.length) {
+    L.push(`        <div className="row">`)
+    for (const b of filters.bar) L.push(`          ${b}`)
+    L.push(`        </div>`)
+  }
   if (e.kanban) kanban(e, L)
   else {
     L.push(`        <ErrorText error={rows.error} />`)
     L.push(`        <Table`)
-    L.push(`          rows={rows.data}`)
+    L.push(`          rows={rows.data?.rows}`)
     L.push(`          columns={[`)
     for (const c of cols) L.push(`            ${c},`)
     L.push(`          ]}`)
     L.push(`        />`)
   }
+  L.push(`        <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />`)
   L.push(`      </Card>`)
   L.push(`      <Card title={t('New record')}>`)
   L.push(`        <form onSubmit={submit} className="grid">`)
@@ -705,22 +830,25 @@ function listPage(e) {
     L.push('')
     L.push(`/** The ${words(e.plural)} of one ${words(Ln.singular)}: a tab on its page (app/ui/pages/${P}Card.tsx). */`)
     L.push(`export function ${e.Plural}Of${P}({ ${Ln.key} }: { ${Ln.key}: number }) {`)
-    L.push(`  const rows = useQuery(() => call(client.api.${e.url}.$get({ query: { ${Ln.key}: String(${Ln.key}) } })), [${Ln.key}])`)
+    L.push(`  const [offset, setOffset] = useState(0)`)
+    L.push(`  const rows = useQuery(() => call(client.api.${e.url}.$get({ query: { ${Ln.key}: String(${Ln.key}), limit: String(PAGE), offset: String(offset) } })), [${Ln.key}, offset])`)
     L.push(`  return (`)
     L.push(`    <>`)
     L.push(`      <ErrorText error={rows.error} />`)
     L.push(`      <Table`)
-    L.push(`        rows={rows.data}`)
+    L.push(`        rows={rows.data?.rows}`)
     L.push(`        columns={[`)
     for (const c of cols) L.push(`          ${c},`)
     L.push(`        ]}`)
     L.push(`      />`)
+    L.push(`      <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />`)
     L.push(`    </>`)
     L.push(`  )`)
     L.push(`}`)
   }
   const code = L.join('\n')
-  const head = `// ${pascal(words(e.plural))}: generated by \`crmrails add entity\`. ${e.kanban ? `Lanes by ${words(e.status.name)} (drag a card or pick in its list)` : 'A table'} and a form; each row opens its record page.`
+  const what = e.kanban ? `Lanes by ${words(e.status.name)} (drag a card or pick in its list)` : 'A table'
+  const head = `// ${pascal(words(e.plural))}: generated by \`crmrails add entity\`. ${what} with search, filters and pages, and a form; each row opens its record page.`
   return `${head}\n${pageImports(e, code)}\n\n${code}\n`
 }
 
@@ -837,33 +965,68 @@ function cardPage(e) {
   return `${head}\n${pageImports(e, code, { params: true })}\n// crmrails:${e.singular}-imports\n\n${code}\n`
 }
 
-/** A value the API accepts for field f in a generated test; n makes unique values differ between tests. */
-export function sampleOf(f, n) {
-  if (f.unique && (f.type === 'text' || f.type === 'enum')) return f.type === 'text' ? lit(`TEST-${n}`) : lit(f.values[0])
-  return {
-    text: lit('Test'),
-    email: lit(f.unique ? `test${n}@example.com` : 'test@example.com'),
-    int: f.unique ? String(1000 + n) : '1',
-    money: f.unique ? String(100000 + n) : '100',
-    date: lit('2026-05-01'),
-    datetime: lit('2026-05-01T10:30:00.000Z'),
-    bool: 'true',
-    enum: lit(f.values?.[0]),
-  }[f.type]
+/**
+ * A value for field f that looks like a real one, so a format rule added later (a phone or VIN pattern, a URL)
+ * usually still accepts it: { value(n): the value, code: the same as a TypeScript expression of n }.
+ * n keeps values apart (unique fields, search). Used by the generated tests, the form tests and crmrails try.
+ */
+export function sample(f) {
+  const name = f.name.toLowerCase()
+  const padded = (prefix, width) => ({ value: (n) => `${prefix}${String(n).padStart(width, '0')}`, code: `\`${prefix}\${String(n).padStart(${width}, '0')}\`` })
+  switch (f.type) {
+    case 'email':
+      return { value: (n) => `test${n}@example.com`, code: '`test${n}@example.com`' }
+    case 'int':
+      return /year/.test(name) ? { value: (n) => 2000 + n, code: '2000 + n' } : { value: (n) => n, code: 'n' }
+    case 'money':
+      return { value: (n) => 10000 + n, code: '10000 + n' }
+    case 'date':
+      return { value: () => '2026-05-01', code: lit('2026-05-01') }
+    case 'datetime':
+      return { value: () => '2026-05-01T10:30:00.000Z', code: lit('2026-05-01T10:30:00.000Z') }
+    case 'bool':
+      return { value: () => true, code: 'true' }
+    case 'enum':
+    case 'status': {
+      const values = f.values ?? []
+      if (!f.unique || values.length < 2) return { value: () => values[0], code: lit(values[0]) }
+      return { value: (n) => values[n % values.length], code: `([${values.map(lit).join(', ')}] as const)[n % ${values.length}]` }
+    }
+  }
+  if (/phone|tel|mobile/.test(name)) return padded('+1555010', 4)
+  if (/vin/.test(name)) return padded('1HGCM8263', 8)
+  if (/url|website|site|link/.test(name)) return { value: (n) => `https://example.com/${n}`, code: '`https://example.com/${n}`' }
+  if (/zip|post/.test(name)) return { value: (n) => String(10000 + n), code: 'String(10000 + n)' }
+  const text = `Test ${words(f.name)} `
+  return { value: (n) => `${text}${n}`, code: `\`${text}\${n}\`` }
+}
+
+/** sample(f).value(n) as a literal, for code that needs one fixed value (the form test). */
+export const sampleOf = (f, n) => {
+  const v = sample(f).value(n)
+  return typeof v === 'string' ? lit(v) : String(v)
 }
 
 function testFile(e) {
   const url = `/${e.url}`
+  const owned = !e.shared
   const required = e.links.filter((L) => L.required)
-  const bodyOf = (n, extra = {}) => {
-    const parts = e.fields.filter((f) => (f.required || f.unique) && f.type !== 'ref' && f.type !== 'status').map((f) => `${f.key}: ${extra[f.key] ?? sampleOf(f, n)}`)
-    for (const L of required) parts.push(`${L.key}: ${L.name}Row.id`)
-    return `{ ${parts.join(', ')} }`
+  const valid = `valid${e.Singular}`
+  const validFields = e.fields.filter((f) => (f.required || f.unique) && f.type !== 'ref' && f.type !== 'status')
+  /** The body of a new row: valid<Name>(n), the required links (rows seeded per test), then `extra` ({ key: code }). */
+  const bodyOf = (n, extra = {}, suffix = '') => {
+    const parts = [`...${valid}(${n})`, ...required.filter((L) => !(L.key in extra)).map((L) => `${L.key}: ${L.name}Row${suffix}.id`), ...Object.entries(extra).map(([k, v]) => `${k}: ${v}`)]
+    return parts.length === 1 ? `${valid}(${n})` : `{ ${parts.join(', ')} }`
   }
   const ownerOf = (L, who) => (L.owned ? `, { ownerId: ${who}.user.id }` : L.createdBy ? `, { createdBy: ${who}.user.id }` : '')
-  const linkLines = (who) => required.map((L) => `  const ${L.name}Row = seed(${L.table}${ownerOf(L, who)})\n`).join('')
+  const linkLines = (who, suffix = '') => required.map((L) => `  const ${L.name}Row${suffix} = seed(${L.table}${ownerOf(L, who)})\n`).join('')
   const T = []
-  const owned = !e.shared
+  T.push(`/**`)
+  T.push(` * A ${words(e.singular)} the API accepts; every test below builds its bodies from here. When you add a format rule`)
+  T.push(` * (a VIN or phone pattern, a range), change the values here once. n keeps unique values apart.`)
+  T.push(` */`)
+  T.push(validFields.length ? `const ${valid} = (n: number) => ({ ${validFields.map((f) => `${f.key}: ${sample(f).code}`).join(', ')} })` : `const ${valid} = (_n: number) => ({})`)
+  T.push('')
   T.push(`test('a manager adds a ${words(e.singular)}${owned ? `; another manager gets 404 on it` : ' and everyone signed in sees it'}', async () => {`)
   T.push(`  const a = as('manager')`)
   T.push(`  const b = as('manager')`)
@@ -877,6 +1040,26 @@ function testFile(e) {
   T.push(`  expect((await anon().request('GET', '${url}')).status).toBe(401)`)
   T.push(`  expect((await anon().request('POST', '${url}', {})).status).toBe(401)`)
   T.push(`})`)
+  T.push('')
+  // Newest first; owned rows of a new manager are exactly the three made here, shared ones include other tests' rows.
+  const searchField = validFields.find(isSearched)
+  // A unique enum has too few values for three more rows.
+  const listable = !validFields.some((f) => f.unique && isChoice(f))
+  if (listable) {
+    T.push(`test('the list pages through ${words(e.plural)} newest first${searchField ? ` and finds one by ${words(searchField.name)}` : ''}', async () => {`)
+    T.push(`  const a = as('manager')`)
+    T.push(linkLines('a') + `  const ids: number[] = []`)
+    T.push(`  for (const n of [21, 22, 23]) ids.push((await a.request('POST', '${url}', ${bodyOf('n')})).body.id)`)
+    T.push(`  const first = (await a.request('GET', '${url}?limit=2')).body`)
+    T.push(`  expect(first.rows.map((r: { id: number }) => r.id)).toEqual([ids[2], ids[1]])`)
+    T.push(owned ? `  expect(first.total).toBe(3)` : `  expect(first.total).toBeGreaterThanOrEqual(3)`)
+    if (owned) T.push(`  expect((await a.request('GET', '${url}?limit=2&offset=2')).body.rows.map((r: { id: number }) => r.id)).toEqual([ids[0]])`)
+    if (searchField) {
+      T.push(`  const found = (await a.request('GET', \`${url}?q=\${encodeURIComponent(${valid}(22).${searchField.key})}\`)).body`)
+      T.push(`  expect(found.rows.map((r: { id: number }) => r.id)).toEqual([ids[1]])`)
+    }
+    T.push(`})`)
+  }
   const foreign = e.links.find((L) => L.owned)
   if (foreign) {
     T.push('')
@@ -884,17 +1067,50 @@ function testFile(e) {
     T.push(`  const a = as('manager')`)
     T.push(`  const b = as('manager')`)
     T.push(linkLines('a') + `  const theirs = seed(${foreign.table}, { ownerId: b.user.id })`)
-    T.push(`  expect((await a.request('POST', '${url}', { ...${bodyOf(5)}, ${foreign.key}: theirs.id })).status).toBe(404)`)
+    T.push(`  expect((await a.request('POST', '${url}', ${bodyOf(5, { [foreign.key]: 'theirs.id' })})).status).toBe(404)`)
+    T.push(`})`)
+  }
+  const O = e.ownerLink
+  if (O) {
+    T.push('')
+    T.push(`test('a ${words(e.singular)} an admin adds to the ${words(O.singular)} of a manager belongs to that manager', async () => {`)
+    T.push(`  const admin = as('admin')`)
+    T.push(`  const a = as('manager')`)
+    T.push(`  const b = as('manager')`)
+    T.push(linkLines('a') + `  const created = await admin.request('POST', '${url}', ${bodyOf(7)})`)
+    T.push(`  expect(created.status).toBe(200)`)
+    T.push(`  expect(created.body.ownerId).toBe(a.user.id)`)
+    T.push(`  expect((await a.request('GET', \`${url}/\${created.body.id}\`)).status).toBe(200)`)
+    T.push(`  expect((await b.request('GET', \`${url}/\${created.body.id}\`)).status).toBe(404)`)
     T.push(`})`)
   }
   const uniques = e.fields.filter((f) => f.unique)
   if (uniques.length) {
+    const names = uniques.map((f) => words(f.name)).join(' and ')
+    const everyone = e.shared || uniques.some((f) => f.global)
     T.push('')
-    T.push(`test('the same ${uniques.map((f) => words(f.name)).join(' and ')} twice is refused with 409', async () => {`)
+    T.push(`test('the same ${names} twice is refused with 409', async () => {`)
     T.push(`  const a = as('manager')`)
     T.push(linkLines('a') + `  const row = ${bodyOf(2)}`)
     T.push(`  expect((await a.request('POST', '${url}', row)).status).toBe(200)`)
     T.push(`  expect((await a.request('POST', '${url}', row)).status).toBe(409)`)
+    T.push(`})`)
+    T.push('')
+    if (everyone) {
+      T.push(`test('another manager gets 409 on the same ${names} too, and the answer names nothing but the field', async () => {`)
+    } else {
+      T.push(`test('another manager may store the same ${names}: unique among the rows of one owner', async () => {`)
+    }
+    T.push(`  const a = as('manager')`)
+    T.push(`  const b = as('manager')`)
+    T.push(linkLines('a') + linkLines('b', 'B') + `  expect((await a.request('POST', '${url}', ${bodyOf(3)})).status).toBe(200)`)
+    if (everyone) {
+      T.push(`  const again = await b.request('POST', '${url}', ${bodyOf(3, {}, 'B')})`)
+      T.push(`  expect(again.status).toBe(409)`)
+      T.push(`  expect(Object.keys(again.body)).toEqual(['error'])`)
+    } else {
+      T.push(`  expect((await b.request('POST', '${url}', ${bodyOf(3, {}, 'B')})).status).toBe(200)`)
+    }
     T.push(`})`)
   }
   if (e.flow) {
@@ -917,7 +1133,7 @@ function testFile(e) {
     T.push('')
     T.push(`test('${words(e.plural)} are only added: no PATCH, no DELETE', async () => {`)
     T.push(`  const a = as('admin')`)
-    T.push(linkLines('a') + `  const created = await a.request('POST', '${url}', ${bodyOf(3)})`)
+    T.push(linkLines('a') + `  const created = await a.request('POST', '${url}', ${bodyOf(4)})`)
     T.push(`  expect(created.status).toBe(200)`)
     T.push(`  expect((await a.request('PATCH', \`${url}/\${created.body.id}\`, {})).status).toBe(404)`)
     T.push(`  expect((await a.request('DELETE', \`${url}/\${created.body.id}\`)).status).toBe(404)`)
@@ -930,6 +1146,13 @@ function testFile(e) {
       T.push(linkLines('a') + `  expect((await a.request('POST', '${url}', ${bodyOf(4, { [pos.key]: '0' })})).status).toBe(400)`)
       T.push(`})`)
     }
+  } else {
+    T.push('')
+    T.push(`test('a PATCH with no fields answers 400', async () => {`)
+    T.push(`  const a = as('manager')`)
+    T.push(linkLines('a') + `  const created = (await a.request('POST', '${url}', ${bodyOf(8)})).body`)
+    T.push(`  expect((await a.request('PATCH', \`${url}/\${created.id}\`, {})).status).toBe(400)`)
+    T.push(`})`)
   }
   const code = T.join('\n')
   const H = []
@@ -966,6 +1189,33 @@ export function ensureActivity(root) {
   return { from: './_activity', installed: true }
 }
 
+/** The Pager block of app/ui/kit.tsx, for apps made before it existed. Returns true when it was added. */
+function ensurePager(root) {
+  const kit = join(root, 'app', 'ui', 'kit.tsx')
+  const text = readFileSync(kit, 'utf8')
+  if (/export function Pager\b/.test(text)) return false
+  const block = readFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'kit.tsx'), 'utf8').match(/\n\/\*\* Page through a list[\s\S]*?\n}\n/)
+  if (!block) throw new Error('the Pager block is missing from the crmrails template')
+  writeFileSync(kit, text.trimEnd() + '\n' + block[0])
+  return true
+}
+
+/**
+ * The link whose row decides who owns a new row, or null (the person who adds it owns it).
+ * Default: --parent when that table is owned, else the first required link to an owned table, so that a row
+ * an admin adds to a manager's client is that manager's. --owner-from <field> picks a link, --owner-from creator none.
+ */
+function ownerLinkOf(e, ownerFrom) {
+  if (e.shared || ownerFrom === 'creator') return null
+  const candidates = e.links.filter((L) => L.required && L.owned)
+  if (ownerFrom === null) return candidates.find((L) => L === e.parent) ?? candidates[0] ?? null
+  const L = e.links.find((l) => l.name === ownerFrom)
+  if (!L) throw new Error(`--owner-from ${ownerFrom}: no link named ${ownerFrom}; links: ${e.links.map((l) => l.name).join(', ') || 'none'}, or creator`)
+  if (!L.required) throw new Error(`--owner-from ${ownerFrom}: the link may be empty, so it cannot decide the owner; make it ${ownerFrom}:ref:${L.table}:required or use --owner-from creator`)
+  if (!L.owned) throw new Error(`--owner-from ${ownerFrom}: ${L.table} has no owner (it is shared); use --owner-from creator`)
+  return L
+}
+
 /** A table this entity links to (--parent or a ref field): where it lives, what to show of it, whether it is owned. */
 function resolveLink(root, config, { table, kind, name, key, required, title }) {
   const found = findTable(root, table)
@@ -977,6 +1227,7 @@ function resolveLink(root, config, { table, kind, name, key, required, title }) 
   const apiPath = join(root, 'app', 'api', `${table}.ts`)
   const apiText = existsSync(apiPath) ? readFileSync(apiPath, 'utf8') : ''
   const pagesText = readFileSync(join(root, 'app', 'ui', 'pages.ts'), 'utf8')
+  const paged = apiText.includes('c.json({ rows, total })')
   const label = config.entities?.[table]?.label ?? (/\bname: text\(/.test(found.text) ? 'name' : (found.text.match(/\n\s+(\w+): text\(/)?.[1] ?? null))
   const cardPath = join(root, 'app', 'ui', 'pages', `${pascal(singular)}Card.tsx`)
   const tabs = existsSync(cardPath) && readFileSync(cardPath, 'utf8').includes(`// crmrails:${singular}-tabs`)
@@ -993,7 +1244,9 @@ function resolveLink(root, config, { table, kind, name, key, required, title }) 
     alias: `${name}Name`,
     query: `${table}List`,
     title,
-    listArgs: /\.get\(\s*'\/'\s*,\s*query\(/.test(apiText) ? '{ query: {} }' : '',
+    // A list made by this version answers { rows, total } and pages; a picker asks for as many rows as it may.
+    listArgs: paged ? `{ query: { limit: '${LIST_MAX}' } }` : /\.get\(\s*'\/'\s*,\s*query\(/.test(apiText) ? '{ query: {} }' : '',
+    items: paged ? `${table}List.data?.rows` : `${table}List.data`,
     hasCard: pagesText.includes(`'/${table}/:id'`),
     owned: /\bownerId\s*:/.test(found.text),
     createdBy: /\bcreatedBy\s*:/.test(found.text),
@@ -1064,6 +1317,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     e.links.push(e.parent)
   }
   for (const L of e.links) if (e.fields.some((f) => f.key === L.alias)) throw new Error(`field "${L.alias}" clashes with the name of the linked ${L.singular}; rename it`)
+  e.ownerLink = ownerLinkOf(e, opts.ownerFrom)
   // Two links to one table: only the first gets the tab on that table's page.
   const tabbed = new Set()
   for (const L of e.links) {
@@ -1074,6 +1328,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   const snap = snapshot ? takeSnapshot(root, `before add entity ${plural}`) : null
   const activity = ensureActivity(root)
   e.logFrom = activity.from
+  const pagerAdded = ensurePager(root)
   const files = {
     [`app/db/${plural}.ts`]: dbFile(e),
     [`app/api/${plural}.ts`]: apiFile(e),
@@ -1114,12 +1369,15 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
       shared: e.shared,
       ledger: e.ledger,
       parent: e.parent?.table ?? null,
-      fields: e.fields.map((f) => ({ name: f.name, type: f.type, key: f.key, required: f.required, ...(f.unique ? { unique: true } : {}), ...(f.label ? { label: f.label } : {}), ...(f.refTable ? { ref: f.refTable } : {}), ...(f.values.length ? { values: f.values } : {}) })),
+      // crmrails try checks that a row the admin links to manager A's record is A's.
+      ownerFrom: e.ownerLink?.key ?? null,
+      fields: e.fields.map((f) => ({ name: f.name, type: f.type, key: f.key, required: f.required, ...(f.unique ? { unique: true } : {}), ...(f.global ? { global: true } : {}), ...(f.label ? { label: f.label } : {}), ...(f.refTable ? { ref: f.refTable } : {}), ...(f.values.length ? { values: f.values } : {}) })),
     },
   }
   saveConfig(root, fresh)
 
   const out = entitySummary(e, Object.keys(files), tabs, activity.installed)
+  if (pagerAdded) out.push('app/ui/kit.tsx: added Pager (the list pages use it)')
   if (snap) out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
   if (migrate) {
@@ -1145,7 +1403,7 @@ function jsonOf(f) {
     status: `${f.values.join('|')}, starts at ${f.values[0]}, PATCH only`,
     ref: `id of ${f.refTable}`,
   }[f.type]
-  return `${f.key}${f.required && f.type !== 'status' ? '*' : ''} ${what}${f.unique ? ' unique' : ''}`
+  return `${f.key}${f.required && f.type !== 'status' ? '*' : ''} ${what}${f.unique ? (f.global ? ' unique for all' : ' unique') : ''}`
 }
 
 /**
@@ -1154,10 +1412,13 @@ function jsonOf(f) {
  */
 function entitySummary(e, files, tabs, activityAdded) {
   const T = e.url
-  const kind = e.shared ? 'shared: everyone signed in reads' + (e.ledger ? '' : '; the creator or an admin edits') : 'owned: managers see their own, admins all' + (e.parent?.owned ? `; rows follow their ${words(e.parent.singular)}'s owner` : '')
+  const O = e.ownerLink
+  const kind = e.shared
+    ? 'shared: everyone signed in reads' + (e.ledger ? '' : '; the creator or an admin edits')
+    : 'owned: managers see their own, admins all' + (O ? `; a new row belongs to its ${words(O.name)}'s owner (--owner-from creator: to whoever adds it)` : '')
   const out = [`added ${e.plural} (${kind}${e.ledger ? '; ledger: rows are only added' : ''})`]
-  const filters = e.links.length ? `; list filters ${e.links.map((L) => `?${L.key}=`).join(' ')}` : ''
-  out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id${filters}`)
+  const params = [...(e.fields.some(isSearched) ? ['q'] : []), ...e.links.map((L) => L.key), ...e.fields.filter(isChoice).map((f) => f.key), ...e.fields.filter((f) => f.type === 'date' || f.type === 'datetime').flatMap((f) => [`${f.key}From`, `${f.key}To`]), 'limit', 'offset']
+  out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id; the list takes ${params.map((p) => `?${p}=`).join(' ')} and answers { rows, total }`)
   const body = [...e.fields.map(jsonOf), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : [])]
   out.push(`  json   ${body.join(', ')}${body.some((b) => /^\w+\*/.test(b)) ? ' (* required)' : ''}`)
   const pages = [`/#/${T} (list${e.kanban ? ', lanes' : ''})`, `/#/${T}/:id (record)`, ...tabs.map((t) => `tab on ${t}`)]
@@ -1165,9 +1426,12 @@ function entitySummary(e, files, tabs, activityAdded) {
   out.push(`  pages  ${pages.join(', ')}`)
   out.push(`  files  ${files.join(' ')}`)
   const flow = e.flow ? `; allowed ${words(e.status.name)} moves: ${e.status.constName}_FLOW in app/db/${T}.ts` : ''
-  out.push(`  rules  business rules go in app/api/${T}.ts (${e.ledger ? '.post' : '.post / .patch'}, before the db call)${flow}; a test for each in app/test/${T}.test.ts`)
+  out.push(`  rules  business rules go in app/api/${T}.ts (${e.ledger ? '.post' : '.post / .patch'}, before the db call)${flow}; a test for each in app/test/${T}.test.ts, whose bodies come from valid${e.Singular}() at its top: after a format rule, change the values there`)
   return out
 }
+
+/** Texts of the list pages (search, filters, pages) and of the empty-PATCH answer, in template/base/app/locales/ru.ts. */
+const LIST_TEXTS = ['Search', 'All', '{field} from', '{field} to', '{from}–{to} of {total}', 'Previous', 'Next', 'nothing to change: send at least one field']
 
 /** Keys of every app/locales/ru*.ts dictionary. */
 export function localeKeys(root) {
@@ -1190,6 +1454,8 @@ export function addTranslationStubs(root, e) {
     if (isChoice(f)) english.push(...f.values)
   }
   if (e.parent && ascii(e.parent.title)) english.push(e.parent.title)
+  // The list page and its server messages; apps made before they existed have no entry yet.
+  english.push(...LIST_TEXTS)
   const have = localeKeys(root)
   const added = []
   // Server messages name the record in English ("car not found"); the browser translates the name.

@@ -18,13 +18,13 @@ Each `add` prints what it wrote (routes, JSON fields, pages, files) and where bu
 - `bunx crmrails snapshot` before a risky change; `undo` puts code and local data back (`--code` keeps the data).
 - `bun run dev` (http://localhost:3000) is for the person to look at the app.
 - `bunx crmrails ship` puts the app online and rolls itself back on failure; `bunx crmrails import` brings data from a file or another service.
-- Details when you need them: `bunx crmrails help deploy|import|public|tests`.
+- Details when you need them: `bunx crmrails help deploy|import|lists|owners|public|tests`.
 
 ## Generators: one command per step, then edit what they wrote
 
-`add entity <plural> name:type[:required][:unique][:label=Text] ...` writes the table, the API (owner filter, link checks, activity log), a list page, a record page `/#/<plural>/<id>`, a test, and the migration.
-- Types: `text email int money date datetime bool enum:a,b status:a,b ref:<table>`. `:unique` = 409 on a duplicate; `:label=Марка` = what people see (quote it if it has spaces).
-- `ref:<table>` = optional link: the list shows the linked name, the linked record's page gets a tab. `ref:<table>:required` = required.
+`add entity <plural> name:type[:required][:unique][:label=Text] ...` writes the table, the API (owner filter, link checks, activity log), a list page (search, filters, pages; `GET /api/<plural>` → `{ rows, total }`), a record page `/#/<plural>/<id>`, a test, and the migration.
+- Types: `text email int money date datetime bool enum:a,b status:a,b ref:<table>`. `:unique` = 409 on a duplicate among one owner's rows, `:unique:global` = in the whole table (VIN, SKU); `:label=Марка` = what people see (quote it if it has spaces).
+- `ref:<table>` = optional link: the list shows the linked name, the linked record's page gets a tab. `ref:<table>:required` = required. A new row belongs to the owner of its `--parent` or first required link (`--owner-from creator`: to whoever adds it).
 - `status:a,b,c` starts at `a` and changes by PATCH; `--flow a:b,c/b:c` = the only allowed moves (others answer 409); `--kanban` = the list as lanes.
 - `--parent <table>`: rows belong to a parent row and to its owner. `--shared`: everyone sees all rows, the creator or an admin edits. `--ledger`: rows are only added (stock moves, payments).
 
@@ -56,6 +56,7 @@ It calls every route against an in-memory database (never `data.db`):
 - Manager B never reads, edits or deletes manager A's rows: every query on a table with `ownerId` has `visibleTo(c.get('user'), table.ownerId)`; a link is checked with `assertVisible` before saving.
 - Public routes: writes start with `rateLimit(...)`; a public GET returns no table rows unless app/db marks the table `// crmrails:public-read: <table>` (only with the user's consent).
 - `bun test` passes. A business rule (no negative stock, no double booking) gets a test.
+- PATCH/PUT with `{}` answers 400, not 500.
 - Migrations: a new required column needs `.default(...)`. If `crmrails db` says `NOT created: this schema change deletes data`, ask the user in plain words; only after a yes run `bunx crmrails db --allow-data-loss`. Never edit `drizzle/`.
 - No secrets in code, no env in `app/ui`; every API file mounted; types pass without `any` or `@ts-ignore`.
 

@@ -157,6 +157,22 @@ export function Table<T extends { id: number | string }>({ rows, columns, empty 
   )
 }
 
+/** Page through a list: <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />; nothing when it all fits. */
+export function Pager({ offset, limit, total, onMove }: { offset: number; limit: number; total: number | undefined; onMove: (offset: number) => void }) {
+  if (!total || (offset === 0 && total <= limit)) return null
+  return (
+    <div className="row">
+      <span className="muted">{t('{from}–{to} of {total}', { from: Math.min(offset + 1, total), to: Math.min(offset + limit, total), total })}</span>
+      <Button type="button" variant="ghost" disabled={offset === 0} onClick={() => onMove(Math.max(0, offset - limit))}>
+        {t('Previous')}
+      </Button>
+      <Button type="button" variant="ghost" disabled={offset + limit >= total} onClick={() => onMove(offset + limit)}>
+        {t('Next')}
+      </Button>
+    </div>
+  )
+}
+
 /** Label/value pairs for a record page. */
 export function DetailList({ items }: { items: { label: string; value: ReactNode }[] }) {
   return (

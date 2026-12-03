@@ -18,9 +18,10 @@ const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM,
 Usage:
   crmrails create <dir> [--lang ru] [--example crm] [--no-install]
                                      empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators)
-  crmrails add entity <plural> [name:type[:required][:unique][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow a:b,c/b:c]
-                                     table + API + list page + record page + test; types: text email int money date datetime
-                                     bool enum:a,b status:a,b ref:<table>  (e.g. client:ref:clients:required make:text:label=Марка)
+  crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban]
+                     [--flow a:b,c/b:c] [--owner-from <link>|creator]
+                                     table + API + list page (search, filters, pages) + record page + test; types: text email int
+                                     money date datetime bool enum:a,b status:a,b ref:<table>  (e.g. client:ref:clients:required make:text:label=Марка)
   crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
                                      public page + rate-limited endpoint that creates a row (and a linked one with --also)
   crmrails add external <table>...  externalSource/externalId columns for crmrails import

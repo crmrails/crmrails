@@ -14,4 +14,6 @@ test('stock never goes negative', async () => {
 })
 ```
 
-`as(role, { ip })` gives a different visitor IP for rate-limited routes. Generated tests use placeholder values: change them when you add a format rule (a VIN, a phone).
+`anon({ ip })` gives a fixed visitor IP for rate-limited routes.
+
+Generated tests take every request body from one function at the top of the file, `valid<Name>(n)` (e.g. `validCar(n)`); `n` keeps unique values apart. Its values look like real ones where the field name says what it is (`phone` → `+15550100001`, `vin` → 17 characters, `website` → `https://example.com/1`, `email` → `test1@example.com`); other text is `Test <field> 1`. When you add a format rule the values do not meet, change them in that one function. Public form tests have the same at the top: `const visitor = { ... }`.

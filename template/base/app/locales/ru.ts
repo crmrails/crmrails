@@ -78,5 +78,13 @@ export default {
   'nobody can take this yet: the first account is not created': 'Принять это пока некому: первая учётная запись ещё не создана',
   'ownerId: no such user': 'Такого сотрудника нет',
   'Contacts': 'Контакты',
+  'Search': 'Поиск',
+  'All': 'Все',
+  '{field} from': '{field} с',
+  '{field} to': '{field} по',
+  '{from}–{to} of {total}': '{from}–{to} из {total}',
+  'Previous': 'Назад',
+  'Next': 'Далее',
+  'nothing to change: send at least one field': 'Нечего сохранять: не передано ни одного поля',
   // crmrails:locales
 } satisfies Record<string, string>
