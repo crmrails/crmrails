@@ -537,7 +537,7 @@ async function entitySection() {
   ok(readFileSync(join(app, 'app', 'ui', 'pages', 'VisitCard.tsx'), 'utf8').includes('type="datetime-local"'), 'a datetime field is edited with datetime-local')
   const entCheck = JSON.parse(cli('check').stdout)
   ok(entCheck.ok && entCheck.tests.failed === 0 && entCheck.probe.seeded.includes('visits') && entCheck.probe.seeded.includes('vehicles'), `check is green with the new entities and their generated tests (${JSON.stringify({ errors: entCheck.errors, tests: entCheck.tests })})`)
-  writeFileSync(join(app, 'app', 'api', 'moves.ts'), movesApi.replace('qty: z.number().int().positive(),', 'qty: z.number().int(),'))
+  writeFileSync(join(app, 'app', 'api', 'moves.ts'), movesApi.replace('.max(1_000_000_000).positive(),', '.max(1_000_000_000),'))
   const movesBroken = JSON.parse(cli('check').stdout)
   ok(movesBroken.errors.some((e) => e.check === 'tests' && e.file?.includes('moves.test.ts') && e.message.includes('above zero')), `the generated ledger test catches a quantity of 0 (${JSON.stringify(movesBroken.errors.map((e) => e.message))})`)
   writeFileSync(join(app, 'app', 'api', 'moves.ts'), movesApi)
@@ -588,6 +588,7 @@ async function entitySection() {
   ok(move.status === 200, `a ledger row is added (${JSON.stringify(move.body)})`)
   ok((await admin('PATCH', `/moves/${move.body.id}`, { qty: 5 })).status === 404 && (await admin('DELETE', `/moves/${move.body.id}`)).status === 404, 'PATCH and DELETE on a ledger row answer 404')
   ok((await admin('POST', '/moves', { qty: 0, productId: bolt.id })).status === 400, 'a ledger quantity of 0 answers 400')
+  ok((await admin('POST', '/moves', { qty: 9007199254740991, productId: bolt.id })).status === 400, 'a huge quantity answers 400, so sums cannot overflow')
 
   const names = await mgr('GET', '/users/names')
   ok(names.status === 200 && names.body.length >= 3 && names.body.every((u) => Object.keys(u).sort().join() === 'id,name'), `a manager gets the team's ids and names only (${JSON.stringify(names.body)})`)

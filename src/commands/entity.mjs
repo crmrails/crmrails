@@ -172,8 +172,9 @@ function dbFile(e) {
 function zodOf(f) {
   let base = {
     text: f.required ? 'z.string().trim().min(1)' : 'z.string().trim()',
-    int: 'z.number().int()',
-    money: 'z.number().int()',
+    // Bounded so that sums over many rows (stock balance, totals) stay exact in JS and never overflow SQLite.
+    int: 'z.number().int().min(-1_000_000_000).max(1_000_000_000)',
+    money: 'z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000)',
     date: 'z.coerce.date()',
     datetime: 'z.coerce.date()',
     bool: 'z.boolean()',
