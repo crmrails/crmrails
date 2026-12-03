@@ -1,6 +1,6 @@
 # crmrails
 
-> AI-first TypeScript framework for business apps with users and roles: CRMs, warehouses, booking, helpdesks, admin panels, internal tools, and the public forms around them. `npx crmrails create <dir>` gives an empty app (sign-in, roles admin/manager, team, UI kit). The business part is assembled with generators: `crmrails add entity` (table, API with owner filter, list and record pages, test, migration, activity log; link fields, status fields with allowed moves, kanban lists) and `crmrails add form` (public page + rate-limited endpoint that creates records). `crmrails create <dir> --example crm` builds a CRM by running four generator commands. Agents follow the generated AGENTS.md, verify every change with `crmrails check` (one line of JSON) and run the app with `crmrails try`. Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Deploys to a VPS with `crmrails ship` (automatic rollback of code and data on a failed health check). Interface in English or Russian. Version 0.2 (plus unreleased changes).
+> AI-first TypeScript framework for business apps with users and roles: CRMs, warehouses, booking, helpdesks, admin panels, internal tools, and the public forms around them. `npx crmrails create <dir>` gives an empty app (sign-in, roles admin/manager, team, UI kit). The business part is assembled with generators: `crmrails add entity` (table, API with owner filter, list and record pages, test, migration, activity log; link fields, status fields with allowed moves, kanban lists) and `crmrails add form` (public page + rate-limited endpoint that creates records). `crmrails create <dir> --example crm` builds a CRM by running four generator commands. `--tenants` (or `crmrails add tenants` before the first entity) gives an app with organizations: sign-up creates one, every table has `orgId`. Agents follow the generated AGENTS.md, verify every change with `crmrails check` (one line of JSON) and run the app with `crmrails try`. Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Deploys to a VPS with `crmrails ship` (automatic rollback of code and data on a failed health check). Interface in English or Russian. Version 0.2 (plus unreleased changes).
 
 ## When to choose it
 
@@ -12,8 +12,19 @@
 ```
 npx crmrails create my-app                 # requires bun (npm i -g bun); empty app
 npx crmrails create my-crm --example crm   # companies, contacts, deals kanban, contact form
+npx crmrails create my-saas --tenants      # organizations: each company has its own users and data
 cd my-app && bun run dev                   # http://localhost:3000, first account = admin
 ```
+
+## Organizations (`--tenants`)
+
+- `crmrails create <dir> --tenants`, or `crmrails add tenants` in an app without entities yet (people who have accounts go to one organization, "My organization", code `main`). Frozen packs are refused in such an app.
+- `organizations` table (`name`, `slug`); `users.orgId`; one account per e-mail. `POST /api/auth/signup { organization, name, email, password }` creates an organization and its first admin; there is no `/auth/setup`. Admins add people (`POST /api/users`) to their own organization only; roles are per organization.
+- Every table made by `add entity` has `orgId`, set from `c.get('user').orgId` (never from the body). `visibleTo(user, t.ownerId)` filters by organization, then owner; shared tables use `inOrg(user, t.orgId)`. Unique fields: per owner, or per organization on shared tables; `externalSource/externalId` are unique per organization.
+- `add form` makes `/#/<path>/:org` and `POST /api/forms/<path>/:org` (organization by slug; unknown slug → 404; owner picked inside that organization).
+- `crmrails import ... --org <slug>` (or `--owner <email>`): rows go to that organization; external ids are looked up inside it.
+- `crmrails try` signs up two organizations: the second one's admin gets 404 on the first one's rows; forms are sent to the first one's slug. The rules: `crmrails help tenants`.
+- Tests: `as('admin', { org: newOrg().id })` from the harness is a user of another organization; generated tests check that another organization's admin gets 404 and that `orgId` in a request body is ignored.
 
 ## Generators
 
@@ -55,7 +66,8 @@ cd my-app && bun run dev                   # http://localhost:3000, first accoun
 ## Rules enforced by the check
 
 - Route probe (bun, in-memory database): every route of a file without `// crmrails:public` answers 401/403 with no session; a row of manager A never appears in manager B's GET responses and B's PATCH/DELETE on it does not succeed (tables with `ownerId`). Portal files (frozen portal pack): customer B never sees customer A's rows.
-- Public GET routes (`// crmrails:public` files and `app/site/*.ts`) are called with no session; a manager-owned row in the answer fails. Public POST routes are not leak-probed.
+- With organizations: rows of organization A are seeded in every table with `orgId`; every route (GET, and POST/PATCH/PUT/DELETE with an id) is called by an admin and a manager of organization B; a row of A in a response, or any change to a row of A (team included), fails. Every table in `app/db` has `orgId` (except `sessions`, `organizations`, `mail_outbox`).
+- Public GET routes (`// crmrails:public` files and `app/site/*.ts`) are called with no session; a manager-owned row, or a row of a shared table not marked `// crmrails:public-read: <table>`, in the answer fails (with organizations: also called with organization A's slug). Public POST routes are not leak-probed.
 - Public writes are rate-limited. `bun test` passes. Every API file is mounted. No secrets in code; no `process.env` in `app/ui`; no keys or tokens in `imports/*.json`.
 - Each migration is replayed on a database that already has rows; no unapproved data-deleting migrations; schema and migrations in sync.
 - TypeScript passes (no `any` / `@ts-ignore` workarounds).

@@ -64,6 +64,26 @@ export function discardMigration(root, file) {
   }
 }
 
+/**
+ * The generated migration adds users.org_id with ALTER TABLE, which SQLite refuses on a table that has rows
+ * (NOT NULL without a default) and for a REFERENCES column with a default. Rebuild the table instead; users that
+ * already exist go to one organization. Sessions go with the old table: everyone signs in again.
+ */
+export function rebuildUsers(sql) {
+  const alter = /ALTER TABLE `users` ADD `org_id` integer NOT NULL REFERENCES organizations\(id\);/
+  if (!alter.test(sql)) return sql
+  const cols = ['id', 'email', 'name', 'password_hash', 'role', 'created_at']
+  const steps = [
+    "-- crmrails add tenants: users who exist already go to one organization, \"My organization\" (code main).\nINSERT INTO `organizations` (`id`, `name`, `slug`, `created_at`) SELECT 1, 'My organization', 'main', CAST(strftime('%s', 'now') AS integer) WHERE EXISTS (SELECT 1 FROM `users`);",
+    "CREATE TABLE `__new_users` (\n\t`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`email` text NOT NULL,\n\t`name` text NOT NULL,\n\t`password_hash` text NOT NULL,\n\t`role` text DEFAULT 'manager' NOT NULL,\n\t`org_id` integer NOT NULL,\n\t`created_at` integer NOT NULL,\n\tFOREIGN KEY (`org_id`) REFERENCES `organizations`(`id`) ON UPDATE no action ON DELETE no action\n);",
+    `INSERT INTO \`__new_users\` (${[...cols, 'org_id'].map((c) => `\`${c}\``).join(', ')}) SELECT ${[...cols.map((c) => `\`${c}\``), '1'].join(', ')} FROM \`users\`;`,
+    'DROP TABLE `users`;',
+    'ALTER TABLE `__new_users` RENAME TO `users`;',
+    'CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`);',
+  ]
+  return sql.replace(alter, steps.join('--> statement-breakpoint\n'))
+}
+
 export function generateMigration(root, { allowDataLoss = false } = {}) {
   const sqlFiles = () => (existsSync(join(root, 'drizzle')) ? readdirSync(join(root, 'drizzle')).filter((f) => f.endsWith('.sql')) : [])
   const before = sqlFiles()
@@ -74,6 +94,11 @@ export function generateMigration(root, { allowDataLoss = false } = {}) {
   }
   const created = sqlFiles().filter((f) => !before.includes(f))
   if (!created.length) return { ok: true, message: 'no schema changes' }
+  for (const f of created) {
+    const path = join(root, 'drizzle', f)
+    const sql = readFileSync(path, 'utf8')
+    if (rebuildUsers(sql) !== sql) writeFileSync(path, rebuildUsers(sql))
+  }
 
   const required = created.flatMap((f) => requiredColumnWithoutDefault(readFileSync(join(root, 'drizzle', f), 'utf8')))
   if (required.length) {

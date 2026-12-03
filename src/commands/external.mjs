@@ -10,7 +10,8 @@ import { generateMigration } from './db.mjs'
 
 export const EXTERNAL_COMMENT = "// Where the row came from (crmrails import): the source's name and the row's id there."
 export const EXTERNAL_COLUMNS = ["externalSource: text('external_source'),", "externalId: text('external_id'),"]
-export const externalIndex = (sql) => `uniqueIndex('${sql}_external').on(t.externalSource, t.externalId)`
+// In an app with organizations two organizations may import the same source ids: unique per organization.
+export const externalIndex = (sql, perOrg = false) => `uniqueIndex('${sql}_external').on(${perOrg ? 't.orgId, ' : ''}t.externalSource, t.externalId)`
 
 const BY_HAND = (name) =>
   `add these to the columns of ${name} by hand:\n    ${EXTERNAL_COMMENT}\n    ${EXTERNAL_COLUMNS.join('\n    ')}\n  and ${externalIndex('<sql name>')} to its indexes, then run bunx crmrails db`
@@ -67,13 +68,14 @@ export function addExternalToTable(text, name) {
   const objClose = objOpen < 0 ? -1 : matchClose(text, objOpen)
   if (!sql || objClose < 0) throw new Error(`could not read the table ${name}; ${BY_HAND(name)}`)
   if (/\bexternalId\s*:/.test(text.slice(objOpen, objClose))) return text
+  const perOrg = /\borgId\s*:/.test(text.slice(objOpen, objClose))
   text = appendItem(text, objOpen, objClose, `${EXTERNAL_COMMENT}\n${EXTERNAL_COLUMNS.join('\n')}`)
 
   // The third argument: (t) => [ ... ] gets one more index; without one it is added.
   const close = matchClose(text, open)
   const after = matchClose(text, text.indexOf('{', open)) + 1
   const rest = text.slice(after, close)
-  const idx = externalIndex(sql)
+  const idx = externalIndex(sql, perOrg)
   const arrow = rest.match(/^\s*,\s*\(\s*(\w+)\s*\)\s*=>\s*\[/)
   if (arrow) {
     if (arrow[1] !== 't') throw new Error(`the indexes of ${name} use "${arrow[1]}" instead of "t"; ${BY_HAND(name)}`)

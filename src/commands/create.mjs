@@ -6,11 +6,12 @@ import { renderAgents } from '../lib/packs.mjs'
 import { EXAMPLES, buildExample } from '../examples/index.mjs'
 import { hasBun, run } from '../lib/run.mjs'
 import { generateMigration } from './db.mjs'
+import { writeTenantFiles } from './tenants.mjs'
 
 export const LANGS = ['en', 'ru']
 
-export async function create(dir, { install = true, lang = 'en', example = null } = {}) {
-  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm]')
+export async function create(dir, { install = true, lang = 'en', example = null, tenants = false } = {}) {
+  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm] [--tenants]')
   if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')}`)
   if (example !== null && !EXAMPLES[example]) throw new Error(`--example ${example}: examples are ${Object.keys(EXAMPLES).join(', ')}`)
   const root = resolve(dir)
@@ -27,9 +28,10 @@ export async function create(dir, { install = true, lang = 'en', example = null 
   writeJSON(pkgPath, pkg)
 
   if (lang !== 'en') setLanguage(root, lang)
-  saveConfig(root, { version: VERSION, lang, packs: [], entities: {} })
+  if (tenants) writeTenantFiles(root)
+  saveConfig(root, { version: VERSION, lang, packs: [], entities: {}, ...(tenants ? { tenants: true } : {}) })
   renderAgents(root)
-  const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''}): sign-in, roles, team${example ? '' : '; no business tables yet'}`]
+  const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''}): ${tenants ? 'organizations (sign-up creates one and its admin), roles, team' : 'sign-in, roles, team'}${example ? '' : '; no business tables yet'}`]
   // The example is built by the same generators an agent runs; their commands are listed in AGENTS.md.
   if (example) lines.push(...(await buildExample(root, example, lang)))
 
@@ -54,7 +56,7 @@ export async function create(dir, { install = true, lang = 'en', example = null 
   const mig = generateMigration(root)
   if (!mig.ok) lines.push(`migration: ${mig.message}`)
 
-  lines.push(`next: cd ${dir} && bun run dev (http://localhost:3000, the first account is admin). Agents: read AGENTS.md`)
+  lines.push(`next: cd ${dir} && bun run dev (http://localhost:3000, ${tenants ? 'sign up to create an organization' : 'the first account is admin'}). Agents: read AGENTS.md`)
   console.log(lines.join('\n'))
   return 0
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|tenants runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -115,6 +115,7 @@ try {
   if (runs('i18n')) await i18nSection()
   if (runs('import')) await importSection()
   if (runs('try')) await trySection()
+  if (runs('tenants')) await tenantsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -143,7 +144,7 @@ async function mainSection() {
   const pages = readdirSync(join(app, 'app', 'ui', 'pages')).sort().join()
   ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Home.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages (${tables}; ${pages})`)
   const agents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
-  ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain rules`)
+  ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm|orgId|help tenants/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain or organization rules`)
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
   const helpBad = spawnSync('node', [CLI, 'help', 'nope'], { encoding: 'utf8' })
   ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help deploy|import|public|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
@@ -1086,4 +1087,203 @@ async function trySection() {
   ok(drift.status === 1 && drift.stdout.includes('run bunx crmrails db'), `try names crmrails db when a column has no migration (${drift.stdout.trim().split('\n').slice(-3).join(' | ')})`)
   writeFileSync(clientsDb, clientsDbOriginal)
   ok(tcli('try').status === 0, 'try passes again once everything is put back')
+}
+
+// ---- organizations: create --tenants, isolation over HTTP, the probe as another organization, forms by slug, import, add tenants, ship ----
+async function tenantsSection() {
+  const base = join(work, 'ten')
+  mkdirSync(base, { recursive: true })
+  const tapp = join(base, 'app')
+  const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
+  const checkOf = (r = tcli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`))
+
+  ok(spawnSync('node', [CLI, 'create', 'app', '--tenants'], { cwd: base, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(tapp, 'crmrails.json'), 'utf8')).tenants === true, 'create --tenants')
+  const agents = readFileSync(join(tapp, 'AGENTS.md'), 'utf8')
+  spawnSync('node', [CLI, 'create', 'plain', '--no-install'], { cwd: base, encoding: 'utf8' })
+  const fresh = readFileSync(join(base, 'plain', 'AGENTS.md'), 'utf8').replace(/<!-- crmrails:end -->[\s\S]*/, '')
+  const extra = agents.replace(/<!-- crmrails:end -->[\s\S]*/, '').split('\n').filter((l) => !fresh.split('\n').includes(l))
+  ok(extra.length === 1 && extra[0].includes('bunx crmrails help tenants') && !agents.includes('{{tenants}}') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 300, `AGENTS.md of a tenant app has one more line, pointing to crmrails help tenants (${Buffer.byteLength(agents)} bytes; ${JSON.stringify(extra)})`)
+  const helpTenants = tcli('help', 'tenants')
+  ok(helpTenants.status === 0 && ['inOrg', 'orgId', '--org', 'newOrg()'].every((x) => helpTenants.stdout.includes(x)), 'crmrails help tenants prints the organization rules')
+  const adds = [
+    tcli('add', 'entity', 'contacts', 'name:text:required', 'email:email', 'notes:text', '--external'),
+    tcli('add', 'entity', 'cars', 'make:text:required', '--parent', 'contacts'),
+    tcli('add', 'entity', 'tools', 'title:text:required', 'sku:text:unique', '--shared'),
+    tcli('add', 'form', 'contacts', 'name', 'email', '--path', 'contact-us', '--title', 'Contact us'),
+  ]
+  ok(adds.every((r) => r.status === 0) && readFileSync(join(tapp, 'app', 'db', 'tools.ts'), 'utf8').includes('orgId: integer(') && readFileSync(join(tapp, 'app', 'api', 'tools.ts'), 'utf8').includes('inOrg(user, tools.orgId)'), `add entity / add form in a tenant app write orgId and inOrg (${adds.map((r) => r.stderr.trim()).join(' ')})`)
+  ok(adds[2].stdout.includes('inside one organization') && adds[2].stdout.includes('orgId comes from the session') && adds[3].stdout.includes('POST /api/forms/contact-us/<slug>'), `the summaries say where organizations come in (${adds[2].stdout.split('\n')[0]} | ${adds[3].stdout.split('\n')[0]})`)
+  const green = checkOf()
+  ok(green.ok && ['contacts', 'cars', 'tools', 'activities'].every((t) => green.probe.orgSeeded?.includes(t)) && green.tests.failed === 0, `a tenant app passes check; the probe seeded organization A in every table (${JSON.stringify({ errors: green.errors, probe: green.probe, tests: green.tests })})`)
+  ok(tcli('add', 'crm', '--frozen').status !== 0, 'frozen packs are refused in a tenant app')
+
+  // crmrails try with two organizations.
+  const tried = tcli('try')
+  ok(
+    tried.status === 0 && tried.stdout.includes("another organization's admin") && ['team', 'contacts', 'cars', 'tools', 'activity', 'form /#/contact-us/<slug>', 'pages'].every((n) => tried.stdout.includes(`✓ ${n}: `)) && tried.stdout.trim().endsWith('all passed') && !existsSync(join(tapp, 'data.db')),
+    `try passes in a tenant app with two organizations (${tried.stdout.trim()})`,
+  )
+  const toolsApiTry = join(tapp, 'app', 'api', 'tools.ts')
+  const toolsBeforeTry = edit(toolsApiTry, '      .where(inOrg(user, tools.orgId))\n', '')
+  const triedLeak = tcli('try')
+  ok(triedLeak.status === 1 && triedLeak.stdout.includes('✗ tools:') && triedLeak.stdout.includes("GET /api/tools as another organization's admin: lists a row of another organization") && triedLeak.stdout.includes('inOrg(user, tools.orgId)'), `try fails on a shared list without inOrg, and says where (${triedLeak.stdout.trim()})`)
+  writeFileSync(toolsApiTry, toolsBeforeTry)
+
+  // The visitor probe in a tenant app: a public GET by organization slug that hands out a shared table.
+  const dumpFile = join(tapp, 'app', 'api', 'tooldump.ts')
+  writeFileSync(
+    dumpFile,
+    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { organizations, tools } from '../db/schema'\nexport const toolDumpRoutes = new Hono().get('/:org', (c) =>\n  c.json(db.select({ title: tools.title }).from(tools).innerJoin(organizations, eq(organizations.id, tools.orgId)).where(eq(organizations.slug, c.req.param('org'))).all()),\n)\n",
+  )
+  const indexFile = join(tapp, 'app', 'api', 'index.ts')
+  const indexOriginal = readFileSync(indexFile, 'utf8')
+  writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { toolDumpRoutes } from './tooldump'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/tooldump', toolDumpRoutes)\n  // crmrails:routes"))
+  const sharedLeak = checkOf()
+  ok(sharedLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/tooldump.ts' && e.message.includes('tools') && e.fix.includes('crmrails:public-read: tools')), `a public GET by organization slug returning a shared table is flagged (${brief(sharedLeak)})`)
+  const toolsDb = join(tapp, 'app', 'db', 'tools.ts')
+  const toolsDbOriginal = readFileSync(toolsDb, 'utf8')
+  writeFileSync(toolsDb, '// crmrails:public-read: tools\n' + toolsDbOriginal)
+  const marked = checkOf()
+  ok(!marked.errors.some((e) => e.file === 'app/api/tooldump.ts') && marked.probe.orgSeeded?.includes('tools'), `marking it public-read clears it; tools are still watched across organizations (${brief(marked)})`)
+  writeFileSync(toolsDb, toolsDbOriginal)
+  writeFileSync(indexFile, indexOriginal)
+  rmSync(dumpFile)
+
+  // Two organizations over HTTP.
+  const TPORT = await freePort()
+  await startServer({}, { cwd: tapp, port: TPORT })
+  let slugA, slugB
+  try {
+    const a = session(TPORT)
+    const b = session(TPORT)
+    const am = session(TPORT)
+    const anonT = session(TPORT)
+    ok((await a('POST', '/auth/signup', { organization: 'Acme', name: 'Ann', email: 'ann@acme.test', password: 'secret123' })).status === 200, 'sign-up creates organization Acme and signs its admin in')
+    ok((await b('POST', '/auth/signup', { organization: 'Acme', name: 'Bob', email: 'bob@other.test', password: 'secret123' })).status === 200, 'a second sign-up with the same organization name creates another organization')
+    const meA = (await a('GET', '/auth/me')).body
+    const meB = (await b('GET', '/auth/me')).body
+    slugA = meA.organization?.slug
+    slugB = meB.organization?.slug
+    ok(meA.user.role === 'admin' && meB.user.role === 'admin' && meA.user.orgId !== meB.user.orgId && slugA === 'acme' && slugB === 'acme-2', `each sign-up made a new organization with its own admin (${JSON.stringify({ a: meA.organization, b: meB.organization })})`)
+    ok((await b('POST', '/auth/signup', { organization: 'X', name: 'Ann again', email: 'ann@acme.test', password: 'secret123' })).status === 409, 'an e-mail already used cannot sign up again')
+
+    const invited = await a('POST', '/users', { email: 'max@acme.test', name: 'Max', password: 'secret123', role: 'manager', orgId: meB.user.orgId })
+    ok(invited.status === 200, `an admin adds a person (${JSON.stringify(invited.body)})`)
+    await am('POST', '/auth/login', { email: 'max@acme.test', password: 'secret123' })
+    const maxMe = (await am('GET', '/auth/me')).body
+    const teamB = (await b('GET', '/users')).body
+    ok(maxMe.user?.orgId === meA.user.orgId && !teamB.some((u) => u.email === 'max@acme.test'), `an admin cannot invite into another organization: orgId in the body is ignored (${JSON.stringify({ max: maxMe.user, teamB })})`)
+    ok((await b('DELETE', `/users/${maxMe.user.id}`)).status === 404 && (await am('GET', '/auth/me')).body.user?.id === maxMe.user.id, "an admin cannot remove a person of another organization")
+    ok((await b('GET', '/users/names')).body.every((u) => u.name === 'Bob'), "the team names of one organization only")
+
+    const contact = (await a('POST', '/contacts', { name: 'Olga' })).body
+    const tool = (await a('POST', '/tools', { title: 'Drill', sku: 'D-1', orgId: meB.user.orgId })).body
+    ok(contact.orgId === meA.user.orgId && tool.orgId === meA.user.orgId, `rows get the organization of the session, not of the body (${JSON.stringify({ contact, tool })})`)
+    ok((await b('GET', '/contacts')).body.length === 0 && (await b('GET', `/contacts/${contact.id}`)).status === 404, "the admin of another organization does not see the contact")
+    ok((await b('PATCH', `/contacts/${contact.id}`, { name: 'Taken' })).status === 404 && (await b('DELETE', `/contacts/${contact.id}`)).status === 404, 'nor edits or deletes it')
+    ok((await b('GET', '/tools')).body.length === 0 && (await b('PATCH', `/tools/${tool.id}`, { title: 'Mine' })).status === 404, 'shared rows stay inside their organization too')
+    ok((await b('POST', '/tools', { title: 'Drill', sku: 'D-1' })).status === 200, 'a unique value on a shared table is unique per organization')
+    ok((await b('POST', '/cars', { make: 'Lada', contactId: contact.id })).status === 404, "nobody links a row to another organization's contact")
+    ok((await am('GET', '/tools')).body.some((t) => t.id === tool.id), 'a manager of the same organization sees the shared row')
+    ok(!(await b('GET', '/activity')).body.some((x) => x.entity === 'contact'), "the activity log shows one organization's changes")
+
+    ok((await anonT('POST', `/forms/contact-us/${slugA}`, { name: 'Visitor' })).body.ok === true, 'a public form names its organization in the path')
+    ok((await a('GET', '/contacts')).body.some((c) => c.name === 'Visitor') && !(await b('GET', '/contacts')).body.some((c) => c.name === 'Visitor'), 'the visitor became a contact of that organization only')
+    ok((await anonT('POST', '/forms/contact-us/no-such-org', { name: 'Lost' })).status === 404, 'a form with an unknown organization answers 404')
+  } finally {
+    await stopServer()
+  }
+
+  // The probe as another organization: a removed organization filter fails the check.
+  const toolsApi = join(tapp, 'app', 'api', 'tools.ts')
+  const toolsOriginal = edit(toolsApi, '      .where(inOrg(user, tools.orgId))\n', '')
+  const noOrgList = checkOf()
+  ok(noOrgList.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/tools.ts' && e.message.includes('GET /tools returned a row of another organization') && e.fix.includes('inOrg(c.get("user"), tools.orgId)')), `a shared list without inOrg is flagged (${brief(noOrgList)})`)
+  writeFileSync(toolsApi, toolsOriginal)
+  const ownedPath = join(tapp, 'app', 'api', '_owned.ts')
+  const ownedOriginal = edit(ownedPath, "return and(inOrg(user, orgColumnOf(ownerColumn)), user.role === 'admin'", "return and(user.role === 'admin'")
+  const noOrgOwned = checkOf()
+  ok(noOrgOwned.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/contacts.ts' && e.message.includes('to an admin of that organization')) && noOrgOwned.errors.some((e) => e.check === 'tenants' && /PATCH|DELETE/.test(e.message)), `visibleTo without the organization: the other organization's admin sees and changes rows (${brief(noOrgOwned)})`)
+  writeFileSync(ownedPath, ownedOriginal)
+  const usersApi = join(tapp, 'app', 'api', 'users.ts')
+  const usersOriginal = edit(usersApi, ".from(users).where(inOrg(c.get('user'), users.orgId)).orderBy(users.name)", '.from(users).orderBy(users.name)')
+  const namesLeak = checkOf()
+  ok(namesLeak.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/users.ts' && e.message.includes('/users/names')), `team names of another organization are flagged (${brief(namesLeak)})`)
+  writeFileSync(usersApi, usersOriginal)
+  const deletePath = edit(usersApi, ".where(and(eq(users.id, id), inOrg(c.get('user'), users.orgId)))", '.where(eq(users.id, id))')
+  const deleteLeak = checkOf()
+  ok(deleteLeak.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/users.ts' && e.message.startsWith('DELETE /users/:id changed a row of another organization')), `removing a person of another organization is flagged (${brief(deleteLeak)})`)
+  writeFileSync(usersApi, deletePath)
+  writeFileSync(join(tapp, 'app', 'db', 'notes.ts'), "import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core'\n\nexport const notes = sqliteTable('notes', {\n  id: integer('id').primaryKey({ autoIncrement: true }),\n  body: text('body').notNull(),\n})\n")
+  const noOrgTable = checkOf()
+  ok(noOrgTable.errors.some((e) => e.check === 'tenants' && e.file === 'app/db/notes.ts' && e.line === 3 && e.message.includes('no orgId')), `a table without orgId fails the check (${brief(noOrgTable)})`)
+  rmSync(join(tapp, 'app', 'db', 'notes.ts'))
+  const back = checkOf()
+  ok(back.ok, `putting the filters back makes check green (${brief(back)})`)
+
+  // Import: rows go to the organization named by --org; the same source ids in two organizations are two rows.
+  mkdirSync(join(tapp, 'data'), { recursive: true })
+  writeFileSync(join(tapp, 'data', 'people.csv'), 'id,name,email\n1,Olga Import,olga@example.com\n2,Ivan Import,ivan@example.com\n')
+  const noOrg = lastJson(tcli('import', 'contacts', 'data/people.csv').stdout)
+  ok(noOrg.ok === false && noOrg.error.includes('--org'), `import in a tenant app asks for --org (${noOrg.error})`)
+  const intoA = lastJson(tcli('import', 'contacts', 'data/people.csv', '--org', slugA).stdout)
+  const intoB = lastJson(tcli('import', 'contacts', 'data/people.csv', '--org', slugB).stdout)
+  const againA = lastJson(tcli('import', 'contacts', 'data/people.csv', '--org', slugA).stdout)
+  const rows = sqlite(join(tapp, 'data.db'), "(db) => db.query(\"SELECT c.org_id AS org, u.org_id AS ownerOrg FROM contacts c JOIN users u ON u.id = c.owner_id WHERE c.external_id IS NOT NULL\").all()")
+  ok(intoA.created === 2 && intoB.created === 2 && againA.unchanged === 2 && rows.length === 4 && rows.every((r) => r.org === r.ownerOrg), `import --org writes into that organization, owned by its admin; ids are per organization (${JSON.stringify({ intoA: intoA.created, intoB: intoB.created, againA: againA.unchanged, rows })})`)
+
+  // Ship a tenant app to a local folder: the deploy, the health check and sign-up on the live app.
+  const srv = join(base, 'srv')
+  const SPORT = await freePort()
+  try {
+    ok(tcli('ship', 'init', `local:${srv}`, '--port', String(SPORT)).status === 0, 'ship init for the tenant app')
+    const shipped = lastJson(tcli('ship').stdout)
+    const live = session(SPORT)
+    ok(shipped.ok && (await live('POST', '/auth/signup', { organization: 'Live', name: 'L', email: 'l@live.test', password: 'secret123' })).status === 200, `ship deploys the tenant app; sign-up works on it (${JSON.stringify(shipped).slice(0, 300)})`)
+  } finally {
+    spawnSync(join(srv, 'bin', 'svc'), ['stop'])
+  }
+
+  // add tenants on an existing app: the user who exists goes to one organization; with entities it is refused.
+  const old = join(base, 'old')
+  const ocli = (...args) => spawnSync('node', [CLI, ...args], { cwd: old, encoding: 'utf8' })
+  ok(spawnSync('node', [CLI, 'create', 'old'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app without organizations')
+  const OPORT = await freePort()
+  await startServer({}, { cwd: old, port: OPORT })
+  await session(OPORT)('POST', '/auth/setup', { email: 'first@old.test', password: 'secret123', name: 'First' })
+  await stopServer()
+  const added = ocli('add', 'tenants')
+  ok(added.status === 0 && added.stdout.includes('migration: created') && JSON.parse(readFileSync(join(old, 'crmrails.json'), 'utf8')).tenants && readFileSync(join(old, 'AGENTS.md'), 'utf8').includes('bunx crmrails help tenants'), `add tenants on an existing app (${(added.stderr || added.stdout).trim().slice(0, 300)})`)
+  const oldCheck = JSON.parse(ocli('check').stdout)
+  ok(oldCheck.ok, `the app passes check after add tenants; the migration replays on data (${JSON.stringify(oldCheck.errors)})`)
+  await startServer({}, { cwd: old, port: OPORT })
+  try {
+    const first = session(OPORT)
+    await first('POST', '/auth/login', { email: 'first@old.test', password: 'secret123' })
+    const me = (await first('GET', '/auth/me')).body
+    ok(me.user?.role === 'admin' && me.organization?.slug === 'main', `the existing admin is the admin of "My organization" (${JSON.stringify(me)})`)
+    ok((await session(OPORT)('POST', '/auth/signup', { organization: 'New Co', name: 'N', email: 'n@new.test', password: 'secret123' })).status === 200, 'sign-up works after add tenants')
+  } finally {
+    await stopServer()
+  }
+  ok(ocli('add', 'entity', 'notes', 'body:text:required').status === 0 && JSON.parse(ocli('check').stdout).ok, 'add entity after add tenants is green')
+  const late = join(base, 'late')
+  spawnSync('node', [CLI, 'create', 'late'], { cwd: base, encoding: 'utf8' })
+  spawnSync('node', [CLI, 'add', 'entity', 'contacts', 'name:text:required'], { cwd: late, encoding: 'utf8' })
+  const refused = spawnSync('node', [CLI, 'add', 'tenants'], { cwd: late, encoding: 'utf8' })
+  ok(refused.status !== 0 && refused.stderr.includes('without entities') && !JSON.parse(readFileSync(join(late, 'crmrails.json'), 'utf8')).tenants, `add tenants is refused once entities exist (${refused.stderr.trim()})`)
+
+  // The crm example built in a tenant app, in Russian: every generator in tenant mode, translated.
+  const made = spawnSync('node', [CLI, 'create', 'crm', '--tenants', '--example', 'crm', '--lang', 'ru'], { cwd: base, encoding: 'utf8' })
+  const crmCheck = made.status === 0 ? JSON.parse(spawnSync('node', [CLI, 'check'], { cwd: join(base, 'crm'), encoding: 'utf8' }).stdout) : { ok: false, errors: [made.stderr], warnings: [] }
+  ok(crmCheck.ok && crmCheck.tests.failed === 0 && ['companies', 'contacts', 'deals'].every((t) => crmCheck.probe.orgSeeded?.includes(t)) && !crmCheck.warnings.some((w) => w.check === 'i18n'), `create --tenants --example crm --lang ru passes check (${JSON.stringify({ errors: crmCheck.errors, warnings: crmCheck.warnings?.slice(0, 3) })})`)
+  const crmTry = spawnSync('node', [CLI, 'try'], { cwd: join(base, 'crm'), encoding: 'utf8' })
+  ok(crmTry.status === 0 && crmTry.stdout.trim().endsWith('all passed'), `try passes on the tenant crm example (${crmTry.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
 }
