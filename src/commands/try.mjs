@@ -2,7 +2,8 @@
 // Starts `bun server.ts` on a free port with a temporary database (data.db is never touched), signs up an admin,
 // adds managers A and B, and for every entity made by `crmrails add entity`: A creates, lists, reads, updates and
 // deletes a row; the admin reads it; B is refused it (404 on owned rows, 403 on edits of shared ones) and cannot
-// link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor.
+// link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor; every
+// booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel.
 // The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
 // "all passed" or "N failed"; exit code 1 on a failure.
 import { spawn, spawnSync } from 'node:child_process'
@@ -298,6 +299,56 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (form.also && (await all(form.also)).length !== alsoBefore + 1) problems.push(`after the send the admin sees no new ${form.also}`)
       }
       report(`form /#/${path}`, problems, `a visitor sends it; a new ${singularOf(form.entity)}${form.also ? ` and ${singularOf(form.also)}` : ''} appear for the team`)
+    }
+
+    // ---- bookings (crmrails add booking) ----
+    for (const [plural, bk] of Object.entries(config.bookings ?? {})) {
+      const problems = []
+      const name = `booking /#/${bk.path}`
+      const res = rowsOfA.get(bk.resource)
+      const svc = bk.service ? rowsOfA.get(bk.service) : null
+      if (!res || (bk.service && !svc)) {
+        report(name, [], '', `it needs a ${bk.resource}${bk.service ? ` and a ${bk.service}` : ''} row, and that entity failed above`)
+        continue
+      }
+      const rKey = `${entities[bk.resource]?.singular ?? singularOf(bk.resource)}Id`
+      const sKey = bk.service ? `${entities[bk.service]?.singular ?? singularOf(bk.service)}Id` : null
+      const ids = { [rKey]: res.id, ...(sKey ? { [sKey]: svc.id } : {}) }
+      const pub = `/book/${bk.path}`
+      const week = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, opens: '09:00', closes: '18:00' }))
+      want(problems, await admin('PUT', `/${plural}/hours/${res.id}`, { hours: week }), 200)
+      want(problems, await A('PUT', `/${plural}/hours/${res.id}`, { hours: [] }), 403)
+      const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10)
+      const options = await anon('GET', `${pub}/options`)
+      if (want(problems, options, 200) && !options.body?.[bk.resource]?.some?.((r) => r.id === res.id)) problems.push(`${shown(options)}: ${bk.resource} row ${res.id} is not offered`)
+      const slotsUrl = `${pub}/slots?${new URLSearchParams({ date, ...Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, String(v)])) })}`
+      const before = await anon('GET', slotsUrl)
+      const first = before.body?.slots?.[0]
+      if (!want(problems, before, 200) || !first) {
+        if (before.status === 200) problems.push(`${shown(before)}: no free time on ${date} although the ${singularOf(bk.resource)} works 09:00-18:00 every day`)
+        report(name, problems)
+        continue
+      }
+      const visit = (who, phone) => ({ ...ids, startsAt: first.startsAt, name: who, phone })
+      const race = await Promise.all([anon('POST', pub, visit('Try Racer One', '+1 555 0101')), anon('POST', pub, visit('Try Racer Two', '+1 555 0102'))])
+      const codes = race.map((r) => r.status).sort()
+      if (codes.join() !== '200,409') problems.push(`two visitors POST ${pub} for ${first.startsAt} at once: answered ${codes.join(' and ')}, expected 200 and 409 (app/api/_${plural}.ts: the overlap check and the insert in one transaction)`)
+      const after = await anon('GET', slotsUrl)
+      if (want(problems, after, 200)) {
+        const text = JSON.stringify(after.body)
+        if (/Try Racer|555 010/.test(text)) problems.push(`${shown(after)}: shows a client's name or phone to visitors`)
+        if (after.body?.slots?.some((x) => x.startsAt === first.startsAt)) problems.push(`${shown(after)}: still offers the booked ${first.time}`)
+      }
+      want(problems, await anon('GET', `/${plural}?date=${date}`), 401)
+      const day = await A('GET', `/${plural}?date=${date}`)
+      const booking = want(problems, day, 200) && day.body?.[plural]?.find?.((x) => x.startsAt === first.startsAt && x.status !== 'cancelled')
+      if (day.status === 200 && !booking) problems.push(`${shown(day)}: the visitor's booking at ${first.time} is not in the day`)
+      if (booking) {
+        want(problems, await A('PATCH', `/${plural}/${booking.id}`, { status: 'cancelled' }), 200)
+        const freed = await anon('GET', slotsUrl)
+        if (want(problems, freed, 200) && !freed.body?.slots?.some((x) => x.startsAt === first.startsAt)) problems.push(`${shown(freed)}: the cancelled ${first.time} is not free again`)
+      }
+      report(name, problems, 'the admin sets hours (a manager gets 403); two visitors race for one slot: 200 and 409; free times carry no names or phones; staff see the booking and cancel it, the time is free again; signed-out 401')
     }
 
     // ---- pages ----

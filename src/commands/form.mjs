@@ -7,9 +7,11 @@ import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { ensureActivity, labelOf, lit, localeKeys, sampleOf, tr, used } from './entity.mjs'
+import { publicReadTables } from './booking.mjs'
 
 const USAGE = `usage: crmrails add form <plural> [field ...] [--path <url>] [--title <label>] [--also <plural>] [--assign first-admin|round-robin]
-  fields: which fields of <plural> visitors fill in (default: all its text, email, number, date and choice fields)
+  fields: which fields of <plural> visitors fill in (default: all its text, email, number, date and choice fields,
+          and links to tables marked // crmrails:public-read, which visitors pick from a list)
   --also <plural>: also create one row of that entity, linked to the new row (e.g. a lead deal for a new contact)
   example: crmrails add form contacts name email phone --path contact-us --title "Contact us" --also deals`
 
@@ -42,16 +44,35 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
   if (!entity) throw new Error(`add form works on entities made by crmrails add entity; "${opts.plural}" is not one (have: ${Object.keys(config.entities ?? {}).join(', ') || 'none'})`)
   if (entity.ledger) throw new Error(`${opts.plural} is a ledger; a public form on it is not generated`)
   if (entity.parent) throw new Error(`${opts.plural} needs a ${entity.parent} row (--parent); a visitor cannot pick one, so no form is generated`)
-  const blocking = entity.fields.filter((f) => f.type === 'ref' && f.required)
-  if (blocking.length) throw new Error(`${opts.plural} has a required link (${blocking.map((f) => f.name).join(', ')}); a visitor cannot pick one`)
+  // A link a visitor may pick: to a shared entity whose table the app marks public-read (visitors may see its names).
+  const open = publicReadTables(root)
+  const whyNot = (f) => {
+    const target = config.entities?.[f.ref]
+    if (target && !target.shared) return `${f.ref} rows belong to managers; a visitor cannot pick one`
+    if (!open.has(f.ref) && !open.has(f.ref.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase())) {
+      return `visitors cannot see ${f.ref}. If the user agrees strangers may see their names, add // crmrails:public-read: ${f.ref} to its app/db file; otherwise make the link optional`
+    }
+    if (!target?.label) return `${f.ref} has no text field to show in the list`
+    return null
+  }
+  for (const f of entity.fields.filter((f) => f.type === 'ref' && f.required)) {
+    const why = whyNot(f)
+    if (why) throw new Error(`${opts.plural} has a required link ${f.name} to ${f.ref}: ${why}`)
+  }
+  const pickable = (f) => f.type === 'ref' && !whyNot(f)
   const fields = opts.names.length
     ? opts.names.map((n) => {
         const f = entity.fields.find((x) => x.name === n)
         if (!f) throw new Error(`${opts.plural} has no field "${n}" (fields: ${entity.fields.map((x) => x.name).join(', ')})`)
-        if (!FORM_TYPES.has(f.type)) throw new Error(`"${n}" is a ${f.type} field; a visitor cannot fill it in`)
+        if (f.type === 'ref' && !pickable(f)) throw new Error(`"${n}" links to ${f.ref}: ${whyNot(f)}`)
+        if (!FORM_TYPES.has(f.type) && f.type !== 'ref') throw new Error(`"${n}" is a ${f.type} field; a visitor cannot fill it in`)
         return f
       })
-    : entity.fields.filter((f) => FORM_TYPES.has(f.type))
+    : entity.fields.filter((f) => FORM_TYPES.has(f.type) || pickable(f))
+  // The lists visitors pick links from: id and the label column only.
+  const picks = fields
+    .filter((f) => f.type === 'ref')
+    .map((f) => ({ ...f, table: f.ref, label: config.entities[f.ref].label, singular: config.entities[f.ref].singular }))
   const missing = entity.fields.filter((f) => f.required && f.type !== 'status' && f.type !== 'bool' && !fields.includes(f))
   if (missing.length) throw new Error(`${missing.map((f) => f.name).join(', ')} ${missing.length > 1 ? 'are' : 'is'} required; add ${missing.length > 1 ? 'them' : 'it'} to the form`)
   const singular = entity.singular
@@ -95,6 +116,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
       datetime: 'z.coerce.date()',
       enum: `z.enum(${constOf(singular, f)})`,
       bool: 'z.boolean()',
+      ref: 'z.number().int()',
     }[f.type]
     return f.required ? base : `${base}.nullable().optional()`
   }
@@ -104,9 +126,23 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
   A.push(`  website: z.string().optional(), // honeypot: hidden in the page, only bots fill it`)
   A.push(`})`)
   A.push('')
-  A.push(`export const ${router} = new Hono().post('/', rateLimit({ max: 5, windowSec: 600 }), body(form), (c) => {`)
+  if (picks.length) {
+    A.push(`export const ${router} = new Hono()`)
+    A.push(`  // What visitors pick from: id and name only (${picks.map((p) => p.table).join(', ')} marked crmrails:public-read in app/db)`)
+    A.push(`  .get('/options', (c) =>`)
+    A.push(`    c.json({`)
+    for (const p of picks) A.push(`      ${p.name}: db.select({ id: ${p.table}.id, name: ${p.table}.${p.label} }).from(${p.table}).orderBy(asc(${p.table}.id)).all(),`)
+    A.push(`    }),`)
+    A.push(`  )`)
+  }
+  if (picks.length) A.push(`  .post('/', rateLimit({ max: 5, windowSec: 600 }), body(form), (c) => {`)
+  else A.push(`export const ${router} = new Hono().post('/', rateLimit({ max: 5, windowSec: 600 }), body(form), (c) => {`)
   A.push(`  const { website, ...data } = c.req.valid('json')`)
   A.push(`  if (website) return c.json({ ok: true }) // a bot: pretend success, store nothing`)
+  for (const p of picks) {
+    const has = `db.select({ id: ${p.table}.id }).from(${p.table}).where(eq(${p.table}.id, data.${p.key})).get()`
+    A.push(`  if (${p.required ? '' : `data.${p.key} != null && `}!${has}) throw new HTTPException(400, { message: 'pick a ${p.singular} from the list' })`)
+  }
   A.push(`  if (!db.select({ id: users.id }).from(users).get()) return c.json({ ok: false })`)
   A.push(`  const owner = pickAssignee(assignMode(process.env.FORM_ASSIGN, '${opts.assign}'), { ownerColumn: ${opts.plural}.${ownerKey} })`)
   A.push(`  db.transaction((tx) => {`)
@@ -135,9 +171,10 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
     `// Owner: FORM_ASSIGN = first-admin | round-robin (app/api/_assign.ts), '${opts.assign}' when unset. Rate-limited per IP;`,
     `// answers { ok } only, so a visitor never reads data back.`,
     `import { Hono } from 'hono'`,
+    ...(picks.length ? [`import { HTTPException } from 'hono/http-exception'`, `import { asc, eq } from 'drizzle-orm'`] : []),
     `import { z } from 'zod'`,
     `import { db } from '../db/client'`,
-    `import { ${[opts.plural, ...(also ? [also.plural] : []), 'users', ...enums].join(', ')} } from '../db/schema'`,
+    `import { ${[...new Set([opts.plural, ...(also ? [also.plural] : []), 'users', ...picks.map((p) => p.table), ...enums])].join(', ')} } from '../db/schema'`,
     `import { assignMode, pickAssignee } from './_assign'`,
     `import { rateLimit } from './_guard'`,
     `import { body } from './_validate'`,
@@ -146,6 +183,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
 
   // ---- page
   const init = fields.map((f) => (f.type === 'bool' ? `${f.name}: false` : f.type === 'enum' ? `${f.name}: ${f.required ? `${constOf(singular, f)}[0]` : "''"} as string` : `${f.name}: ''`))
+  const pickOf = (f) => picks.find((p) => p.key === f.key)
   const json = fields.map((f) => {
     const k = `f.${f.name}`
     const v = {
@@ -157,6 +195,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
       datetime: f.required ? `new Date(${k}).toISOString()` : `${k} ? new Date(${k}).toISOString() : null`,
       enum: f.required ? `${k} as (typeof ${constOf(singular, f)})[number]` : `(${k} || null) as (typeof ${constOf(singular, f)})[number] | null`,
       bool: k,
+      ref: f.required ? `Number(${k})` : `${k} ? Number(${k}) : null`,
     }[f.type]
     return `${f.key}: ${v}`
   })
@@ -165,6 +204,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
     let input
     if (f.type === 'bool') input = `<input type="checkbox" checked={form.${f.name}} onChange={(e) => setForm({ ...form, ${f.name}: e.target.checked })} />`
     else if (f.type === 'enum') input = `<Select value={form.${f.name}} onChange={set('${f.name}')} options={[${f.required ? '' : "{ value: '', label: '—' }, "}...${constOf(singular, f)}.map((v) => ({ value: v, label: t(v) }))]} />`
+    else if (pickOf(f)) input = `<Select value={form.${f.name}} onChange={set('${f.name}')}${req} options={[{ value: '', label: '—' }, ...(options.data?.${f.name} ?? []).map((o) => ({ value: o.id, label: String(o.name ?? '#' + o.id) }))]} />`
     else {
       const type = { text: '', email: ' type="email"', int: ' type="number" step="1"', money: ' type="number" step="0.01" min="0"', date: ' type="date"', datetime: ' type="datetime-local"' }[f.type]
       input = `<Input${type} value={form.${f.name}} onChange={set('${f.name}')}${req} />`
@@ -175,6 +215,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
   P.push(`const empty = { ${[...init, "website: ''"].join(', ')} }`)
   P.push('')
   P.push(`export function ${Comp}() {`)
+  if (picks.length) P.push(`  const options = useQuery(() => call(client.api.forms[${lit(path)}].options.$get()))`)
   P.push(`  const [form, setForm] = useState(empty)`)
   P.push(`  const [sent, setSent] = useState(false)`)
   P.push(`  const send = useAction(async () => {`)
@@ -200,6 +241,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
   P.push(`  return (`)
   P.push(`    <Card title={${tr(title)}}>`)
   P.push(`      <form onSubmit={submit} className="stack">`)
+  if (picks.length) P.push(`        <ErrorText error={options.error} />`)
   P.push(...inputs)
   P.push(`        {/* Honeypot: invisible to people; bots fill it and are ignored. */}`)
   P.push(`        <input name="website" value={form.website} onChange={set('website')} tabIndex={-1} autoComplete="off" style={{ position: 'absolute', left: '-9999px' }} aria-hidden="true" />`)
@@ -214,15 +256,16 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
     `// Public page /#/${path}: no sign-in, no navigation. Generated by \`crmrails add form\`; the endpoint is app/api/form-${path}.ts.`,
     `import { useState, type FormEvent } from 'react'`,
     `import { client, call } from '../api'`,
-    `import { ${used(pageCode, ['Button', 'Card', 'ErrorText', 'Field', 'Input', 'Select', 'useAction']).join(', ')} } from '../kit'`,
+    `import { ${used(pageCode, ['Button', 'Card', 'ErrorText', 'Field', 'Input', 'Select', 'useAction', 'useQuery']).join(', ')} } from '../kit'`,
     `import { t } from '../../i18n'`,
     ...(enums.length ? [`import { ${enums.join(', ')} } from '../../db/${opts.plural}'`] : []),
   ]
 
   // ---- test
-  const sample = `{ ${fields.filter((f) => f.required || f.unique).map((f) => `${f.key}: ${sampleOf(f, 1)}`).join(', ')} }`
+  const sample = `{ ${fields.filter((f) => f.required || f.unique).map((f) => `${f.key}: ${pickOf(f) ? `${f.name}Row.id` : sampleOf(f, 1)}`).join(', ')} }`
   const url = `/forms/${path}`
   const T = []
+  for (const p of picks.filter((p) => p.required)) T.push(`const ${p.name}Row = seed(${p.table})`)
   T.push(`const visitor = ${sample}`)
   T.push(`const newest = () => db.select().from(${opts.plural}).orderBy(desc(${opts.plural}.id)).get()`)
   T.push('')
@@ -245,6 +288,17 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
   T.push(`  expect(newest()?.id).toBe(before)`)
   T.push(`})`)
   T.push('')
+  if (picks.length) {
+    const p = picks[0]
+    T.push(`test('visitors pick ${p.name} from a list of ids and names; a made-up id is refused', async () => {`)
+    T.push(`  as('admin')`)
+    T.push(`  const row = seed(${p.table})`)
+    T.push(`  const list = (await anon().request('GET', '${url}/options')).body.${p.name}`)
+    T.push(`  expect(list.find((o: { id: number }) => o.id === row.id)).toEqual({ id: row.id, name: row.${p.label} })`)
+    T.push(`  expect((await anon().request('POST', '${url}', { ...visitor, ${p.key}: row.id + 1000 })).status).toBe(400)`)
+    T.push(`})`)
+    T.push('')
+  }
   T.push(`test('one address is rate-limited after 5 sends in 10 minutes', async () => {`)
   T.push(`  as('admin')`)
   T.push(`  let last = 0`)
@@ -257,8 +311,8 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
     `import { expect, test } from 'bun:test'`,
     `import { ${used(testCode, ['desc', 'eq']).join(', ')} } from 'drizzle-orm'`,
     `import { db } from '../db/client'`,
-    `import { ${[opts.plural, ...(also ? [also.plural] : []), 'users'].join(', ')} } from '../db/schema'`,
-    `import { anon, as } from './harness'`,
+    `import { ${[...new Set([opts.plural, ...(also ? [also.plural] : []), 'users', ...picks.map((p) => p.table)])].join(', ')} } from '../db/schema'`,
+    `import { ${used(testCode, ['anon', 'as', 'seed']).join(', ')} } from './harness'`,
   ]
 
   writeFileSync(join(root, files[0]), `${apiHead.join('\n')}\n\n${apiCode}\n`)
@@ -282,6 +336,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
 
   const out = [`added public form /#/${path} (no sign-in) → POST /api/forms/${path} creates ${opts.plural}${also ? ` + a linked ${also.singular}` : ''}; answers { ok: true } only`]
   out.push(`  json   ${fields.map((f) => `${f.key}${f.required ? '*' : ''}`).join(', ')}${fields.some((f) => f.required) ? ' (* required)' : ''}; a filled "website" field is a bot: ok, nothing stored`)
+  if (picks.length) out.push(`  lists  GET /api/forms/${path}/options: id and name of ${picks.map((p) => p.table).join(', ')} (marked public-read), for the visitor to pick`)
   out.push(`  owner  ${opts.assign === 'first-admin' ? 'the first admin' : 'team members in turn'} (FORM_ASSIGN=first-admin|round-robin overrides); 5 sends per 10 min per IP`)
   out.push(`  files  ${files.join(' ')}`)
   if (snap) out.push(`snapshot: ${snap}`)

@@ -2,6 +2,7 @@ import { create } from './commands/create.mjs'
 import { add, listPacks } from './commands/add.mjs'
 import { addEntity } from './commands/entity.mjs'
 import { addForm } from './commands/form.mjs'
+import { addBooking } from './commands/booking.mjs'
 import { check } from './commands/check.mjs'
 import { tryApp } from './commands/try.mjs'
 import { db } from './commands/db.mjs'
@@ -23,6 +24,8 @@ Usage:
                                      bool enum:a,b status:a,b ref:<table>  (e.g. client:ref:clients:required make:text:label=Марка)
   crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
                                      public page + rate-limited endpoint that creates a row (and a linked one with --also)
+  crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]
+                                     working hours, free slots, no double booking (409), APP_TZ; staff schedule + public booking page
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
   crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--id <column>]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
@@ -59,7 +62,9 @@ const commands = {
       ? addEntity(rest.slice(rest.indexOf('entity') + 1))
       : args[0] === 'form'
         ? addForm(rest.slice(rest.indexOf('form') + 1))
-        : args[0] === 'external'
+        : args[0] === 'booking'
+          ? addBooking(rest.slice(rest.indexOf('booking') + 1))
+          : args[0] === 'external'
           ? addExternal(args.slice(1))
           : add(args[0], { frozen: flags.has('--frozen') }),
   import: () => importData(rest),

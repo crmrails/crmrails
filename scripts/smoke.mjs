@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|booking runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -115,6 +115,7 @@ try {
   if (runs('i18n')) await i18nSection()
   if (runs('import')) await importSection()
   if (runs('try')) await trySection()
+  if (runs('booking')) await bookingSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -1086,4 +1087,120 @@ async function trySection() {
   ok(drift.status === 1 && drift.stdout.includes('run bunx crmrails db'), `try names crmrails db when a column has no migration (${drift.stdout.trim().split('\n').slice(-3).join(' | ')})`)
   writeFileSync(clientsDb, clientsDbOriginal)
   ok(tcli('try').status === 0, 'try passes again once everything is put back')
+}
+
+// ---- add booking: hours, free slots, no double booking, APP_TZ; add form picks a link from a public-read table ----
+async function bookingSection() {
+  const bapp = join(work, 'bookapp')
+  const bcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: bapp, encoding: 'utf8' })
+  const json = (r) => JSON.parse(r.stdout)
+  ok(spawnSync('node', [CLI, 'create', 'bookapp', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for bookings')
+  const help = spawnSync('node', [CLI, 'help', 'booking'], { encoding: 'utf8' })
+  const agents = readFileSync(join(bapp, 'AGENTS.md'), 'utf8')
+  ok(help.status === 0 && help.stdout.includes('saveAppointment') && agents.includes('crmrails help booking') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help booking prints the recipe; AGENTS.md has one line pointing to it (${Buffer.byteLength(agents)} bytes)`)
+
+  // What visitors book must be shared, named, and a service needs its length.
+  const adds = [
+    bcli('add', 'entity', 'clients', 'name:text:required'),
+    bcli('add', 'entity', 'masters', 'name:text:required', 'phone:text', '--shared'),
+    bcli('add', 'entity', 'services', 'name:text:required', 'price:money', '--shared'),
+    bcli('add', 'entity', 'treatments', 'name:text:required', 'minutes:int:required', '--shared'),
+    bcli('add', 'entity', 'tables', 'name:text:required', 'seats:int', '--shared'),
+  ]
+  ok(adds.every((r) => r.status === 0), `entities for bookings (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const owned = bcli('add', 'booking', 'visits', '--resource', 'clients')
+  const noLength = bcli('add', 'booking', 'visits', '--resource', 'masters', '--service', 'services')
+  const badHours = bcli('add', 'booking', 'visits', '--resource', 'masters', '--hours', '9-9')
+  ok(owned.status !== 0 && owned.stderr.includes('must be --shared') && noLength.status !== 0 && noLength.stderr.includes('minutes:int:required') && badHours.status !== 0 && badHours.stderr.includes('the same'), `add booking refuses an owned resource, a service without a length and empty hours (${[owned, noLength, badHours].map((r) => r.stderr.trim()).join(' | ')})`)
+
+  const booking = bcli('add', 'booking', 'appointments', '--resource', 'masters', '--service', 'treatments', '--slot', '30', '--hours', '10:00-20:00', '--days', 'mon-sat')
+  ok(
+    booking.status === 0 &&
+      ['GET /api/book/book/slots?date=&masterId=&treatmentId=', 'POST /api/book/book', '/#/appointments (schedule', '/#/book (public', 'app/api/_appointments.ts', 'marked // crmrails:public-read in app/db/masters.ts, app/db/treatments.ts; tell the user'].every((x) => booking.stdout.includes(x)),
+    `add booking prints routes, pages, files and what visitors now see (${(booking.stdout + booking.stderr).trim()})`,
+  )
+  const night = bcli('add', 'booking', 'reservations', '--resource', 'tables', '--slot', '120', '--hours', '18:00-02:00', '--days', 'daily', '--path', 'reserve', '--title', 'Reserve a table')
+  ok(night.status === 0 && night.stdout.includes('18:00-02:00 (next day)') && readFileSync(join(bapp, 'app', 'api', '_reservations.ts'), 'utf8').includes('opens: 1080, closes: 1560'), `add booking without --service, hours past midnight (${(night.stdout + night.stderr).trim().split('\n')[0]})`)
+  const cfg = JSON.parse(readFileSync(join(bapp, 'crmrails.json'), 'utf8'))
+  ok(
+    cfg.bookings?.appointments?.service === 'treatments' &&
+      cfg.bookings?.reservations?.path === 'reserve' &&
+      readFileSync(join(bapp, 'app', 'db', 'masters.ts'), 'utf8').startsWith('// crmrails:public-read: masters') &&
+      !readFileSync(join(bapp, 'app', 'db', 'services.ts'), 'utf8').includes('public-read') &&
+      readFileSync(join(bapp, '.env.example'), 'utf8').includes('# APP_TZ=') &&
+      readFileSync(join(bapp, 'app', 'locales', 'ru.ts'), 'utf8').includes("'this time is already taken': 'Это время уже занято',"),
+    'bookings are recorded in crmrails.json; resource and service tables (only those) are marked public-read; .env.example names APP_TZ; Russian texts added',
+  )
+
+  const green = json(bcli('check'))
+  ok(green.ok && green.tests.failed === 0 && green.tests.passed >= 10 && green.probe.shared.includes('appointments') && green.probe.shared.includes('reservations'), `check is green: the generated booking tests pass, booking tables are in the visitor test (${JSON.stringify({ errors: green.errors, tests: green.tests, shared: green.probe.shared })})`)
+
+  // Break the no-double-booking rule: the generated tests catch it.
+  const rules = join(bapp, 'app', 'api', '_appointments.ts')
+  const rulesOriginal = edit(rules, "      if (values.status !== 'cancelled' && taken(", "      if (false && taken(")
+  const doubled = json(bcli('check'))
+  ok(doubled.errors.length === 1 && doubled.errors[0].check === 'tests' && doubled.errors[0].file?.includes('appointments.test.ts') && doubled.errors[0].message.includes('two visitors race for one slot'), `without the overlap check the race test fails the check (${JSON.stringify(doubled.errors.map((e) => e.message))})`)
+  writeFileSync(rules, rulesOriginal)
+
+  // Leak client data from the public slots route: the probe asks it about the planted rows and fails the check.
+  const pub = join(bapp, 'app', 'api', 'book-book.ts')
+  const pubOriginal = edit(pub, "import { masters, treatments } from '../db/schema'", "import { appointments, masters, treatments } from '../db/schema'")
+  edit(pub, "import { asc } from 'drizzle-orm'", "import { asc, eq } from 'drizzle-orm'")
+  edit(pub, 'return c.json({ date: q.date, slots:', 'return c.json({ date: q.date, taken: db.select().from(appointments).where(eq(appointments.masterId, q.masterId)).all(), slots:')
+  const testFile = join(bapp, 'app', 'test', 'appointments.test.ts')
+  const testOriginal = readFileSync(testFile, 'utf8')
+  rmSync(testFile)
+  const leaked = json(bcli('check'))
+  ok(leaked.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/book-book.ts' && e.message.includes('GET /book/book/slots returned rows of appointments')), `a public slots route that returns bookings is caught by the probe alone, tests removed (${JSON.stringify(leaked.errors.map((e) => e.message))})`)
+  writeFileSync(pub, pubOriginal)
+  writeFileSync(testFile, testOriginal)
+
+  // add form: a required link is fine when the visitor picks it from a public-read list.
+  const linked = [bcli('add', 'entity', 'requests', 'name:text:required', 'phone:text', 'master:ref:masters:required'), bcli('add', 'entity', 'rooms', 'name:text:required', '--shared'), bcli('add', 'entity', 'stays', 'note:text', 'room:ref:rooms:required')]
+  const pick = bcli('add', 'form', 'requests', 'name', 'phone', 'master', '--path', 'call-me', '--title', 'Call me')
+  const hidden = bcli('add', 'form', 'stays')
+  const ownedLink = bcli('add', 'entity', 'notes', 'text:text', 'client:ref:clients:required')
+  const ownedForm = bcli('add', 'form', 'notes')
+  ok(
+    linked.every((r) => r.status === 0) && pick.status === 0 && pick.stdout.includes('GET /api/forms/call-me/options: id and name of masters') && hidden.status !== 0 && hidden.stderr.includes('// crmrails:public-read: rooms') && ownedLink.status === 0 && ownedForm.status !== 0 && ownedForm.stderr.includes('belong to managers'),
+    `add form takes a required link to a public-read table, refuses one to a table visitors cannot see (${[pick, hidden, ownedForm].map((r) => (r.stderr || r.stdout).trim().split('\n')[0]).join(' | ')})`,
+  )
+  const formGreen = json(bcli('check'))
+  ok(formGreen.ok, `check is green with the picking form (${JSON.stringify(formGreen.errors)})`)
+  const tried = bcli('try')
+  ok(
+    tried.status === 0 && ['booking /#/book: ', 'booking /#/reserve: ', 'form /#/call-me: ', 'masters: '].every((x) => tried.stdout.includes(`✓ ${x}`)) && tried.stdout.trim().endsWith('all passed'),
+    `try books, races two visitors and cancels on both bookings, and sends the picking form (${tried.stdout.trim()})`,
+  )
+
+  // Over HTTP in Tokyo time: a night shift past midnight, a race between two visitors, nothing about clients in the slots.
+  await startServer({ APP_TZ: 'Asia/Tokyo' }, { cwd: bapp })
+  const boss = session()
+  const visitor = session()
+  ok((await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })).status === 200, 'booking app: first account')
+  const master = (await boss('POST', '/masters', { name: 'Olga' })).body
+  const treatment = (await boss('POST', '/treatments', { name: 'Haircut', minutes: 60 })).body
+  const nights = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, opens: '20:00', closes: '02:00' }))
+  ok((await boss('PUT', `/appointments/hours/${master.id}`, { hours: nights })).status === 200, 'the admin sets a night shift 20:00-02:00 every day')
+  const date = new Date(Date.now() + 5 * 86400_000).toISOString().slice(0, 10)
+  const prev = new Date(Date.parse(date) - 86400_000).toISOString().slice(0, 10)
+  const slotsOn = async (d) => (await visitor('GET', `/book/book/slots?date=${d}&masterId=${master.id}&treatmentId=${treatment.id}`)).body
+  const day = await slotsOn(date)
+  ok(
+    day.slots?.map((x) => x.time).join() === '00:00,00:30,01:00,20:00,20:30,21:00,21:30,22:00,22:30,23:00,23:30' && day.slots[0].startsAt === `${prev}T15:00:00.000Z`,
+    `a day in Tokyo lists the night that began the evening before, stored as UTC (${JSON.stringify(day.slots?.slice(0, 2))})`,
+  )
+  const options = (await visitor('GET', '/book/book/options')).body
+  ok(options.masters?.[0]?.name === 'Olga' && Object.keys(options.masters[0]).sort().join() === 'id,name', `the public options carry ids and names only (${JSON.stringify(options.masters)})`)
+  const slot = day.slots[3]
+  const race = await Promise.all(['Anna Secret', 'Boris Secret'].map((name, i) => visitor('POST', '/book/book', { masterId: master.id, treatmentId: treatment.id, startsAt: slot.startsAt, name, phone: `+7 900 000-00-0${i}` })))
+  ok(race.map((r) => r.status).sort().join() === '200,409', `two visitors race for ${slot.time}: one 200, one 409 (${race.map((r) => `${r.status} ${JSON.stringify(r.body)}`).join(' | ')})`)
+  const after = await slotsOn(date)
+  ok(!JSON.stringify(after).includes('Secret') && !JSON.stringify(after).includes('900') && !after.slots.some((x) => x.startsAt === slot.startsAt) && after.slots.length === day.slots.length - 2, `the slots route then shows two fewer times and nothing about the client (${JSON.stringify(after).slice(0, 200)})`)
+  const eve = (await slotsOn(prev)).slots.find((x) => x.time === '23:30')
+  ok((await visitor('POST', '/book/book', { masterId: master.id, treatmentId: treatment.id, startsAt: eve.startsAt, name: 'Late', phone: '+7 900 111-11-11' })).status === 200 && (await slotsOn(date)).slots[0].time === '00:30', 'a visit at 23:30 the evening before takes the 00:00 slot of the next day')
+  const grid = (await boss('GET', `/appointments?date=${date}`)).body
+  ok(grid.tz === 'Asia/Tokyo' && grid.rows[0].time === '00:00' && typeof grid.rows[0].cells[0] === 'number' && grid.appointments.some((a) => a.clientName.endsWith('Secret')), `the staff day grid is in APP_TZ, with the late visit at 00:00 and the race winner (${JSON.stringify(grid.rows?.slice(0, 1))})`)
+  ok((await visitor('GET', `/appointments?date=${date}`)).status === 401, 'the staff day needs sign-in')
+  await stopServer()
 }
