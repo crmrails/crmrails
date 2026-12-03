@@ -1,0 +1,3 @@
+# bun test: every test file starts with an empty in-memory database (see app/test/setup.ts).
+[test]
+preload = ["./app/test/setup.ts"]

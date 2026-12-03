@@ -70,7 +70,7 @@ export const activities = sqliteTable(
     userId: integer('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    entity: text('entity', { enum: ['company', 'contact', 'deal'] }).notNull(),
+    entity: text('entity').notNull(), // 'company', 'contact', 'deal', or any entity you add (e.g. 'car')
     entityId: integer('entity_id').notNull(),
     action: text('action', { enum: ['created', 'updated', 'deleted', 'imported'] }).notNull(),
     summary: text('summary').notNull(),

@@ -1,0 +1,29 @@
+{
+  "name": "shop",
+  "description": "Online shop on the CRM: catalog with images and stock, cart and checkout into contacts, orders, payments (manual, Stripe, YooKassa), server-rendered storefront",
+  "requires": [
+    "crm"
+  ],
+  "dependencies": {},
+  "inserts": [
+    { "file": "app/db/schema.ts", "marker": "schema", "line": "export * from './shop'" },
+    { "file": "app/api/index.ts", "marker": "imports", "line": "import { productRoutes } from './products'" },
+    { "file": "app/api/index.ts", "marker": "imports", "line": "import { orderRoutes } from './orders'" },
+    { "file": "app/api/index.ts", "marker": "imports", "line": "import { shopRoutes } from './shop'" },
+    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/products', productRoutes)" },
+    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/orders', orderRoutes)" },
+    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/shop', shopRoutes)" },
+    { "file": "server.ts", "marker": "server-imports", "line": "import { shopSite } from './app/site/shop'" },
+    { "file": "server.ts", "marker": "server-routes", "line": "'/shop': shopSite.fetch," },
+    { "file": "server.ts", "marker": "server-routes", "line": "'/shop/*': shopSite.fetch," },
+    { "file": "server.ts", "marker": "server-routes", "line": "'/sitemap.xml': shopSite.fetch," },
+    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Products } from './pages/Products'" },
+    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Orders } from './pages/Orders'" },
+    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { OrderCard } from './pages/OrderCard'" },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/orders', title: 'Orders', component: Orders }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/orders/:id', title: 'Order', component: OrderCard }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/products', title: 'Products', component: Products }," },
+    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-imports", "line": "import { ContactOrders } from './ContactOrders'" },
+    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-tabs", "line": "{ key: 'orders', title: 'Orders', content: <ContactOrders contactId={contactId} /> }," }
+  ]
+}

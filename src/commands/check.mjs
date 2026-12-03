@@ -1,7 +1,9 @@
 import { readFileSync, existsSync, cpSync, readdirSync, rmSync, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { findRoot, listFiles, loadConfig } from '../lib/project.mjs'
-import { localBin, run } from '../lib/run.mjs'
+import { hasBun, localBin, run } from '../lib/run.mjs'
+import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { unapprovedDataLoss, ALLOW_MARKER } from './db.mjs'
 
 const MAX_ERRORS = 25
@@ -14,6 +16,10 @@ const SECRET_PATTERNS = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'private key'],
   [/xox[baprs]-[0-9a-zA-Z-]{10,}/, 'Slack token'],
   [/\b\d{8,10}:[0-9A-Za-z_-]{35}\b/, 'Telegram bot token'],
+  [/whsec_[0-9a-zA-Z+/=]{20,}/, 'webhook signing secret'],
+  [/\bre_[0-9a-zA-Z]{8}_[0-9a-zA-Z]{20,}/, 'Resend API key'],
+  [/rk_live_[0-9a-zA-Z]{10,}/, 'Stripe live restricted key'],
+  [/\blive_[A-Za-z0-9_-]{20,}/, 'YooKassa live secret key'],
 ]
 
 function lineOf(text, index) {
@@ -58,13 +64,38 @@ function secrets(root) {
   return errors
 }
 
-/** Every API file is protected unless it says it is public. */
-function apiGuards(root) {
+/** "public", "portal" or "staff", from the comment lines at the top of an API file. */
+export function headerKind(text) {
+  const head = []
+  for (const line of text.split('\n')) {
+    const t = line.trim()
+    if (!t) continue
+    if (!t.startsWith('//')) break
+    head.push(t)
+  }
+  const h = head.join('\n')
+  if (/\/\/\s*crmrails:public\b/.test(h)) return 'public'
+  if (/\/\/\s*crmrails:portal\b/.test(h)) return 'portal'
+  return 'staff'
+}
+
+/**
+ * Static rules for API files. The route probe (below) is the real access check; the
+ * requireUser/requireRole text match here only runs when bun is missing and the probe cannot.
+ */
+function apiGuards(root, { probed }) {
   const errors = []
   for (const f of listFiles(join(root, 'app', 'api'))) {
-    if (!f.endsWith('.ts') || f === 'index.ts' || f.split(/[\\/]/).pop().startsWith('_')) continue
+    if (!f.endsWith('.ts') || f === 'index.ts' || f.endsWith('.test.ts') || f.split(/[\\/]/).pop().startsWith('_')) continue
     const text = readFileSync(join(root, 'app', 'api', f), 'utf8')
-    if (text.includes('// crmrails:public')) {
+    const kind = headerKind(text)
+    if (kind === 'portal') {
+      if (!/import\s*\{[^}]*\brequirePortal\b[^}]*\}\s*from\s*['"]\.\/_portal['"]/.test(text)) {
+        errors.push({ check: 'auth', file: `app/api/${f}`, line: 1, message: 'portal file does not use requirePortal', fix: "import { requirePortal, mine } from './_portal' and start the router with .use('*', requirePortal)" })
+      }
+      continue
+    }
+    if (kind === 'public') {
       // Open to anyone: every endpoint that changes data must be rate-limited, or bots can flood it.
       // Route definitions only: the method's first argument is a path string, unlike db.delete(table).
       const writes = [...text.matchAll(/\.(post|patch|put|delete)\(\s*['"`]/g)]
@@ -74,8 +105,17 @@ function apiGuards(root) {
       }
       continue
     }
-    if (/requireUser|requireRole/.test(text)) continue
+    if (probed || /requireUser|requireRole/.test(text)) continue
     errors.push({ check: 'auth', file: `app/api/${f}`, line: 1, message: 'endpoints have no access check', fix: "add .use('*', requireUser) (or requireRole('admin')) from ./_guard; if the endpoints must be open to anyone, put the comment // crmrails:public at the top and tell the user" })
+  }
+  // Server-rendered pages (app/site/*.ts) are public by nature: the same rate-limit rule applies.
+  for (const f of existsSync(join(root, 'app', 'site')) ? listFiles(join(root, 'app', 'site')) : []) {
+    if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue
+    const text = readFileSync(join(root, 'app', 'site', f), 'utf8')
+    for (const m of text.matchAll(/\.(post|patch|put|delete)\(\s*['"`]/g)) {
+      if (text.slice(m.index, m.index + 200).includes('rateLimit(')) continue
+      errors.push({ check: 'auth', file: `app/site/${f}`, line: lineOf(text, m.index), message: `public ${m[1].toUpperCase()} endpoint has no rate limit`, fix: "add rateLimit({ max: 5, windowSec: 600 }) from ../api/_guard as the first handler of this endpoint" })
+    }
   }
   return errors
 }
@@ -88,7 +128,7 @@ function apiMounted(root) {
   const errors = []
   for (const f of listFiles(join(root, 'app', 'api'))) {
     const base = f.replace(/\.ts$/, '')
-    if (!f.endsWith('.ts') || f === 'index.ts' || base.split(/[\\/]/).pop().startsWith('_')) continue
+    if (!f.endsWith('.ts') || f === 'index.ts' || f.endsWith('.test.ts') || base.split(/[\\/]/).pop().startsWith('_')) continue
     if (!text.includes(`'./${base}'`)) errors.push({ check: 'structure', file: `app/api/${f}`, line: 1, message: 'router is not mounted', fix: `import it in app/api/index.ts and add .route('/<path>', <name>Routes) above "// crmrails:routes"` })
   }
   for (const marker of ['imports', 'routes']) {
@@ -135,16 +175,101 @@ function migrationDrift(root) {
   }
 }
 
+const PROBE_MARK = '@@crmrails-probe@@'
+
+/**
+ * Load the app's routers in bun against an empty in-memory database and call every route:
+ * no session must get 401/403, and manager B must never see or change manager A's rows.
+ */
+function routeProbe(root) {
+  const r = spawnSync('bun', [join(FRAMEWORK_ROOT, 'src', 'probe', 'probe.ts'), root], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: { ...process.env, DATABASE_PATH: ':memory:', NODE_ENV: 'test' },
+  })
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith(PROBE_MARK))
+  if (!line) {
+    const why = r.error?.code === 'ETIMEDOUT' ? 'timed out after 60 s' : ((r.stderr ?? '') + (r.stdout ?? '')).trim().split('\n').slice(-3).join(' ')
+    return { errors: [{ check: 'probe', message: `route probe failed: ${why}`, fix: 'run "bun server.ts" to see the error and fix it' }], warnings: [], stats: null }
+  }
+  return JSON.parse(line.slice(PROBE_MARK.length))
+}
+
+/** bun test, when the app has tests under app/. Each failing test becomes an error. */
+function appTests(root) {
+  const tests = listFiles(join(root, 'app'), (rel, name) => name === 'node_modules').filter((f) => f.endsWith('.test.ts') || f.endsWith('.test.tsx'))
+  if (!tests.length) return { errors: [], summary: { ran: false, files: 0 } }
+  const r = spawnSync('bun', ['test', './app'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: { ...process.env, DATABASE_PATH: ':memory:', NODE_ENV: 'test', FORCE_COLOR: '0', NO_COLOR: '1' },
+  })
+  const out = ((r.stdout ?? '') + '\n' + (r.stderr ?? '')).replace(/\x1b\[[0-9;]*m/g, '')
+  const errors = []
+  let file
+  let block = []
+  for (const line of out.split('\n')) {
+    const header = line.match(/^(\S.*\.test\.tsx?):$/)
+    if (header) {
+      file = header[1]
+      block = []
+      continue
+    }
+    const fail = line.match(/^\(fail\) (.*?)(?: \[[\d.]+m?s\])?$/)
+    if (fail) {
+      const err = block.find((l) => /^\s*(error|\w*Error)\b.*:/.test(l))?.trim() ?? 'failed'
+      const detail = block.filter((l) => /^\s*(Expected|Received)\b/.test(l)).map((l) => l.trim()).join(', ')
+      const msg = detail ? `${err} (${detail})` : err
+      const frame = block.map((l) => l.match(/\(?([^()\s]+\.tsx?):(\d+):\d+\)?\s*$/)).find((m) => m && !m[1].includes('node_modules'))
+      const at = frame ? relative(root, frame[1].startsWith('/') ? frame[1] : join(root, frame[1])) : file
+      errors.push({ check: 'tests', file: at, line: frame ? Number(frame[2]) : undefined, message: `test "${fail[1]}" failed: ${msg.replace(/^error:\s*/, '')}`.slice(0, 300), fix: 'fix the code (or the test, if the rule it checks changed on purpose); run bun test to see the details' })
+      block = []
+      continue
+    }
+    if (/^\(pass\)|^\(skip\)/.test(line)) block = []
+    else block.push(line)
+  }
+  const count = (re) => Number(out.match(re)?.[1] ?? 0)
+  const summary = { ran: true, files: tests.length, passed: count(/^\s*(\d+) pass/m), failed: count(/^\s*(\d+) fail/m) }
+  if (r.error?.code === 'ETIMEDOUT') errors.push({ check: 'tests', message: 'bun test timed out after 120 s', fix: 'look for a test that waits forever' })
+  else if (r.status !== 0 && !errors.length) errors.push({ check: 'tests', message: 'bun test failed: ' + out.trim().split('\n').slice(-4).join(' ').slice(0, 300), fix: 'run bun test to see the details' })
+  return { errors, summary }
+}
+
 export async function check({ pretty = false } = {}) {
   const root = findRoot()
   const config = loadConfig(root)
-  const errors = [...typecheck(root), ...apiMounted(root), ...apiGuards(root), ...secrets(root), ...migrations(root), ...migrationDrift(root)]
-  const warnings = []
-  const result = { ok: errors.length === 0, packs: config.packs, errors: errors.slice(0, MAX_ERRORS), warnings }
+  const bun = hasBun()
+  const probe = bun ? routeProbe(root) : null
+  const tests = bun ? appTests(root) : { errors: [], summary: { ran: false } }
+  const errors = [
+    ...typecheck(root),
+    ...apiMounted(root),
+    ...apiGuards(root, { probed: !!probe?.stats }),
+    ...(probe?.errors ?? []),
+    ...tests.errors,
+    ...secrets(root),
+    ...migrations(root),
+    ...migrationDrift(root),
+  ]
+  const warnings = [...(probe?.warnings ?? [])]
+  if (!bun) warnings.push({ check: 'probe', message: 'bun is not installed: routes were not called, only a text check for requireUser/requireRole ran; tests did not run' })
+  const result = {
+    ok: errors.length === 0,
+    packs: config.packs,
+    errors: errors.slice(0, MAX_ERRORS),
+    warnings,
+    probe: probe?.stats ? { ran: true, ...probe.stats } : { ran: false },
+    tests: tests.summary,
+  }
   if (errors.length > MAX_ERRORS) result.more = errors.length - MAX_ERRORS
 
   if (pretty) {
     if (result.ok) console.log(`✓ all checks passed${warnings.length ? ` (${warnings.length} warning)` : ''}`)
+    if (result.probe.ran) console.log(`  probe: ${result.probe.routes} routes in ${result.probe.files} files called; leak test on ${result.probe.seeded.join(', ') || 'no tables'}`)
+    if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)
     for (const e of [...result.errors, ...warnings]) {
       console.log(`✗ [${e.check}] ${e.file ?? ''}${e.line ? ':' + e.line : ''} ${e.message}${e.fix ? `\n    fix: ${e.fix}` : ''}`)
     }

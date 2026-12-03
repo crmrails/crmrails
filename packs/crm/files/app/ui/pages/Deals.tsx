@@ -6,7 +6,7 @@ import { DEAL_STAGES, type DealStage } from '../../db/crm'
 const STAGE_TITLES: Record<DealStage, string> = { lead: 'Lead', qualified: 'Qualified', proposal: 'Proposal', won: 'Won', lost: 'Lost' }
 
 export function Deals() {
-  const deals = useQuery(() => call(client.api.deals.$get()))
+  const deals = useQuery(() => call(client.api.deals.$get({ query: {} })))
   const contacts = useQuery(() => call(client.api.contacts.$get({ query: {} })))
   const companies = useQuery(() => call(client.api.companies.$get({ query: {} })))
   const [over, setOver] = useState<DealStage | null>(null)

@@ -1,6 +1,6 @@
 # crmrails
 
-> AI-first TypeScript framework for CRMs, admin panels, internal tools and the client-facing pages around them (forms, booking). `npx crmrails create <dir>` gives a working app with login, roles (admin/manager), companies, contacts, a deals kanban, an activity log, CSV import/export and a public lead form. Agents extend it by following the generated AGENTS.md and verify every change with `crmrails check` (JSON output). Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Version 0.2.
+> AI-first TypeScript framework for CRMs, admin panels, internal tools and the client-facing pages around them (forms, booking). `npx crmrails create <dir>` gives a working app with login, roles (admin/manager), companies, contacts with a contact page, a deals kanban, an activity log, CSV import/export and a public lead form. `crmrails add entity` scaffolds new record types; the `portal` pack adds customer accounts, `helpdesk` adds support tickets (assignment, SLA, e-mail in and out, files), `shop` adds a catalog, checkout, orders, payments and server-rendered storefront pages. Agents extend it by following the generated AGENTS.md and verify every change with `crmrails check` (JSON output). Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Version 0.2 (plus unreleased changes).
 
 ## When to choose it
 
@@ -18,23 +18,38 @@ cd my-crm && bun run dev        # http://localhost:3000, first account = admin
 
 - Tables: `app/db/<area>.ts`, exported from `app/db/schema.ts` (above `// crmrails:schema`).
 - Endpoints: `app/api/<area>.ts` exporting `<area>Routes = new Hono<Env>().use('*', requireUser)...`; mounted in `app/api/index.ts` (import above `// crmrails:imports`, `.route('/<area>', <area>Routes)` above `// crmrails:routes`).
-- Access: `requireUser`, `requireRole('admin')`, `c.get('user')` from `app/api/_guard.ts`. CRM records: filter with `visibleTo(user, table.ownerId)` from `app/api/_crm.ts`.
+- Access: `requireUser`, `requireRole('admin')`, `c.get('user')` from `app/api/_guard.ts`. Owned records: filter with `visibleTo(user, table.ownerId)` and check links with `assertVisible(user, table, id, 'what')` from `app/api/_owned.ts` (also re-exported by `app/api/_crm.ts`).
+- Shared records: a table with `createdBy` instead of `ownerId` is visible to every signed-in user; only the creator or an admin edits it.
 - Validation: `body(zodSchema)`, `query(zodSchema)` from `app/api/_validate.ts`; errors: `throw new HTTPException(400, { message })`.
-- Pages: `app/ui/pages/<Name>.tsx`, registered in `app/ui/pages.ts` (above `// crmrails:pages`). `public: true` = open without sign-in, no navigation.
+- Pages: `app/ui/pages/<Name>.tsx`, registered in `app/ui/pages.ts` (above `// crmrails:pages`). `public: true` = open without sign-in, no navigation. Record pages: path `'/contacts/:id'`, read with `useParams<{ id: string }>()` from `app/ui/App.tsx`, link with `link('/contacts/:id', { id })`; never shown in the nav.
 - Public endpoints: own file starting with `// crmrails:public`; every post/patch/put/delete starts with `rateLimit({ max, windowSec })`.
 - Calling the API from a page: `call(client.api.<area>.$get())` from `app/ui/api.ts` — typed from the server.
-- UI blocks: `Button`, `Input`, `Select`, `Field`, `Card`, `Table`, `Badge`, `useQuery`, `useAction`, `money`, `date` from `app/ui/kit.tsx`.
+- UI blocks: `Button`, `Input`, `Select`, `Field`, `Card`, `Table`, `Badge`, `DetailList`, `Tabs`, `link`, `useQuery`, `useAction`, `money`, `date` from `app/ui/kit.tsx`.
+- Tests: `app/test/<area>.test.ts` with `bun:test`; `as('manager')` / `as('admin')` / `anon()` from `app/test/harness.ts` return `{ request(method, '/contacts', json?) }` against an in-memory database.
+- Assigning records nobody on the team created: `pickAssignee('first-admin' | 'round-robin' | 'contact-owner', { ownerColumn, openWhere })` from `app/api/_assign.ts`.
+- E-mail: `sendMail({ to, subject, text })` from `app/api/_mail.ts` stores a row in `mailOutbox`; it is sent only with `MAIL_PROVIDER` (resend, postmark) and never under `NODE_ENV=test`.
+- Files: `saveUpload(file, { area, maxBytes, types })` and `sendStored(c, path, { name, mime })` from `app/api/_files.ts`; files live in `UPLOADS_DIR` and are served only by endpoints that checked access.
+- Server-rendered public pages: `app/site/*.ts` (Hono + `hono/html`), wired in `server.ts` at `// crmrails:server-routes`.
+- Contact page tabs: `// crmrails:contact-tabs` in `app/ui/pages/ContactCard.tsx`; `add entity <x> --parent contacts` adds one.
+- Portal pack (customers): files starting with `// crmrails:portal` use `.use('*', requirePortal)` and `mine(c.get('account'), table.contactId)` from `app/api/_portal.ts`; new rows take `contactId` from the session. Pages with `portal: true`.
 
 ## Commands
 
 - `bunx crmrails check` — after every change; fix each item in `errors` (`file`, `line`, `message`, `fix`). Done = `"ok": true`.
-- `bunx crmrails db` — after editing `app/db/`. If it says "NOT created: this schema change deletes data", ask the user; only after a yes run `bunx crmrails db --allow-data-loss`.
+- `bunx crmrails db` — after editing `app/db/`. If it says "NOT created: this schema change deletes data", ask the user; only after a yes run `bunx crmrails db --allow-data-loss`. It also refuses a required column without a SQL default ("NOT created: column ... is required but has no default").
+- `bunx crmrails db --redo` — replace the newest migration after fixing `app/db`, only while `data.db` has not applied it.
 - `bunx crmrails snapshot` / `bunx crmrails undo` — save / restore code (not data).
-- `bunx crmrails packs` / `bunx crmrails add <pack>`.
+- `bunx crmrails packs` / `bunx crmrails add <pack>` (`crm`, `portal`, `helpdesk`, `shop`).
+- `bunx crmrails add entity <plural> field:type[!] ... [--parent <table>] [--shared] [--singular <name>]` — types `text`, `int`, `money`, `date`, `bool`, `enum(a|b|c)`; writes `app/db/<plural>.ts`, `app/api/<plural>.ts`, a list page and a record page, wires them, runs `crmrails db`.
 
 ## Rules enforced by the check
 
-- Every API file uses `requireUser`/`requireRole`, or starts with `// crmrails:public` (only when the user wants it public); public writes are rate-limited.
+- Route probe (bun, in-memory database): every route of a file without `// crmrails:public` answers 401/403 with no session; a row of manager A never appears in manager B's GET responses and B's PATCH/DELETE on it does not succeed (tables with `ownerId`). Portal files: 401 with no session and with a staff session; customer B never sees customer A's rows; staff routes answer 401 to a portal session.
+- Public GET routes (files with `// crmrails:public` and `app/site/*.ts`) are called with no session; a manager-owned row in the answer fails. Public POST routes are not leak-probed.
+- Each migration is replayed on a database that already has one row per table; a migration that fails there fails the check.
+- No network during the probe: `fetch` is blocked, and a blocked call is reported as a warning.
+- Public writes (also in `app/site`) are rate-limited; portal files import `requirePortal`.
+- `bun test` passes when `app/` has `*.test.ts` files.
 - Every API file is mounted in `app/api/index.ts`.
 - No secrets in code; no `process.env` in `app/ui`.
 - No unapproved data-deleting migrations; schema and migrations in sync.

@@ -72,6 +72,11 @@
     {
       "file": "app/ui/pages.ts",
       "marker": "page-imports",
+      "line": "import { ContactCard } from './pages/ContactCard'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
       "line": "import { Companies } from './pages/Companies'"
     },
     {
@@ -93,6 +98,11 @@
       "file": "app/ui/pages.ts",
       "marker": "pages",
       "line": "{ path: '/contacts', title: 'Contacts', component: Contacts },"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/contacts/:id', title: 'Contact', component: ContactCard },"
     },
     {
       "file": "app/ui/pages.ts",

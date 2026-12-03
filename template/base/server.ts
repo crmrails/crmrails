@@ -3,8 +3,11 @@
 import index from './app/ui/index.html'
 import { api } from './app/api'
 import { runMigrations } from './app/db/client'
+import { retryFailedMail } from './app/api/_mail'
+// crmrails:server-imports
 
 runMigrations()
+retryFailedMail()
 
 const port = Number(process.env.PORT ?? 3000)
 const dev = process.env.NODE_ENV !== 'production'
@@ -15,6 +18,8 @@ const server = Bun.serve({
   routes: {
     // The client IP is passed to the API for rate limiting (see rateLimit in app/api/_guard.ts).
     '/api/*': (req, srv) => api.fetch(req, { ip: srv.requestIP(req)?.address ?? '' }),
+    // server-rendered public pages live in app/site/ (packs wire them here)
+    // crmrails:server-routes
     '/*': index,
   },
 })

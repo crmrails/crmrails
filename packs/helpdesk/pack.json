@@ -1,0 +1,28 @@
+{
+  "name": "helpdesk",
+  "description": "Support tickets on CRM contacts: assignment, SLA, internal notes, files, e-mail out and in, customer side in the portal",
+  "requires": [
+    "crm",
+    "portal"
+  ],
+  "dependencies": {},
+  "inserts": [
+    { "file": "app/db/schema.ts", "marker": "schema", "line": "export * from './helpdesk'" },
+    { "file": "app/api/index.ts", "marker": "imports", "line": "import { ticketRoutes } from './tickets'" },
+    { "file": "app/api/index.ts", "marker": "imports", "line": "import { portalTicketRoutes } from './portal-tickets'" },
+    { "file": "app/api/index.ts", "marker": "imports", "line": "import { helpdeskInboundRoutes } from './helpdesk-inbound'" },
+    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/tickets', ticketRoutes)" },
+    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/portal-tickets', portalTicketRoutes)" },
+    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/helpdesk-inbound', helpdeskInboundRoutes)" },
+    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Tickets } from './pages/Tickets'" },
+    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { TicketCard } from './pages/TicketCard'" },
+    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { PortalTickets } from './pages/PortalTickets'" },
+    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { PortalTicket } from './pages/PortalTicket'" },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/tickets', title: 'Tickets', component: Tickets }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/tickets/:id', title: 'Ticket', component: TicketCard }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/portal/tickets', title: 'My tickets', component: PortalTickets, portal: true }," },
+    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/portal/tickets/:id', title: 'Ticket', component: PortalTicket, portal: true }," },
+    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-imports", "line": "import { ContactTickets } from './ContactTickets'" },
+    { "file": "app/ui/pages/ContactCard.tsx", "marker": "contact-tabs", "line": "{ key: 'tickets', title: 'Tickets', content: <ContactTickets contactId={contactId} /> }," }
+  ]
+}

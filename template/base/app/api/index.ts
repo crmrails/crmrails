@@ -15,6 +15,11 @@ const routes = new Hono()
 
 export const api = routes.onError((err, c) => {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status)
+  // A delete blocked by a foreign key (onDelete: 'restrict'): the record still has children.
+  const cause = (err as { cause?: unknown }).cause
+  if (/FOREIGN KEY constraint failed/.test(`${err.message} ${cause instanceof Error ? cause.message : ''}`)) {
+    return c.json({ error: 'this record still has linked records; remove or move them first' }, 409)
+  }
   console.error(err)
   return c.json({ error: 'server error' }, 500)
 })

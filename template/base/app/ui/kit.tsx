@@ -4,10 +4,39 @@ import type { Role } from '../db/auth'
 
 /**
  * A page of the app.
+ * path — '/contacts', or with parameters '/contacts/:id' (read them with useParams() from ./App; never in the nav).
  * public: true — open to anyone without signing in, shown without navigation (forms for clients, booking, landing).
+ * portal: true — for customer accounts of the portal pack, shown inside the portal, never to staff.
  * role — only users with this role see it. hidden — reachable by link but not in the navigation.
  */
-export type Page = { path: string; title: string; component: ComponentType; role?: Role; hidden?: boolean; public?: boolean }
+export type Page = { path: string; title: string; component: ComponentType; role?: Role; hidden?: boolean; public?: boolean; portal?: boolean }
+
+/** '/contacts/:id' against '/contacts/5' → { id: '5' }; no match → null. Segments are compared one by one. */
+export function matchPath(pattern: string, path: string): Record<string, string> | null {
+  const want = pattern.split('/').filter(Boolean)
+  const got = path.split('?')[0].split('/').filter(Boolean)
+  if (want.length !== got.length) return null
+  const params: Record<string, string> = {}
+  for (let i = 0; i < want.length; i++) {
+    if (want[i].startsWith(':')) params[want[i].slice(1)] = decodeURIComponent(got[i])
+    else if (want[i] !== got[i]) return null
+  }
+  return params
+}
+
+/** The first page whose path matches, with its params. */
+export function findPage<P extends { path: string }>(list: P[], path: string): { page: P; params: Record<string, string> } | null {
+  for (const page of list) {
+    const params = matchPath(page.path, path)
+    if (params) return { page, params }
+  }
+  return null
+}
+
+/** Link to a page: link('/contacts/:id', { id: 5 }) → '#/contacts/5'. */
+export function link(path: string, params: Record<string, string | number> = {}) {
+  return '#' + path.replace(/:([A-Za-z0-9_]+)/g, (_, name: string) => encodeURIComponent(String(params[name] ?? '')))
+}
 
 /** Load data once (and again when deps change). `reload()` refetches. */
 export function useQuery<T>(load: () => Promise<T>, deps: unknown[] = []) {
@@ -124,6 +153,38 @@ export function Table<T extends { id: number | string }>({ rows, columns, empty 
         ))}
       </tbody>
     </table>
+  )
+}
+
+/** Label/value pairs for a record page. */
+export function DetailList({ items }: { items: { label: string; value: ReactNode }[] }) {
+  return (
+    <dl className="details">
+      {items.map((i) => (
+        <div key={i.label}>
+          <dt>{i.label}</dt>
+          <dd>{i.value ?? '—'}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** Tabs on a record page: <Tabs tabs={[{ key: 'deals', title: 'Deals', content: <DealsOf id={id} /> }]} /> */
+export function Tabs({ tabs }: { tabs: { key: string; title: string; content: ReactNode }[] }) {
+  const [active, setActive] = useState(tabs[0]?.key)
+  const current = tabs.find((t) => t.key === active) ?? tabs[0]
+  return (
+    <div className="stack">
+      <div className="tabs" role="tablist">
+        {tabs.map((t) => (
+          <button key={t.key} type="button" role="tab" aria-selected={t === current} className={t === current ? 'tab active' : 'tab'} onClick={() => setActive(t.key)}>
+            {t.title}
+          </button>
+        ))}
+      </div>
+      {current?.content}
+    </div>
   )
 }
 

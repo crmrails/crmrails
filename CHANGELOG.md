@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Check accuracy, helpdesk, shop
+
+- Probe: only rows someone owns carry the canary text (tables with `ownerId`, or `contactId` without `createdBy`). Shared parents and lookup rows created for a foreign key get neutral text, so a shared list of `services` that owned `bookings` point to is no longer a false leak. Only owned rows count in `probe.seeded` and are used for PATCH/DELETE.
+- Probe: the `fix` names the table whose row leaked (`add visibleTo(c.get("user"), bookings.ownerId) to the query (or join) that reads bookings`), read from the leaked text; it never names a column that does not exist.
+- Probe: public GET routes (`// crmrails:public` files and the new `app/site/*.ts` server-rendered pages) are called without a session; a manager-owned row in the answer fails (`check: "ownership"`). Public POST routes are not leak-probed.
+- Probe: `fetch` is blocked while routes run; a blocked call is reported in `warnings`.
+- Migrations: `crmrails db` refuses `ADD COLUMN ... NOT NULL` without a SQL default (SQLite accepts it on an empty table and fails on real data). `check` replays every migration on a database that already has one row per table (`check: "migrations"`), which also catches drizzle table rebuilds that make a nullable column NOT NULL.
+- `crmrails db --redo`: replaces the newest migration while `data.db` has not applied it; refuses otherwise.
+- `check` rate-limit rule also covers writes in `app/site/*.ts`. New secret patterns: `whsec_`, Resend `re_`, Stripe `rk_live_`, YooKassa `live_`.
+- Base app: `app/api/_assign.ts` (`pickAssignee`: first-admin, round-robin, contact-owner), `app/db/mail.ts` + `app/api/_mail.ts` (outbox; Resend or Postmark with `MAIL_PROVIDER`; nothing leaves the machine in tests or without a provider; up to 5 retries), `app/api/_files.ts` (`saveUpload` with type by content, `sendStored` with nosniff and attachment for non-images, `UPLOADS_DIR`, `uploads/` git-ignored). `server.ts` has `// crmrails:server-imports` and `// crmrails:server-routes` markers.
+- `crm` pack: the public lead form assigns with `LEAD_ASSIGN` (default `first-admin`, unchanged). The contact page has `extraTabs()` with a `// crmrails:contact-tabs` marker; `add entity <x> --parent contacts` adds the tab instead of printing a snippet.
+- New `helpdesk` pack (requires `crm`, `portal`): tickets on contacts with assignee = `ownerId`, statuses and allowed moves, priorities, SLA due times (`SLA_MINUTES`, calendar minutes), internal notes, up to 5 files of 10 MB per message, e-mail to the customer on staff replies (`[#id]` subject), e-mail in through `/api/helpdesk-inbound/<postmark|generic>?key=` (off without `HELPDESK_INBOUND_SECRET`), portal pages for customers, a Tickets tab on the contact page, tests.
+- New `shop` pack (requires `crm`): products (shared), images, stock with `stockMoves`, checkout in one transaction with a conditional stock update and server-side prices, buyers matched to contacts by e-mail, orders handled by `SHOP_ASSIGN`, unpaid orders expire after `SHOP_RESERVE_MIN`, payments `manual` / Stripe Checkout (signed webhook) / YooKassa (payment fetched back), confirmation e-mail, server-rendered `/shop`, product pages with meta tags, canonical and JSON-LD, cart on `localStorage`, `/shop/order/<token>`, `/sitemap.xml`, staff pages and an Orders tab on the contact page, tests.
+- Smoke test: more checks for all of the above (`node scripts/smoke.mjs`).
+
+Known limits of this round: public POST routes are not leak-probed; a leak of numbers only is not seen by the canary; the migration replay fills required columns only; SLA has no business hours; the shop has one currency and no taxes, shipping or discounts; Stripe and YooKassa are tested with stubs, not live accounts.
+
+### Earlier unreleased changes
+
+- `check` runs a route probe (`src/probe/probe.ts`, bun, in-memory database). Every route of a non-public file must answer 401/403 without a session; comments and routes registered before `.use('*', requireUser)` no longer pass. For each table with `ownerId` it inserts a row owned by manager A and fails when manager B gets it from a GET route or changes it with PATCH/DELETE (`check: "ownership"`). The text search for `requireUser` is kept only as a fallback without bun.
+- `// crmrails:public` (and the new `// crmrails:portal`) must be in the comment lines at the top of the file.
+- Test harness in every app: `bunfig.toml`, `app/test/setup.ts` (in-memory database), `app/test/harness.ts` (`as(role)`, `anon()`). `check` runs `bun test` when `app/` has tests and reports each failure (`check: "tests"`). The `crm` pack ships `app/test/crm.test.ts`.
+- `check` JSON has `probe` and `tests` summaries.
+- Record pages: page paths may contain `:name`; `useParams()` in `App.tsx`; `link()`, `matchPath()`, `findPage()`, `DetailList`, `Tabs` in `kit.tsx`. Pages with `:` are not in the nav.
+- `app/api/_owned.ts` (`visibleTo`, `assertVisible`, `notFound`) in the base app; `_crm.ts` re-exports them.
+- A delete blocked by a foreign key answers 409 "this record still has linked records" instead of 500.
+- `crm` pack: contact page `/#/contacts/<id>` (fields with inline edit, deals, history); `GET /contacts/:id`, `GET /companies/:id`, `GET /deals?contactId=&companyId=`, `GET /activity?entity=&entityId=`. `activities.entity` is any string (no enum; no migration needed).
+- `crmrails add entity <plural> field:type[!] ... [--parent <table>] [--shared]`: table, endpoints, list page, record page, wiring and migration in one step. Parent links use `onDelete: 'restrict'`.
+- New `portal` pack: customer accounts linked to contacts, separate `psid` cookie and `requirePortal` guard, invite links (7 days, one use, stored hashed), optional self sign-up (`PORTAL_SIGNUP=open`), customer requests with a staff page.
+- Smoke test: 94 checks (was 27).
+
+Known limits:
+
+- The probe executes route handlers; an unprotected handler that calls an outside service would call it during `check`.
+- The ownership probe sends a minimal PATCH body; a PATCH that rejects it is not tested. GET routes that need query parameters are not leak-tested. Guards placed in `app/api/index.ts` are not seen.
+- Activity history on a record page shows a manager only their own actions (the log is filtered by who acted).
+- `add entity` guesses the singular (`cars` → `car`); pass `--singular` when it is wrong. It adds a tab to the contact page for `--parent contacts`; for other parents it prints the code to paste.
+- Portal: `mine()` takes the account explicitly — `mine(c.get('account'), table.contactId)`. No e-mail sending: staff copy the invite link. A new invite resets the password of an existing account. Portal accounts cannot be removed from the UI yet.
+
 ## 0.2.0 — 2026-12-03
 
 - Public pages: `public: true` in `pages.ts` opens a page without sign-in and without navigation.

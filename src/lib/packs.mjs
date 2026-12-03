@@ -22,7 +22,7 @@ function loadPack(name) {
  * Insert `line` just above the marker comment in `file`, once.
  * Markers look like "// crmrails:routes" and stay in the file so later packs can insert too.
  */
-function insertAtMarker(root, { file, marker, line }) {
+export function insertAtMarker(root, { file, marker, line }) {
   const path = join(root, file)
   const text = readFileSync(path, 'utf8')
   if (text.includes(line)) return false

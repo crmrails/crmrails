@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react'
 import { client, call } from '../api'
-import { Button, Card, ErrorText, Field, Input, Select, Table, useAction, useQuery } from '../kit'
+import { Button, Card, ErrorText, Field, Input, Select, Table, link, useAction, useQuery } from '../kit'
 
 type Form = { id: number | null; name: string; email: string; phone: string; companyId: string; notes: string }
 const empty: Form = { id: null, name: '', email: '', phone: '', companyId: '', notes: '' }
@@ -60,7 +60,7 @@ export function Contacts() {
         <Table
           rows={contacts.data}
           columns={[
-            { key: 'name', title: 'Name', render: (c) => c.name },
+            { key: 'name', title: 'Name', render: (c) => <a href={link('/contacts/:id', { id: c.id })}>{c.name}</a> },
             { key: 'email', title: 'Email', render: (c) => c.email },
             { key: 'phone', title: 'Phone', render: (c) => c.phone },
             { key: 'company', title: 'Company', render: (c) => c.companyName },

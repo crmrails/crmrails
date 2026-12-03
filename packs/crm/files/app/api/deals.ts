@@ -4,7 +4,7 @@ import { and, desc, eq, getTableColumns } from 'drizzle-orm'
 import { db } from '../db/client'
 import { companies, contacts, deals, DEAL_STAGES } from '../db/schema'
 import { requireUser, type Env } from './_guard'
-import { body } from './_validate'
+import { body, query } from './_validate'
 import { assertCompany, assertContact, logActivity, notFound, visibleTo } from './_crm'
 
 const input = z.object({
@@ -17,13 +17,21 @@ const input = z.object({
 
 export const dealRoutes = new Hono<Env>()
   .use('*', requireUser)
-  .get('/', (c) => {
+  // ?contactId= / ?companyId= — deals of one contact or company (record pages).
+  .get('/', query(z.object({ contactId: z.coerce.number().int().optional(), companyId: z.coerce.number().int().optional() })), (c) => {
+    const { contactId, companyId } = c.req.valid('query')
     const rows = db
       .select({ ...getTableColumns(deals), contactName: contacts.name, companyName: companies.name })
       .from(deals)
       .leftJoin(contacts, eq(contacts.id, deals.contactId))
       .leftJoin(companies, eq(companies.id, deals.companyId))
-      .where(visibleTo(c.get('user'), deals.ownerId))
+      .where(
+        and(
+          visibleTo(c.get('user'), deals.ownerId),
+          contactId === undefined ? undefined : eq(deals.contactId, contactId),
+          companyId === undefined ? undefined : eq(deals.companyId, companyId),
+        ),
+      )
       .orderBy(desc(deals.updatedAt))
       .all()
     return c.json(rows)

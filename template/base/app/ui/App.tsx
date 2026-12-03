@@ -2,8 +2,9 @@
 import { createContext, useContext, useEffect, useState, type FormEvent } from 'react'
 import { client, call } from './api'
 import { pages } from './pages'
-import { Button, Card, ErrorText, Field, Input, useAction, useQuery } from './kit'
+import { Button, Card, ErrorText, Field, Input, findPage, useAction, useQuery } from './kit'
 import type { SessionUser } from '../api/_guard'
+// crmrails:app-imports
 
 const UserContext = createContext<SessionUser | null>(null)
 /** The signed-in user, inside a normal (signed-in) page. Public pages must not call this. */
@@ -13,7 +14,11 @@ export const useUser = () => {
   return user
 }
 
-function usePath() {
+export const ParamsContext = createContext<Record<string, string>>({})
+/** Parameters of the current page: on '/contacts/:id' at #/contacts/5, useParams<{ id: string }>() gives { id: '5' }. */
+export const useParams = <T extends Record<string, string>>() => useContext(ParamsContext) as T
+
+export function usePath() {
   const read = () => window.location.hash.slice(1) || '/'
   const [path, setPath] = useState(read)
   useEffect(() => {
@@ -26,16 +31,21 @@ function usePath() {
 
 export function App() {
   const path = usePath()
-  const publicPage = pages.find((p) => p.public && p.path === path)
-  if (publicPage) {
+  const open = findPage(pages.filter((p) => p.public), path)
+  if (open) {
     // Public pages: no sign-in, no navigation. Anyone with the link sees them.
-    const Public = publicPage.component
+    const Public = open.page.component
     return (
-      <div className="public">
-        <Public />
-      </div>
+      <ParamsContext.Provider value={open.params}>
+        <div className="public">
+          <Public />
+        </div>
+      </ParamsContext.Provider>
     )
   }
+  // Portal pages (portal pack) are for customer accounts: their own shell, sign-in and cookie.
+  const portal = findPage(pages.filter((p) => p.portal), path)
+  // crmrails:shells
   return <SignedIn />
 }
 
@@ -57,8 +67,9 @@ function SignedIn() {
 
 function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }) {
   const path = usePath()
-  const visible = pages.filter((p) => !p.public && (!p.role || p.role === user.role))
-  const page = visible.find((p) => p.path === path) ?? visible[0]
+  const visible = pages.filter((p) => !p.public && !p.portal && (!p.role || p.role === user.role))
+  const hit = findPage(visible, path) ?? { page: visible[0], params: {} }
+  const page = hit.page
   const Current = page.component
   const signOut = async () => {
     await call(client.api.auth.logout.$post())
@@ -69,9 +80,10 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
       <nav className="nav">
         <div className="brand">CRM</div>
         {visible
-          .filter((p) => !p.hidden)
+          .filter((p) => !p.hidden && !p.path.includes(':'))
           .map((p) => (
-            <a key={p.path} href={`#${p.path}`} className={p === page ? 'active' : ''}>
+            // A record page ('/contacts/:id') highlights its list page ('/contacts').
+            <a key={p.path} href={`#${p.path}`} className={p === page || (p.path !== '/' && path.startsWith(p.path + '/')) ? 'active' : ''}>
               {p.title}
             </a>
           ))}
@@ -85,7 +97,9 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
         </div>
       </nav>
       <main className="main">
-        <Current />
+        <ParamsContext.Provider value={hit.params}>
+          <Current key={path} />
+        </ParamsContext.Provider>
       </main>
     </div>
   )

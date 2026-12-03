@@ -4,6 +4,8 @@ This repository is the framework, not an app. Apps are generated from it.
 
 - `src/` — the CLI (plain Node ESM, no dependencies). `src/rules/base.md` becomes the generated part of every app's AGENTS.md.
 - `template/base/` — files copied into every new app. `gitignore` is renamed to `.gitignore` on copy.
+- `src/probe/probe.ts` — run by `check` with bun inside the app: calls every route (access, ownership, portal). It is not copied into apps.
+- `src/commands/entity.mjs` — `crmrails add entity` (templates for table, API, list page, record page).
 - `packs/<name>/` — `pack.json` (deps, marker inserts), `files/` (copied into the app), `rules.md` (appended to the app's AGENTS.md).
 - `scripts/smoke.mjs` — end-to-end test. Run it after every change: `node scripts/smoke.mjs`.
 

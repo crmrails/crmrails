@@ -44,6 +44,15 @@ export const companyRoutes = new Hono<Env>()
     logActivity(user, 'company', id, 'updated', row.name)
     return c.json(row)
   })
+  .get('/:id', (c) => {
+    const row = db
+      .select()
+      .from(companies)
+      .where(and(eq(companies.id, Number(c.req.param('id'))), visibleTo(c.get('user'), companies.ownerId)))
+      .get()
+    if (!row) notFound('company')
+    return c.json(row)
+  })
   .delete('/:id', (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))

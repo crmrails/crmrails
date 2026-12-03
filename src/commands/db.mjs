@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, isAbsolute } from 'node:path'
+import { createHash } from 'node:crypto'
 import { findRoot } from '../lib/project.mjs'
-import { localBin, run } from '../lib/run.mjs'
+import { hasBun, localBin, run } from '../lib/run.mjs'
 
 export const ALLOW_MARKER = '-- crmrails:allow-data-loss'
 
@@ -23,6 +24,19 @@ export function dangerousStatements(sql) {
   return found
 }
 
+/**
+ * ADD COLUMN ... NOT NULL without DEFAULT: SQLite accepts it on an empty table but refuses it when the
+ * table has rows, so the migration passes on a fresh database and stops the server on real data.
+ */
+export function requiredColumnWithoutDefault(sql) {
+  const found = []
+  for (const m of sql.matchAll(/ALTER TABLE [`"]?(\w+)[`"]? ADD (?:COLUMN )?[`"]?(\w+)[`"]?([^;]*)/gi)) {
+    const rest = m[3].replace(/--> statement-breakpoint[\s\S]*$/, '')
+    if (/\bNOT NULL\b/i.test(rest) && !/\bDEFAULT\b/i.test(rest)) found.push(`${m[1]}.${m[2]}`)
+  }
+  return found
+}
+
 /** Migrations that lose data and were not explicitly approved. */
 export function unapprovedDataLoss(root) {
   const dir = join(root, 'drizzle')
@@ -37,7 +51,7 @@ export function unapprovedDataLoss(root) {
 }
 
 /** Remove a just-generated migration completely: SQL file, snapshot and journal entry. */
-function discardMigration(root, file) {
+export function discardMigration(root, file) {
   const dir = join(root, 'drizzle')
   const tag = file.replace(/\.sql$/, '')
   rmSync(join(dir, file), { force: true })
@@ -61,6 +75,17 @@ export function generateMigration(root, { allowDataLoss = false } = {}) {
   const created = sqlFiles().filter((f) => !before.includes(f))
   if (!created.length) return { ok: true, message: 'no schema changes' }
 
+  const required = created.flatMap((f) => requiredColumnWithoutDefault(readFileSync(join(root, 'drizzle', f), 'utf8')))
+  if (required.length) {
+    for (const f of created) discardMigration(root, f)
+    return {
+      ok: false,
+      message:
+        `NOT created: column ${required.join(', ')} is required but has no default, so existing rows would break the app on start. ` +
+        "Add .default(...) (or $defaultFn won't help: SQLite needs a SQL default) or make it optional, then run bunx crmrails db again.",
+    }
+  }
+
   const lossy = created
     .map((f) => ({ f, statements: dangerousStatements(readFileSync(join(root, 'drizzle', f), 'utf8')) }))
     .filter((x) => x.statements.length)
@@ -81,9 +106,46 @@ export function generateMigration(root, { allowDataLoss = false } = {}) {
   return { ok: true, message: `created ${created.join(', ')}${lossy.length ? ' (deletes data — approved)' : ''}; applied automatically on next start` }
 }
 
-export async function db({ allowDataLoss = false } = {}) {
-  const root = findRoot()
+/** Hashes of the migrations recorded in the app's database (data.db), or null when there is no database. */
+function appliedHashes(root) {
+  const path = process.env.DATABASE_PATH && process.env.DATABASE_PATH !== ':memory:' ? process.env.DATABASE_PATH : 'data.db'
+  const full = isAbsolute(path) ? path : join(root, path)
+  if (!existsSync(full)) return null
+  if (!hasBun()) throw new Error(`cannot read ${path} without bun; install bun or remove the migration by hand`)
+  const script =
+    "import { Database } from 'bun:sqlite'; const d = new Database(process.argv[1], { readonly: true });" +
+    "let rows = []; try { rows = d.query('SELECT hash FROM __drizzle_migrations').all().map((r) => r.hash) } catch {}; console.log(JSON.stringify(rows))"
+  const r = run('bun', ['-e', script, full], { cwd: root })
+  if (r.status !== 0) throw new Error(`cannot read ${path}: ${(r.stderr || r.stdout).trim().split('\n').pop()}`)
+  return JSON.parse(r.stdout.trim().split('\n').pop() || '[]')
+}
+
+/**
+ * Throw away the newest migration and generate it again from app/db, but only while it is not applied
+ * to data.db yet. An applied migration stays; the fix is a follow-up migration.
+ */
+export function redoMigration(root, { allowDataLoss = false } = {}) {
+  const journalPath = join(root, 'drizzle', 'meta', '_journal.json')
+  const entries = existsSync(journalPath) ? JSON.parse(readFileSync(journalPath, 'utf8')).entries ?? [] : []
+  const last = entries[entries.length - 1]
+  if (!last) return { ok: false, message: 'there is no migration to redo' }
+  const file = `${last.tag}.sql`
+  const path = join(root, 'drizzle', file)
+  if (existsSync(path)) {
+    const hash = createHash('sha256').update(readFileSync(path, 'utf8')).digest('hex')
+    const applied = appliedHashes(root)
+    if (applied?.includes(hash)) {
+      return { ok: false, message: `drizzle/${file} is already applied to data.db; change app/db and run bunx crmrails db to write a follow-up migration` }
+    }
+  }
+  discardMigration(root, file)
   const r = generateMigration(root, { allowDataLoss })
+  return { ok: r.ok, message: `removed drizzle/${file}; ${r.message}` }
+}
+
+export async function db({ allowDataLoss = false, redo = false } = {}) {
+  const root = findRoot()
+  const r = redo ? redoMigration(root, { allowDataLoss }) : generateMigration(root, { allowDataLoss })
   console.log(r.message)
   return r.ok ? 0 : 1
 }

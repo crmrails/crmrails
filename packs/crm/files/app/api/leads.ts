@@ -1,10 +1,12 @@
 // crmrails:public — the web form for visitors: creates a contact and a new "lead" deal.
-// Owned by the first admin; they can reassign it. Rate-limited and with a hidden honeypot field against bots.
+// Who owns it: LEAD_ASSIGN = first-admin (default) | round-robin | contact-owner (see _assign.ts).
+// Rate-limited and with a hidden honeypot field against bots.
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { asc, eq } from 'drizzle-orm'
+import { notInArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { contacts, deals, users } from '../db/schema'
+import { assignMode, pickAssignee } from './_assign'
 import { rateLimit } from './_guard'
 import { body } from './_validate'
 import { logActivity } from './_crm'
@@ -22,8 +24,8 @@ export const leadRoutes = new Hono().post('/', rateLimit({ max: 5, windowSec: 60
   if (website) return c.json({ ok: true }) // bot: pretend success, store nothing
   if (!lead.email && !lead.phone) return c.json({ ok: false, problem: 'leave an email or a phone number' })
 
-  const owner = db.select({ id: users.id, email: users.email, name: users.name, role: users.role }).from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).get()
-  if (!owner) return c.json({ ok: false, problem: 'the form is not open yet' })
+  if (!db.select({ id: users.id }).from(users).get()) return c.json({ ok: false, problem: 'the form is not open yet' })
+  const owner = pickAssignee(assignMode(process.env.LEAD_ASSIGN, 'first-admin'), { ownerColumn: deals.ownerId, openWhere: notInArray(deals.stage, ['won', 'lost']) })
 
   db.transaction((tx) => {
     const contact = tx

@@ -39,8 +39,8 @@ function session() {
   }
 }
 
-async function startServer() {
-  server = spawn('bun', ['server.ts'], { cwd: app, env: { ...process.env, PORT: String(PORT) }, stdio: 'pipe' })
+async function startServer(env = {}) {
+  server = spawn('bun', ['server.ts'], { cwd: app, env: { ...process.env, PORT: String(PORT), ...env }, stdio: 'pipe' })
   for (let i = 0; i < 100; i++) {
     try {
       if ((await fetch(`http://localhost:${PORT}/api/health`)).ok) return
@@ -53,8 +53,12 @@ async function startServer() {
 try {
   const created = spawnSync('node', [CLI, 'create', 'app'], { cwd: work, encoding: 'utf8' })
   ok(created.status === 0, 'create app')
+  const t0 = Date.now()
   const check = JSON.parse(cli('check').stdout)
+  const checkSeconds = (Date.now() - t0) / 1000
   ok(check.ok, `fresh app passes check ${check.ok ? '' : JSON.stringify(check.errors)}`)
+  ok(check.probe?.ran && check.probe.seeded.includes('contacts') && check.tests?.ran && check.tests.passed >= 3 && check.tests.failed === 0, `check ran the route probe and the crm tests (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
+  ok(checkSeconds < 20, `check on a fresh app takes under 20 s (${checkSeconds.toFixed(1)} s)`)
 
   await startServer()
   const admin = session()
@@ -115,6 +119,311 @@ try {
   const page = await fetch(`http://localhost:${PORT}/`)
   ok(page.ok, 'app page is served')
 
+  const contactPage = await fetch(`http://localhost:${PORT}/api/contacts/${mgrContact.id}`, { headers: {} })
+  ok(contactPage.status === 401, 'contact card endpoint needs sign-in')
+  ok((await mgr('GET', `/contacts/${mgrContact.id}`)).body.name === 'Ivan', 'GET /contacts/:id returns the contact')
+  ok((await mgr('GET', `/contacts/${(await admin('GET', '/contacts')).body.find((c) => c.name === 'Visitor One').id}`)).status === 404, "manager gets 404 on another manager's contact card")
+  const contactLog = (await mgr('GET', `/activity?entity=contact&entityId=${mgrContact.id}`)).body
+  ok(contactLog.length >= 1 && contactLog.every((a) => a.entity === 'contact' && a.entityId === mgrContact.id), 'activity filters by entity and entityId')
+
+  server.kill()
+  server = null
+
+  // ---- check calls the routes (probe) and runs the tests ----
+  const indexPath = join(app, 'app', 'api', 'index.ts')
+  const indexOriginal = readFileSync(indexPath, 'utf8')
+  const mount = (file, name) =>
+    writeFileSync(indexPath, readFileSync(indexPath, 'utf8').replace('// crmrails:imports', `import { ${name} } from './${file}'\n// crmrails:imports`).replace('  // crmrails:routes', `  .route('/${file}', ${name})\n  // crmrails:routes`))
+  writeFileSync(join(app, 'app', 'api', 'sneaky.ts'), "// requireUser\nimport { Hono } from 'hono'\n\nexport const sneakyRoutes = new Hono().get('/', (c) => c.json({ secret: true }))\n")
+  mount('sneaky', 'sneakyRoutes')
+  const sneaky = JSON.parse(cli('check').stdout)
+  ok(!sneaky.ok && sneaky.errors.some((e) => e.check === 'access' && e.file === 'app/api/sneaky.ts' && e.line === 4), `a comment "// requireUser" does not pass the access check (${JSON.stringify(sneaky.errors.map((e) => e.check + ' ' + e.file))})`)
+  rmSync(join(app, 'app', 'api', 'sneaky.ts'))
+  writeFileSync(indexPath, indexOriginal)
+
+  writeFileSync(
+    join(app, 'app', 'api', 'early.ts'),
+    "import { Hono } from 'hono'\nimport { requireUser, type Env } from './_guard'\n\nexport const earlyRoutes = new Hono<Env>()\n  .get('/x', (c) => c.json({ ok: true }))\n  .use('*', requireUser)\n  .get('/y', (c) => c.json({ ok: true }))\n",
+  )
+  mount('early', 'earlyRoutes')
+  const early = JSON.parse(cli('check').stdout)
+  const earlyErrors = early.errors.filter((e) => e.file === 'app/api/early.ts')
+  ok(earlyErrors.length === 1 && earlyErrors[0].check === 'access' && earlyErrors[0].message.includes('/x') && earlyErrors[0].line === 5, `a route registered before .use('*', requireUser) is flagged (${JSON.stringify(earlyErrors)})`)
+  rmSync(join(app, 'app', 'api', 'early.ts'))
+  writeFileSync(indexPath, indexOriginal)
+
+  writeFileSync(join(app, 'app', 'test', 'fail.test.ts'), "import { expect, test } from 'bun:test'\n\ntest('stock never goes negative', () => {\n  expect(1 + 1).toBe(3)\n})\n")
+  const failing = JSON.parse(cli('check').stdout)
+  ok(!failing.ok && failing.errors.some((e) => e.check === 'tests' && e.file === 'app/test/fail.test.ts' && e.line === 4 && e.message.includes('stock never goes negative')), `a failing test fails the check (${JSON.stringify(failing.errors)})`)
+  rmSync(join(app, 'app', 'test', 'fail.test.ts'))
+
+  // ---- crmrails add entity ----
+  const addCars = cli('add', 'entity', 'cars', 'make:text!', 'model:text', 'vin:text', 'year:int', '--parent', 'contacts')
+  ok(addCars.status === 0 && addCars.stdout.includes('app/api/cars.ts') && addCars.stdout.includes('contactId'), `add entity cars --parent contacts (${(addCars.stderr || '').trim()})`)
+  const carsCheck = JSON.parse(cli('check').stdout)
+  ok(carsCheck.ok && carsCheck.probe.seeded.includes('cars'), `check is green after add entity, probe included (${JSON.stringify(carsCheck.errors)})`)
+  ok(readFileSync(join(app, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes("{ key: 'cars', title: 'Cars', content: <CarsOfContact contactId={contactId} /> },"), 'add entity --parent contacts adds a Cars tab to the contact page')
+  ok(cli('add', 'entity', 'cars', 'make:text').status !== 0, 'add entity refuses a name that exists')
+  const carsApi = join(app, 'app', 'api', 'cars.ts')
+  const carsOriginal = readFileSync(carsApi, 'utf8')
+  writeFileSync(carsApi, carsOriginal.replace('.where(and(visibleTo(c.get(\'user\'), cars.ownerId), contactId', '.where(and(contactId'))
+  const leaky = JSON.parse(cli('check').stdout)
+  ok(!leaky.ok && leaky.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/cars.ts' && e.message.includes('GET /cars') && e.fix.includes('cars.ownerId')), `a list without visibleTo is flagged as ownership (${JSON.stringify(leaky.errors)})`)
+  writeFileSync(carsApi, carsOriginal)
+  ok(JSON.parse(cli('check').stdout).ok, 'putting visibleTo back makes check green')
+
+  const addShared = cli('add', 'entity', 'tools', 'title:text!', 'price:money', 'boughtOn:date', 'working:bool', 'state:enum(new|used|broken)!', '--shared')
+  ok(addShared.status === 0, `add entity tools --shared (${(addShared.stderr || '').trim()})`)
+  const sharedCheck = JSON.parse(cli('check').stdout)
+  ok(sharedCheck.ok, `check is green after a shared entity (${JSON.stringify(sharedCheck.errors)})`)
+
+  // ---- owned rows under a shared parent: no false leak, fixes name the table that leaked ----
+  const sqlFiles = () => readdirSync(join(app, 'drizzle')).filter((f) => f.endsWith('.sql'))
+  ok(cli('add', 'entity', 'services', 'name:text!', '--shared').status === 0 && cli('add', 'entity', 'bookings', 'note:text', '--parent', 'services').status === 0, 'add entity services --shared, bookings --parent services')
+  const parentCheck = JSON.parse(cli('check').stdout)
+  ok(parentCheck.ok && !parentCheck.errors.some((e) => e.check === 'ownership') && parentCheck.probe.seeded.includes('bookings') && !parentCheck.probe.seeded.includes('services'), `a shared parent of owned rows is not a leak (${JSON.stringify(parentCheck.errors)})`)
+  const bookingsApi = join(app, 'app', 'api', 'bookings.ts')
+  const bookingsOriginal = readFileSync(bookingsApi, 'utf8')
+  writeFileSync(bookingsApi, bookingsOriginal.replace(".where(and(visibleTo(c.get('user'), bookings.ownerId), serviceId", '.where(and(serviceId'))
+  const bookingsLeak = JSON.parse(cli('check').stdout)
+  ok(bookingsLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/bookings.ts' && e.fix.includes('bookings.ownerId')), `a child list without visibleTo is flagged with bookings.ownerId (${JSON.stringify(bookingsLeak.errors)})`)
+  writeFileSync(bookingsApi, bookingsOriginal)
+  const servicesApi = join(app, 'app', 'api', 'services.ts')
+  const servicesOriginal = readFileSync(servicesApi, 'utf8')
+  writeFileSync(
+    servicesApi,
+    servicesOriginal
+      .replace("import { services } from '../db/schema'", "import { bookings, services } from '../db/schema'")
+      .replace('      .select()\n      .from(services)\n      .orderBy', '      .select({ id: services.id, name: services.name, note: bookings.note })\n      .from(services)\n      .leftJoin(bookings, eq(bookings.serviceId, services.id))\n      .orderBy'),
+  )
+  const joinLeak = JSON.parse(cli('check').stdout)
+  const joinErr = joinLeak.errors.find((e) => e.check === 'ownership' && e.file === 'app/api/services.ts')
+  ok(joinErr && joinErr.fix.includes('bookings.ownerId') && !joinErr.fix.includes('services.ownerId'), `a shared list that joins owned rows names the joined table in the fix (${JSON.stringify(joinLeak.errors)})`)
+  writeFileSync(servicesApi, servicesOriginal)
+
+  // ---- migrations must work on a database that has rows ----
+  const bookingsDb = join(app, 'app', 'db', 'bookings.ts')
+  const bookingsDbOriginal = readFileSync(bookingsDb, 'utf8')
+  const migsBeforeRequired = sqlFiles().length
+  writeFileSync(bookingsDb, bookingsDbOriginal.replace("    note: text('note'),\n", "    note: text('note'),\n    endsAt: integer('ends_at', { mode: 'timestamp' }).notNull(),\n"))
+  const requiredDb = cli('db')
+  ok(requiredDb.status === 1 && requiredDb.stdout.includes('NOT created: column bookings.ends_at is required but has no default') && sqlFiles().length === migsBeforeRequired, `db refuses a required column without a default (${requiredDb.stdout.trim()})`)
+  writeFileSync(
+    bookingsDb,
+    bookingsDbOriginal
+      .replace("import { users } from './auth'", "import { sql } from 'drizzle-orm'\nimport { users } from './auth'")
+      .replace("    note: text('note'),\n", "    note: text('note'),\n    endsAt: integer('ends_at', { mode: 'timestamp' }).notNull().default(sql`0`),\n"),
+  )
+  const defaultDb = cli('db')
+  ok(defaultDb.status === 0 && sqlFiles().length === migsBeforeRequired + 1, `with .default(...) the migration is created (${defaultDb.stdout.trim()})`)
+  const withDefault = JSON.parse(cli('check').stdout)
+  ok(withDefault.ok, `check is green with the defaulted column (${JSON.stringify(withDefault.errors)})`)
+  const bookingsDbDefaulted = readFileSync(bookingsDb, 'utf8')
+  writeFileSync(bookingsDb, bookingsDbDefaulted.replace("    note: text('note'),\n", "    note: text('note').notNull(),\n"))
+  const beforeRebuild = sqlFiles()
+  const rebuild = cli('db')
+  const rebuildFile = sqlFiles().find((f) => !beforeRebuild.includes(f))
+  const onData = JSON.parse(cli('check').stdout)
+  ok(rebuildFile && onData.errors.some((e) => e.check === 'migrations' && e.file === `drizzle/${rebuildFile}` && e.message.includes('already has rows') && e.fix.includes('--redo')), `a rebuild that makes a nullable column NOT NULL fails on data (${rebuild.stdout.trim()} ${JSON.stringify(onData.errors.filter((e) => e.check === 'migrations'))})`)
+  writeFileSync(bookingsDb, bookingsDbDefaulted)
+  const redo = cli('db', '--redo')
+  ok(redo.status === 0 && !sqlFiles().includes(rebuildFile) && sqlFiles().length === migsBeforeRequired + 1, `db --redo removes the unapplied migration after app/db is reverted (${redo.stdout.trim()})`)
+  ok(JSON.parse(cli('check').stdout).ok, 'check is green after --redo')
+
+  const cardTest = spawnSync('bun', ['-e', "const { pages } = await import('./app/ui/pages.ts'); const { findPage } = await import('./app/ui/kit.tsx'); const a = findPage(pages, '/contacts/5'); const b = findPage(pages, '/cars/7'); const c = findPage(pages, '/contacts'); console.log(JSON.stringify([a?.page.component.name, a?.params, b?.page.component.name, b?.params, c?.page.component.name]))"], { cwd: app, encoding: 'utf8' })
+  ok(cardTest.stdout.trim() === JSON.stringify(['ContactCard', { id: '5' }, 'CarCard', { id: '7' }, 'Contacts']), `record pages resolve with params (${cardTest.stdout.trim()}${cardTest.stderr.trim()})`)
+
+  const crmPath = join(app, 'app', 'db', 'crm.ts')
+  const crmOriginal = readFileSync(crmPath, 'utf8')
+  writeFileSync(crmPath, crmOriginal.replace("entity: text('entity').notNull()", "entity: text('entity', { enum: ['company', 'contact', 'deal'] }).notNull()"))
+  const enumDb = cli('db')
+  ok(enumDb.stdout.includes('no schema changes'), `the activities entity enum is TypeScript-only: no migration (${enumDb.stdout.trim()})`)
+  writeFileSync(crmPath, crmOriginal)
+
+  await startServer()
+  ok((await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })).status === 200, 'admin signs in again')
+  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
+  const mgr2 = session()
+  await admin('POST', '/users', { email: 'mgr2@example.com', password: 'secret123', name: 'Mgr2', role: 'manager' })
+  ok((await mgr2('POST', '/auth/login', { email: 'mgr2@example.com', password: 'secret123' })).status === 200, 'second manager signs in')
+  const otherContact = (await mgr('POST', '/contacts', { name: 'Olga' })).body
+  const car = (await mgr('POST', '/cars', { make: 'Lada', model: 'Niva', contactId: mgrContact.id })).body
+  ok(car.id > 0 && car.ownerId > 0, 'manager adds a car to own contact')
+  await mgr('POST', '/cars', { make: 'Volga', contactId: otherContact.id })
+  ok((await mgr2('GET', `/cars/${car.id}`)).status === 404, "another manager gets 404 on GET of someone's car")
+  ok((await mgr2('PATCH', `/cars/${car.id}`, { make: 'Taken' })).status === 404, "another manager gets 404 on PATCH of someone's car")
+  ok((await mgr2('DELETE', `/cars/${car.id}`)).status === 404, "another manager gets 404 on DELETE of someone's car")
+  ok((await mgr2('POST', '/cars', { make: 'Sneaky', contactId: mgrContact.id })).status === 404, "another manager cannot attach a car to someone's contact")
+  const ofContact = (await mgr('GET', `/cars?contactId=${mgrContact.id}`)).body
+  ok(ofContact.length === 1 && ofContact[0].make === 'Lada', `?contactId= lists only that contact's cars (${JSON.stringify(ofContact)})`)
+  ok((await mgr2('GET', '/cars')).body.length === 0, 'another manager sees no cars')
+  ok((await mgr('GET', '/activity')).body.some((a) => a.entity === 'car' && a.action === 'created'), 'car creation is in the activity log')
+  const blocked = await mgr('DELETE', `/contacts/${mgrContact.id}`)
+  ok(blocked.status === 409 && blocked.body.error.includes('linked records'), `deleting a contact that has a car is refused with 409 (${blocked.status})`)
+  ok((await mgr('GET', `/contacts/${mgrContact.id}`)).status === 200 && (await mgr('GET', `/cars/${car.id}`)).status === 200, 'the refused delete removed nothing')
+  const tool = (await mgr('POST', '/tools', { title: 'Drill', state: 'new', price: undefined, priceCents: 1999 })).body
+  ok(tool.id > 0 && tool.createdBy > 0, 'shared entity: manager adds a row')
+  ok((await mgr2('GET', '/tools')).body.some((t) => t.id === tool.id), 'shared entity: another manager sees it in the list')
+  const sharedPatch = await mgr2('PATCH', `/tools/${tool.id}`, { title: 'Mine now' })
+  ok(sharedPatch.status === 403 || sharedPatch.status === 404, `shared entity: another manager cannot edit it (${sharedPatch.status})`)
+  ok((await mgr2('DELETE', `/tools/${tool.id}`)).status === 403, 'shared entity: another manager cannot delete it')
+  ok((await admin('PATCH', `/tools/${tool.id}`, { title: 'Drill 2' })).status === 200, 'shared entity: admin can edit it')
+
+  server.kill()
+  server = null
+
+  // ---- portal pack: customer accounts ----
+  const addPortal = cli('add', 'portal')
+  ok(addPortal.status === 0, `add portal (${(addPortal.stderr || '').trim()})`)
+  const portalCheck = JSON.parse(cli('check').stdout)
+  const indexOriginalPortal = readFileSync(indexPath, 'utf8')
+  ok(portalCheck.ok && portalCheck.probe.seeded.includes('requests') && portalCheck.tests.failed === 0, `check is green with the portal pack (${JSON.stringify(portalCheck.errors)})`)
+
+  await startServer()
+  await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })
+  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
+  const custA = session()
+  const custB = session()
+  const invite = (await mgr('POST', '/portal-invites', { contactId: mgrContact.id })).body
+  ok(typeof invite.link === 'string' && invite.link.startsWith('/#/portal/join/'), 'staff invite a contact and get a link')
+  ok((await mgr2('POST', '/portal-invites', { contactId: mgrContact.id })).status === 404, "staff cannot invite someone else's contact")
+  const token = invite.link.split('/').pop()
+  ok((await custA('POST', '/portal-auth/join', { token, password: 'customer1' })).status === 200, 'the invite link sets a password and signs the customer in')
+  const reused = await session()('POST', '/portal-auth/join', { token, password: 'customer2' })
+  ok(reused.status === 400 || reused.status === 410, `an invite link works only once (${reused.status})`)
+  ok((await custA('GET', '/portal-auth/me')).body.account?.email === 'ivan@example.com', 'the portal account uses the contact email')
+  const petr = (await mgr('POST', '/contacts', { name: 'Petr', email: 'petr@example.com' })).body
+  const tokenB = (await mgr('POST', '/portal-invites', { contactId: petr.id })).body.link.split('/').pop()
+  await custB('POST', '/portal-auth/join', { token: tokenB, password: 'customer2' })
+  const req = (await custA('POST', '/portal-requests', { title: 'Oil change', body: 'next week' })).body
+  ok(req.id > 0 && req.status === 'new', 'a customer sends a request')
+  const staffView = (await mgr('GET', '/requests')).body
+  ok(staffView.some((r) => r.id === req.id && r.contactName === 'Ivan'), 'the owner of the contact sees the request')
+  ok(!(await mgr2('GET', '/requests')).body.some((r) => r.id === req.id), 'another manager does not see it')
+  ok((await mgr('PATCH', `/requests/${req.id}`, { status: 'in_progress' })).body.status === 'in_progress', 'staff move the request to in progress')
+  ok((await custA('GET', `/portal-requests/${req.id}`)).body.status === 'in_progress', 'the customer sees the new status')
+  ok((await custB('GET', `/portal-requests/${req.id}`)).status === 404, "another customer gets 404 on the request")
+  ok((await custB('GET', '/portal-requests')).body.length === 0, 'another customer sees an empty list')
+  const forged = (await custB('POST', '/portal-requests', { title: 'Forged', contactId: mgrContact.id })).body
+  ok((await mgr('GET', `/requests/${forged.id}`)).body.contactId === petr.id, 'contactId in the body is ignored; the session decides')
+  ok((await custA('GET', '/contacts')).status === 401, 'a portal session does not open staff endpoints')
+  ok((await mgr('GET', '/portal-requests')).status === 401, 'a staff session does not open portal endpoints')
+  ok((await session()('POST', '/portal-auth/signup', { name: 'Self', email: 'self@example.com', password: 'customer3' })).status === 403, 'self sign-up is closed unless PORTAL_SIGNUP=open')
+  const brute = session()
+  let lastLogin = 0
+  for (let i = 0; i < 11; i++) lastLogin = (await brute('POST', '/portal-auth/login', { email: 'ivan@example.com', password: 'wrong-pass' })).status
+  ok(lastLogin === 429, `portal login is rate-limited (${lastLogin})`)
+  ok((await mgr('DELETE', `/contacts/${petr.id}`)).status === 409, 'a contact with a portal account cannot be deleted')
+
+  server.kill()
+  server = null
+
+  const appliedRedo = cli('db', '--redo')
+  ok(appliedRedo.status === 1 && appliedRedo.stdout.includes('is already applied to data.db'), `db --redo refuses a migration already applied to data.db (${appliedRedo.stdout.trim()})`)
+
+  // A public GET that returns owned rows is a leak; the unchanged public files (leads, portal-auth) stay green.
+  writeFileSync(join(app, 'app', 'api', 'dump.ts'), "// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { contacts } from '../db/schema'\n\nexport const dumpRoutes = new Hono().get('/', (c) => c.json(db.select().from(contacts).all()))\n")
+  mount('dump', 'dumpRoutes')
+  const dump = JSON.parse(cli('check').stdout)
+  ok(
+    dump.errors.length === 1 && dump.errors[0].check === 'ownership' && dump.errors[0].file === 'app/api/dump.ts' && dump.errors[0].line === 6 && dump.errors[0].message.includes('public GET /dump') && dump.errors[0].message.includes('contacts'),
+    `a public GET that returns contacts fails the check, and only that file (${JSON.stringify(dump.errors)})`,
+  )
+  rmSync(join(app, 'app', 'api', 'dump.ts'))
+  writeFileSync(indexPath, indexOriginalPortal)
+
+  const portalApi = join(app, 'app', 'api', 'portal-requests.ts')
+  const portalOriginal = readFileSync(portalApi, 'utf8')
+  writeFileSync(portalApi, portalOriginal.replace(".where(mine(c.get('account'), requests.contactId)).orderBy", '.orderBy'))
+  const portalLeak = JSON.parse(cli('check').stdout)
+  ok(portalLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/portal-requests.ts' && e.message.includes('another customer')), `a portal list without mine() is flagged (${JSON.stringify(portalLeak.errors.map((e) => e.check + ' ' + e.file))})`)
+  writeFileSync(portalApi, portalOriginal.replace("import { mine, requirePortal, type PortalEnv } from './_portal'", "import { mine, type PortalEnv } from './_portal'").replace(".use('*', requirePortal)", ''))
+  const portalOpen = JSON.parse(cli('check').stdout)
+  ok(portalOpen.errors.some((e) => e.check === 'auth' && e.file === 'app/api/portal-requests.ts' && e.message.includes('requirePortal')) && portalOpen.errors.some((e) => e.check === 'access' && e.file === 'app/api/portal-requests.ts'), 'a portal file without requirePortal is flagged')
+  writeFileSync(portalApi, portalOriginal.replace(".use('*', requirePortal)", ".use('*', requireUser)").replace("import { rateLimit } from './_guard'", "import { rateLimit, requireUser } from './_guard'"))
+  const portalStaff = JSON.parse(cli('check').stdout)
+  ok(portalStaff.errors.some((e) => e.check === 'access' && e.file === 'app/api/portal-requests.ts' && e.message.includes('staff session')), `a portal file guarded by requireUser answers staff and is flagged (${JSON.stringify(portalStaff.errors.map((e) => e.message))})`)
+  writeFileSync(portalApi, portalOriginal)
+
+  // ---- helpdesk pack: tickets, assignment, SLA, portal side, e-mail in ----
+  const addHelpdesk = cli('add', 'helpdesk')
+  ok(addHelpdesk.status === 0, `add helpdesk (${(addHelpdesk.stderr || '').trim()})`)
+  const hdCheck = JSON.parse(cli('check').stdout)
+  ok(hdCheck.ok && hdCheck.probe.seeded.includes('tickets') && hdCheck.tests.failed === 0 && hdCheck.tests.passed >= 14, `check is green with the helpdesk pack, tickets probed, its tests pass (${JSON.stringify({ errors: hdCheck.errors, probe: hdCheck.probe, tests: hdCheck.tests })})`)
+  const ticketsApi = join(app, 'app', 'api', 'tickets.ts')
+  const ticketsOriginal = readFileSync(ticketsApi, 'utf8')
+  writeFileSync(ticketsApi, ticketsOriginal.replace('const row = db.select().from(tickets).where(visibleRow(user, id)).get()', 'const row = db.select().from(tickets).where(eq(tickets.id, id)).get()'))
+  const hdLeak = JSON.parse(cli('check').stdout)
+  ok(hdLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/tickets.ts' && e.message.includes('GET /tickets/:id') && e.fix.includes('tickets.ownerId')), `GET /tickets/:id without visibleTo is flagged (${JSON.stringify(hdLeak.errors.map((e) => e.message))})`)
+  writeFileSync(ticketsApi, ticketsOriginal)
+  const portalTicketsApi = join(app, 'app', 'api', 'portal-tickets.ts')
+  const portalTicketsOriginal = readFileSync(portalTicketsApi, 'utf8')
+  writeFileSync(portalTicketsApi, portalTicketsOriginal.replace("db.select(fields).from(tickets).where(mine(c.get('account'), tickets.contactId)).orderBy", 'db.select(fields).from(tickets).orderBy'))
+  const hdPortalLeak = JSON.parse(cli('check').stdout)
+  ok(hdPortalLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/portal-tickets.ts' && e.fix.includes('mine(') && e.fix.includes('tickets.contactId')), `portal tickets without mine() are flagged (${JSON.stringify(hdPortalLeak.errors.map((e) => e.message))})`)
+  writeFileSync(portalTicketsApi, portalTicketsOriginal)
+
+  await startServer({ HELPDESK_ASSIGN: 'round-robin', LEAD_ASSIGN: 'round-robin', HELPDESK_INBOUND_SECRET: 'smoke-inbound' })
+  await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })
+  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
+  await mgr2('POST', '/auth/login', { email: 'mgr2@example.com', password: 'secret123' })
+  const team = (await admin('GET', '/users')).body
+  const mgrId = team.find((u) => u.email === 'mgr@example.com').id
+  const mgr2Id = team.find((u) => u.email === 'mgr2@example.com').id
+  const adminContact = (await admin('POST', '/contacts', { name: 'Desk customer', email: 'desk@example.com' })).body
+  const rr = []
+  for (let i = 0; i < 4; i++) rr.push((await admin('POST', '/tickets', { contactId: adminContact.id, subject: `Round ${i}`, body: 'help' })).body.ownerId)
+  ok(rr.filter((id) => id === mgrId).length === 2 && rr.filter((id) => id === mgr2Id).length === 2, `HELPDESK_ASSIGN=round-robin splits 4 tickets 2/2 between two managers (${JSON.stringify(rr)})`)
+  const mgrTicketId = (await admin('GET', '/tickets')).body.find((t) => t.ownerId === mgrId).id
+  ok((await mgr2('GET', `/tickets/${mgrTicketId}`)).status === 404, "a manager gets 404 on another manager's ticket")
+  ok((await admin('GET', `/tickets/${mgrTicketId}`)).status === 200, 'an admin opens any ticket')
+  for (let i = 0; i < 4; i++) await anon('POST', '/leads', { name: `RR lead ${i}`, email: `rr${i}@example.com` })
+  const rrLeads = (await admin('GET', '/deals')).body.filter((d) => d.title.startsWith('Web form: RR lead'))
+  ok(rrLeads.length === 4 && rrLeads.filter((d) => d.ownerId === mgrId).length === 2 && rrLeads.filter((d) => d.ownerId === mgr2Id).length === 2, `LEAD_ASSIGN=round-robin splits web-form leads the same way (${JSON.stringify(rrLeads.map((d) => d.ownerId))})`)
+  ok((await anon('POST', '/helpdesk-inbound/generic?key=wrong', { from: 'x@example.com', subject: 'x', text: 'x' })).status === 401, 'e-mail in with a wrong key is refused')
+  const inbound = await anon('POST', '/helpdesk-inbound/generic?key=smoke-inbound', { from: 'Desk <DESK@example.com>', subject: `Re: [#${mgrTicketId}] Round`, text: 'thanks', messageId: '<smoke-1@example.com>' })
+  ok(inbound.status === 200 && JSON.stringify(inbound.body) === '{"ok":true}', 'e-mail in answers {ok:true} and nothing else')
+  ok((await admin('GET', `/tickets/${mgrTicketId}`)).body.messages.some((m) => m.body === 'thanks' && m.author === 'customer'), "a reply from the contact's address joins the ticket")
+  server.kill()
+  server = null
+
+  // ---- shop pack: catalog, stock, checkout into contacts, orders, storefront ----
+  const addShop = cli('add', 'shop')
+  ok(addShop.status === 0, `add shop (${(addShop.stderr || '').trim()})`)
+  const shopCheck = JSON.parse(cli('check').stdout)
+  ok(shopCheck.ok && shopCheck.probe.seeded.includes('orders') && !shopCheck.probe.seeded.includes('products') && shopCheck.tests.failed === 0 && shopCheck.tests.passed >= 22, `check is green with the shop pack, orders probed, no false leak through products (${JSON.stringify({ errors: shopCheck.errors, probe: shopCheck.probe, tests: shopCheck.tests })})`)
+  const shopApi = join(app, 'app', 'api', 'shop.ts')
+  const shopOriginal = readFileSync(shopApi, 'utf8')
+  writeFileSync(shopApi, shopOriginal.replace(".get('/products', (c) => c.json(activeProducts()))", ".get('/products', (c) => c.json(db.select().from(orders).all()))"))
+  const shopLeak = JSON.parse(cli('check').stdout)
+  ok(shopLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/shop.ts' && e.message.includes('public GET /shop/products') && e.message.includes('orders')), `a storefront endpoint that returns orders fails the check (${JSON.stringify(shopLeak.errors.map((e) => e.message))})`)
+  writeFileSync(shopApi, shopOriginal)
+  writeFileSync(join(app, 'app', 'site', 'leak.ts'), "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { orders } from '../db/schema'\n\nexport const leakSite = new Hono().get('/leak', (c) => c.json(db.select().from(orders).all()))\n")
+  const siteLeak = JSON.parse(cli('check').stdout)
+  ok(siteLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/site/leak.ts' && e.line === 5), `server-rendered pages in app/site are probed as a visitor (${JSON.stringify(siteLeak.errors.map((e) => e.file + ' ' + e.message))})`)
+  rmSync(join(app, 'app', 'site', 'leak.ts'))
+
+  await startServer()
+  await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })
+  await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
+  const lamp = (await admin('POST', '/products', { name: 'Desk lamp', description: 'Warm light', priceCents: 2599 })).body
+  ok(lamp.slug === 'desk-lamp', `admin adds a product, slug from the name (${JSON.stringify(lamp)})`)
+  ok((await mgr('PATCH', `/products/${lamp.id}`, { name: 'Mine' })).status === 403, 'a manager cannot edit products')
+  await admin('POST', `/products/${lamp.id}/stock`, { delta: 1, reason: 'restock' })
+  const shopPage = await fetch(`http://localhost:${PORT}/shop/p/desk-lamp`)
+  const shopHtml = await shopPage.text()
+  ok(shopPage.ok && shopHtml.includes('<title>Desk lamp') && shopHtml.includes('rel="canonical"') && shopHtml.includes('application/ld+json'), 'the server renders the product page at /shop/p/<slug>')
+  ok((await (await fetch(`http://localhost:${PORT}/sitemap.xml`)).text()).includes('/shop/p/desk-lamp'), 'sitemap.xml lists the product')
+  const buy = await anon('POST', '/shop/checkout', { items: [{ productId: lamp.id, qty: 1, priceCents: 1 }], name: 'Buyer One', email: 'Buyer@Example.com', phone: '+1 555', address: '1 Main St' })
+  ok(buy.status === 200 && buy.body.orderUrl.startsWith('/shop/order/') && buy.body.redirectUrl === null, `checkout with manual payment returns the order link (${JSON.stringify(buy.body)})`)
+  ok((await anon('POST', '/shop/checkout', { items: [{ productId: lamp.id, qty: 1 }], name: 'Late', email: 'late@example.com', phone: '+1 555', address: '2 Main St' })).status === 409, 'the last unit cannot be sold twice')
+  const placed = (await admin('GET', '/orders')).body[0]
+  ok(placed.totalCents === 2599 && placed.status === 'pending_payment', 'the total comes from the database price')
+  ok((await mgr('GET', `/orders/${placed.id}`)).status === 404, "a manager gets 404 on an order they do not handle")
+  ok((await admin('POST', `/orders/${placed.id}/mark-paid`)).body.status === 'paid', 'staff mark a manual order paid')
+  const orderPage = await (await fetch(`http://localhost:${PORT}${buy.body.orderUrl}`)).text()
+  ok(orderPage.includes('Paid') && !orderPage.includes('buyer@example.com') && !orderPage.includes('1 Main St'), 'the order page shows the status, not the contact details')
+  ok((await admin('GET', '/contacts')).body.some((c) => c.email === 'buyer@example.com'), 'the buyer is a CRM contact')
   server.kill()
   server = null
 
@@ -123,6 +432,10 @@ try {
   const openCheck = JSON.parse(cli('check').stdout)
   ok(openCheck.errors.some((e) => e.file === 'app/api/open.ts' && e.message.includes('no rate limit')), 'check flags a public write without rate limit')
   rmSync(join(app, 'app', 'api', 'open.ts'))
+  writeFileSync(join(app, 'app', 'site', 'open.ts'), "import { Hono } from 'hono'\nexport const openSite = new Hono().post('/subscribe', (c) => c.json({ ok: true }))\n")
+  const openSite = JSON.parse(cli('check').stdout)
+  ok(openSite.errors.some((e) => e.file === 'app/site/open.ts' && e.line === 2 && e.message.includes('no rate limit')), 'check flags a write in app/site without rate limit')
+  rmSync(join(app, 'app', 'site', 'open.ts'))
 
   // Data-loss guard: removing a column must not create a migration without approval.
   const schemaPath = join(app, 'app', 'db', 'crm.ts')

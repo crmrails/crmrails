@@ -121,3 +121,14 @@ export const contactRoutes = new Hono<Env>()
     if (imported) logActivity(user, 'contact', 0, 'imported', `${imported} contacts from CSV`)
     return c.json({ imported, skipped: lines.length - imported, problems: problems.slice(0, 20) })
   })
+  // One contact (the contact card). Keep '/:id' routes after fixed paths like '/export.csv'.
+  .get('/:id', (c) => {
+    const row = db
+      .select({ ...getTableColumns(contacts), companyName: companies.name })
+      .from(contacts)
+      .leftJoin(companies, eq(companies.id, contacts.companyId))
+      .where(and(eq(contacts.id, Number(c.req.param('id'))), visibleTo(c.get('user'), contacts.ownerId)))
+      .get()
+    if (!row) notFound('contact')
+    return c.json(row)
+  })

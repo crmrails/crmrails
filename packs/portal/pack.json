@@ -1,0 +1,105 @@
+{
+  "name": "portal",
+  "description": "Customer portal: invite contacts to sign in (separate cookie), they see and send only their own requests",
+  "requires": [
+    "crm"
+  ],
+  "dependencies": {},
+  "inserts": [
+    {
+      "file": "app/db/schema.ts",
+      "marker": "schema",
+      "line": "export * from './portal'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { portalAuthRoutes } from './portal-auth'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { portalInviteRoutes } from './portal-invites'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { portalRequestRoutes } from './portal-requests'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { requestRoutes } from './requests'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/portal-auth', portalAuthRoutes)"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/portal-invites', portalInviteRoutes)"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/portal-requests', portalRequestRoutes)"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/requests', requestRoutes)"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { Requests } from './pages/Requests'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { PortalHome } from './pages/PortalHome'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { PortalJoin } from './pages/PortalJoin'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/requests', title: 'Requests', component: Requests },"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/portal', title: 'My requests', component: PortalHome, portal: true },"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/portal/join/:token', title: 'Join the portal', component: PortalJoin, public: true },"
+    },
+    {
+      "file": "app/ui/App.tsx",
+      "marker": "app-imports",
+      "line": "import { PortalShell } from './PortalShell'"
+    },
+    {
+      "file": "app/ui/App.tsx",
+      "marker": "shells",
+      "line": "if (portal) return <PortalShell page={portal.page} params={portal.params} />"
+    },
+    {
+      "file": "app/ui/pages/ContactCard.tsx",
+      "marker": "contact-imports",
+      "line": "import { PortalInvite } from '../PortalInvite'"
+    },
+    {
+      "file": "app/ui/pages/ContactCard.tsx",
+      "marker": "contact-actions",
+      "line": "<PortalInvite contactId={contactId} />,"
+    }
+  ]
+}
