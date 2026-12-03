@@ -7,7 +7,7 @@ import { body } from './_validate'
 import { eq, count } from 'drizzle-orm'
 import { db } from '../db/client'
 import { sessions, users } from '../db/schema'
-import { SESSION_COOKIE, userFromSession } from './_guard'
+import { SESSION_COOKIE, rateLimit, userFromSession } from './_guard'
 
 const SESSION_DAYS = 30
 
@@ -35,7 +35,7 @@ export const authRoutes = new Hono()
     return c.json({ user, needsSetup: total === 0 })
   })
   // Only works while there are no users: creates the first admin.
-  .post('/setup', body(credentials.extend({ name: z.string().min(1) })), async (c) => {
+  .post('/setup', rateLimit({ max: 10, windowSec: 600 }), body(credentials.extend({ name: z.string().min(1) })), async (c) => {
     const total = db.select({ n: count() }).from(users).get()?.n ?? 0
     if (total > 0) throw new HTTPException(403, { message: 'already set up; ask an admin to add you' })
     const { email, password, name } = c.req.valid('json')
@@ -47,7 +47,7 @@ export const authRoutes = new Hono()
     setCookie(c, SESSION_COOKIE, startSession(user.id), cookieOptions)
     return c.json({ ok: true })
   })
-  .post('/login', body(credentials), async (c) => {
+  .post('/login', rateLimit({ max: 10, windowSec: 300 }), body(credentials), async (c) => {
     const { email, password } = c.req.valid('json')
     const user = db.select().from(users).where(eq(users.email, email)).get()
     if (!user || !(await Bun.password.verify(password, user.passwordHash))) {
@@ -56,7 +56,7 @@ export const authRoutes = new Hono()
     setCookie(c, SESSION_COOKIE, startSession(user.id), cookieOptions)
     return c.json({ ok: true })
   })
-  .post('/logout', async (c) => {
+  .post('/logout', rateLimit({ max: 30, windowSec: 60 }), async (c) => {
     const sid = getCookie(c, SESSION_COOKIE)
     if (sid) db.delete(sessions).where(eq(sessions.id, sid)).run()
     deleteCookie(c, SESSION_COOKIE, { path: '/' })

@@ -22,8 +22,8 @@ The task is done only when `crmrails check` returns `"ok": true`.
 |---|---|---|
 | Database tables | `app/db/<area>.ts`, exported from `app/db/schema.ts` | Drizzle ORM, SQLite (`bun:sqlite`) |
 | Server endpoints | `app/api/<area>.ts`, mounted in `app/api/index.ts` | Hono; one file per area |
-| Access checks | `app/api/_guard.ts` | `requireUser`, `requireRole('admin')`, `c.get('user')` |
-| Pages | `app/ui/pages/<Name>.tsx`, registered in `app/ui/pages.ts` | React; shows in the nav automatically |
+| Access checks | `app/api/_guard.ts` | `requireUser`, `requireRole('admin')`, `c.get('user')`, `rateLimit(...)` |
+| Pages | `app/ui/pages/<Name>.tsx`, registered in `app/ui/pages.ts` | React; shows in the nav automatically; `public: true` = open without sign-in |
 | UI building blocks | `app/ui/kit.tsx` | `Button`, `Input`, `Select`, `Field`, `Card`, `Table`, `Badge`, `useQuery` |
 | Calling the server from a page | `app/ui/api.ts` | `call(client.api.<area>.$get())` — fully typed |
 | Secrets (API keys) | `.env` → `process.env.NAME`, **server code only** | never in `app/ui`, never in code |
@@ -42,9 +42,18 @@ Do not add other frameworks or ORMs (Next.js, Express, Prisma, Redux, axios…).
 7. `app/ui/pages/Invoices.tsx` and an entry in `app/ui/pages.ts` above `// crmrails:pages`.
 8. `bunx crmrails check` until `"ok": true`.
 
+## Recipe: something visitors use without signing in (form, booking, landing)
+
+1. Page: `app/ui/pages/<Name>.tsx`, entry in `app/ui/pages.ts` with `public: true` → open at `/#/<path>` without sign-in and without the navigation. Do not call `useUser()` there.
+2. Endpoint: a separate file `app/api/<area>.ts` starting with `// crmrails:public`, using `new Hono()` (no `requireUser`).
+3. Every public `post` / `patch` / `put` / `delete` starts with `rateLimit({ max, windowSec })` from `./_guard`.
+4. Return only what a stranger may see — never lists of records. Ask the user who should own what visitors create.
+5. Behind nginx or Cloudflare set `TRUST_PROXY=1` so limits count real visitor IPs.
+
 ## Rules the check enforces
 
 - **Every API file is protected.** It must use `requireUser` or `requireRole`. Only if the user explicitly wants a public endpoint, write `// crmrails:public` at the top of the file and say so to the user.
+- **Public endpoints that change data are rate-limited** with `rateLimit(...)`.
 - **Every API file is mounted** in `app/api/index.ts`.
 - **No secrets in code, no env in the browser.**
 - **Migrations never silently delete data.** If `crmrails db` says `NOT created: this schema change deletes data`, stop and ask the user in plain words ("this removes the field X and everything stored in it — ok?"). Only after a yes run `bunx crmrails db --allow-data-loss`. Never edit files in `drizzle/` by hand.

@@ -40,3 +40,42 @@ export const requireRole = (role: Role) =>
     c.set('user', user)
     await next()
   })
+
+// ---------------------------------------------------------------------------
+// Public endpoints (files starting with `// crmrails:public`) are open to anyone,
+// so every public endpoint that changes data must be rate-limited:
+//   .post('/', rateLimit({ max: 5, windowSec: 600 }), body(schema), (c) => ...)
+// `crmrails check` fails when a public file has post/patch/put/delete without rateLimit.
+
+/** Caller's IP. Behind a proxy (nginx, Cloudflare) set TRUST_PROXY=1 to use X-Forwarded-For. */
+export function clientIp(c: { req: { header(name: string): string | undefined }; env: unknown }): string {
+  if (process.env.TRUST_PROXY) {
+    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+    if (forwarded) return forwarded
+  }
+  return (c.env as { ip?: string } | undefined)?.ip || 'unknown'
+}
+
+const hits = new Map<string, number[]>()
+let lastSweep = Date.now()
+
+/** Allow at most `max` requests per `windowSec` seconds from one IP to this endpoint. */
+export const rateLimit = ({ max, windowSec }: { max: number; windowSec: number }) =>
+  createMiddleware(async (c, next) => {
+    const now = Date.now()
+    const windowMs = windowSec * 1000
+    if (now - lastSweep > 60_000) {
+      for (const [k, times] of hits) if (times.every((t) => now - t > windowMs)) hits.delete(k)
+      lastSweep = now
+    }
+    const key = `${c.req.method} ${c.req.routePath} ${clientIp(c)}`
+    const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs)
+    if (recent.length >= max) {
+      const retry = Math.ceil((recent[0] + windowMs - now) / 1000)
+      c.header('retry-after', String(retry))
+      throw new HTTPException(429, { message: `too many requests, try again in ${retry} s` })
+    }
+    recent.push(now)
+    hits.set(key, recent)
+    await next()
+  })

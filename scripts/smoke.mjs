@@ -100,8 +100,29 @@ try {
   ok(log.some((a) => a.summary.includes('→ won')), 'activity log records the stage move')
   ok((await admin('DELETE', `/users/${(await admin('GET', '/users')).body.find((u) => u.role === 'manager').id}`)).status === 409, 'cannot delete a user who still owns records')
 
+  // Public lead form: anonymous visitor → contact + lead deal owned by the first admin.
+  ok((await anon('POST', '/leads', { name: 'Visitor One', email: 'v1@example.com', message: 'call me' })).body.ok === true, 'anonymous visitor submits the public form')
+  const adminDeals = (await admin('GET', '/deals')).body
+  ok(adminDeals.some((d) => d.title === 'Web form: Visitor One' && d.stage === 'lead' && d.contactName === 'Visitor One'), 'form creates a lead deal for the admin')
+  ok(!(await mgr('GET', '/deals')).body.some((d) => d.title.startsWith('Web form')), 'manager does not see web-form leads')
+  ok((await anon('POST', '/leads', { name: 'Bot', email: 'b@example.com', website: 'spam.example' })).body.ok === true, 'honeypot submission is accepted silently')
+  ok(!(await admin('GET', '/contacts')).body.some((c) => c.name === 'Bot'), 'honeypot submission stores nothing')
+  ok((await anon('POST', '/leads', { name: 'No contact' })).body.ok === false, 'form without email or phone is rejected')
+  await anon('POST', '/leads', { name: 'Visitor 4', phone: '1' })
+  await anon('POST', '/leads', { name: 'Visitor 5', phone: '1' })
+  const limited = await anon('POST', '/leads', { name: 'Visitor 6', phone: '1' })
+  ok(limited.status === 429, `sixth submission in 10 minutes is rate-limited (${limited.status})`)
+  const page = await fetch(`http://localhost:${PORT}/`)
+  ok(page.ok, 'app page is served')
+
   server.kill()
   server = null
+
+  // A public endpoint that writes data without a rate limit must fail the check.
+  writeFileSync(join(app, 'app', 'api', 'open.ts'), "// crmrails:public\nimport { Hono } from 'hono'\nexport const openRoutes = new Hono().post('/', (c) => c.json({ ok: true }))\n")
+  const openCheck = JSON.parse(cli('check').stdout)
+  ok(openCheck.errors.some((e) => e.file === 'app/api/open.ts' && e.message.includes('no rate limit')), 'check flags a public write without rate limit')
+  rmSync(join(app, 'app', 'api', 'open.ts'))
 
   // Data-loss guard: removing a column must not create a migration without approval.
   const schemaPath = join(app, 'app', 'db', 'crm.ts')

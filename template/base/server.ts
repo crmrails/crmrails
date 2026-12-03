@@ -13,7 +13,8 @@ const server = Bun.serve({
   port,
   development: dev ? { hmr: true, console: true } : false,
   routes: {
-    '/api/*': (req) => api.fetch(req),
+    // The client IP is passed to the API for rate limiting (see rateLimit in app/api/_guard.ts).
+    '/api/*': (req, srv) => api.fetch(req, { ip: srv.requestIP(req)?.address ?? '' }),
     '/*': index,
   },
 })

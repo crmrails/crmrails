@@ -10,25 +10,26 @@ cd my-crm && bun run dev
 
 Open http://localhost:3000 — the first account you create is the admin.
 
-> Status: **v0.1, early.** It works end to end (see the smoke test) but the API may change. No benchmark yet — see [Roadmap](#roadmap).
+> Status: **v0.2, early.** It works end to end (see the smoke test) but the API may change. No benchmark yet — see [Roadmap](#roadmap).
 
 ## What you get
 
 - **Login, roles, team** — admin and manager; sessions in httpOnly cookies; passwords hashed with Bun.
 - **CRM** — companies, contacts, deals kanban (drag and drop), activity log, CSV import/export (`,` or `;`, quotes, Cyrillic, formula-safe export).
+- **Public pages** — `public: true` opens a page to visitors without sign-in (forms, booking). The CRM ships a web form that turns visitors into leads.
 - **Ownership by default** — managers see only their own records, admins see everything; linking to a record you can't see is rejected.
 - **Typed end to end** — change a database column and the page that shows it fails the check. No hand-written fetch code.
 - **Guard rails the agent can't switch off**
-  - every API file must have an access check (or say `// crmrails:public`);
+  - every API file must have an access check (or say `// crmrails:public`), and public endpoints that change data must be rate-limited;
   - no secrets in code, no environment variables in browser code;
   - a migration that deletes data is not created unless the user approves (`--allow-data-loss`), and the server refuses unapproved ones.
 - **Undo** — `crmrails snapshot` / `crmrails undo` for code.
 
 ## When to use it — and when not
 
-Use it for: CRMs, client databases, sales pipelines, admin panels, internal tools — apps with users, roles, tables and forms.
+Use it for: CRMs, client databases, sales pipelines, admin panels, internal tools — apps with users, roles, tables and forms — plus the pages clients use without an account (request forms, booking).
 
-Don't use it for: marketing sites and blogs (a `site` pack is planned), mobile apps, games, heavy real-time collaboration, or when the team already has a stack.
+Don't use it for: marketing sites and blogs that need SEO (a `site` pack is planned), mobile apps, games, heavy real-time collaboration, or when the team already has a stack.
 
 ## Stack
 

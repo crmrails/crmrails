@@ -6,8 +6,12 @@ import { Button, Card, ErrorText, Field, Input, useAction, useQuery } from './ki
 import type { SessionUser } from '../api/_guard'
 
 const UserContext = createContext<SessionUser | null>(null)
-/** The signed-in user, inside any page. */
-export const useUser = () => useContext(UserContext)!
+/** The signed-in user, inside a normal (signed-in) page. Public pages must not call this. */
+export const useUser = () => {
+  const user = useContext(UserContext)
+  if (!user) throw new Error('useUser() was called on a public page; public pages have no signed-in user')
+  return user
+}
 
 function usePath() {
   const read = () => window.location.hash.slice(1) || '/'
@@ -21,6 +25,21 @@ function usePath() {
 }
 
 export function App() {
+  const path = usePath()
+  const publicPage = pages.find((p) => p.public && p.path === path)
+  if (publicPage) {
+    // Public pages: no sign-in, no navigation. Anyone with the link sees them.
+    const Public = publicPage.component
+    return (
+      <div className="public">
+        <Public />
+      </div>
+    )
+  }
+  return <SignedIn />
+}
+
+function SignedIn() {
   const me = useQuery(() => call(client.api.auth.me.$get()))
   useEffect(() => {
     window.addEventListener('crmrails:signed-out', me.reload)
@@ -38,7 +57,7 @@ export function App() {
 
 function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }) {
   const path = usePath()
-  const visible = pages.filter((p) => !p.role || p.role === user.role)
+  const visible = pages.filter((p) => !p.public && (!p.role || p.role === user.role))
   const page = visible.find((p) => p.path === path) ?? visible[0]
   const Current = page.component
   const signOut = async () => {

@@ -1,25 +1,113 @@
 {
   "name": "crm",
-  "description": "Companies, contacts, deals kanban, activity log, CSV import/export; managers see only their own records",
+  "description": "Companies, contacts, deals kanban, activity log, CSV import/export, public lead form; managers see only their own records",
   "requires": [],
   "dependencies": {},
   "inserts": [
-    { "file": "app/db/schema.ts", "marker": "schema", "line": "export * from './crm'" },
-    { "file": "app/api/index.ts", "marker": "imports", "line": "import { companyRoutes } from './companies'" },
-    { "file": "app/api/index.ts", "marker": "imports", "line": "import { contactRoutes } from './contacts'" },
-    { "file": "app/api/index.ts", "marker": "imports", "line": "import { dealRoutes } from './deals'" },
-    { "file": "app/api/index.ts", "marker": "imports", "line": "import { activityRoutes } from './activity'" },
-    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/companies', companyRoutes)" },
-    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/contacts', contactRoutes)" },
-    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/deals', dealRoutes)" },
-    { "file": "app/api/index.ts", "marker": "routes", "line": ".route('/activity', activityRoutes)" },
-    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Deals } from './pages/Deals'" },
-    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Contacts } from './pages/Contacts'" },
-    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Companies } from './pages/Companies'" },
-    { "file": "app/ui/pages.ts", "marker": "page-imports", "line": "import { Activity } from './pages/Activity'" },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/deals', title: 'Deals', component: Deals }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/contacts', title: 'Contacts', component: Contacts }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/companies', title: 'Companies', component: Companies }," },
-    { "file": "app/ui/pages.ts", "marker": "pages", "line": "{ path: '/activity', title: 'Activity', component: Activity }," }
+    {
+      "file": "app/db/schema.ts",
+      "marker": "schema",
+      "line": "export * from './crm'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { companyRoutes } from './companies'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { contactRoutes } from './contacts'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { dealRoutes } from './deals'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { activityRoutes } from './activity'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "imports",
+      "line": "import { leadRoutes } from './leads'"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/companies', companyRoutes)"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/contacts', contactRoutes)"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/deals', dealRoutes)"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/activity', activityRoutes)"
+    },
+    {
+      "file": "app/api/index.ts",
+      "marker": "routes",
+      "line": ".route('/leads', leadRoutes)"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { Deals } from './pages/Deals'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { Contacts } from './pages/Contacts'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { Companies } from './pages/Companies'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { Activity } from './pages/Activity'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "page-imports",
+      "line": "import { ContactUs } from './pages/ContactUs'"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/deals', title: 'Deals', component: Deals },"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/contacts', title: 'Contacts', component: Contacts },"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/companies', title: 'Companies', component: Companies },"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/activity', title: 'Activity', component: Activity },"
+    },
+    {
+      "file": "app/ui/pages.ts",
+      "marker": "pages",
+      "line": "{ path: '/contact-us', title: 'Contact us', component: ContactUs, public: true },"
+    }
   ]
 }

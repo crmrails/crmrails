@@ -7,6 +7,7 @@
 | Shared rules (`visibleTo`, `assertCompany`, `assertContact`, `logActivity`) | `app/api/_crm.ts` |
 | CSV helpers | `app/api/_csv.ts` |
 | Pages | `app/ui/pages/Deals.tsx` (kanban), `Contacts.tsx`, `Companies.tsx`, `Activity.tsx` |
+| Public web form → contact + lead deal (owned by the first admin) | `app/api/leads.ts`, `app/ui/pages/ContactUs.tsx` at `/#/contact-us` |
 
 Rules for CRM code:
 

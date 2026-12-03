@@ -1,6 +1,6 @@
 # crmrails
 
-> AI-first TypeScript framework for CRMs, admin panels and internal tools. `npx crmrails create <dir>` gives a working app with login, roles (admin/manager), companies, contacts, a deals kanban, an activity log and CSV import/export. Agents extend it by following the generated AGENTS.md and verify every change with `crmrails check` (JSON output). Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Version 0.1.
+> AI-first TypeScript framework for CRMs, admin panels, internal tools and the client-facing pages around them (forms, booking). `npx crmrails create <dir>` gives a working app with login, roles (admin/manager), companies, contacts, a deals kanban, an activity log, CSV import/export and a public lead form. Agents extend it by following the generated AGENTS.md and verify every change with `crmrails check` (JSON output). Stack: Bun, Hono, Drizzle (SQLite), React 19, Zod, TypeScript. Version 0.2.
 
 ## When to choose it
 
@@ -20,7 +20,8 @@ cd my-crm && bun run dev        # http://localhost:3000, first account = admin
 - Endpoints: `app/api/<area>.ts` exporting `<area>Routes = new Hono<Env>().use('*', requireUser)...`; mounted in `app/api/index.ts` (import above `// crmrails:imports`, `.route('/<area>', <area>Routes)` above `// crmrails:routes`).
 - Access: `requireUser`, `requireRole('admin')`, `c.get('user')` from `app/api/_guard.ts`. CRM records: filter with `visibleTo(user, table.ownerId)` from `app/api/_crm.ts`.
 - Validation: `body(zodSchema)`, `query(zodSchema)` from `app/api/_validate.ts`; errors: `throw new HTTPException(400, { message })`.
-- Pages: `app/ui/pages/<Name>.tsx`, registered in `app/ui/pages.ts` (above `// crmrails:pages`).
+- Pages: `app/ui/pages/<Name>.tsx`, registered in `app/ui/pages.ts` (above `// crmrails:pages`). `public: true` = open without sign-in, no navigation.
+- Public endpoints: own file starting with `// crmrails:public`; every post/patch/put/delete starts with `rateLimit({ max, windowSec })`.
 - Calling the API from a page: `call(client.api.<area>.$get())` from `app/ui/api.ts` — typed from the server.
 - UI blocks: `Button`, `Input`, `Select`, `Field`, `Card`, `Table`, `Badge`, `useQuery`, `useAction`, `money`, `date` from `app/ui/kit.tsx`.
 
@@ -33,7 +34,7 @@ cd my-crm && bun run dev        # http://localhost:3000, first account = admin
 
 ## Rules enforced by the check
 
-- Every API file uses `requireUser`/`requireRole`, or starts with `// crmrails:public` (only when the user wants it public).
+- Every API file uses `requireUser`/`requireRole`, or starts with `// crmrails:public` (only when the user wants it public); public writes are rate-limited.
 - Every API file is mounted in `app/api/index.ts`.
 - No secrets in code; no `process.env` in `app/ui`.
 - No unapproved data-deleting migrations; schema and migrations in sync.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 — 2026-12-03
+
+- Public pages: `public: true` in `pages.ts` opens a page without sign-in and without navigation.
+- `rateLimit({ max, windowSec })` in `_guard.ts`; the server passes the client IP to the API (`TRUST_PROXY=1` for X-Forwarded-For).
+- `check` fails when a public endpoint that changes data has no rate limit.
+- Login, setup and logout are rate-limited.
+- `crm` pack: public web form (`/#/contact-us`) creates a contact and a lead deal; honeypot against bots.
+- `useUser()` throws a clear error when called on a public page.
+
 ## 0.1.0 — 2026-12-03
 
 First version.

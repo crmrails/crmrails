@@ -64,7 +64,17 @@ function apiGuards(root) {
   for (const f of listFiles(join(root, 'app', 'api'))) {
     if (!f.endsWith('.ts') || f === 'index.ts' || f.split(/[\\/]/).pop().startsWith('_')) continue
     const text = readFileSync(join(root, 'app', 'api', f), 'utf8')
-    if (/requireUser|requireRole/.test(text) || text.includes('// crmrails:public')) continue
+    if (text.includes('// crmrails:public')) {
+      // Open to anyone: every endpoint that changes data must be rate-limited, or bots can flood it.
+      // Route definitions only: the method's first argument is a path string, unlike db.delete(table).
+      const writes = [...text.matchAll(/\.(post|patch|put|delete)\(\s*['"`]/g)]
+      const unlimited = writes.filter((m) => !text.slice(m.index, m.index + 200).includes('rateLimit('))
+      for (const m of unlimited) {
+        errors.push({ check: 'auth', file: `app/api/${f}`, line: lineOf(text, m.index), message: `public ${m[1].toUpperCase()} endpoint has no rate limit`, fix: "add rateLimit({ max: 5, windowSec: 600 }) from ./_guard as the first handler of this endpoint" })
+      }
+      continue
+    }
+    if (/requireUser|requireRole/.test(text)) continue
     errors.push({ check: 'auth', file: `app/api/${f}`, line: 1, message: 'endpoints have no access check', fix: "add .use('*', requireUser) (or requireRole('admin')) from ./_guard; if the endpoints must be open to anyone, put the comment // crmrails:public at the top and tell the user" })
   }
   return errors

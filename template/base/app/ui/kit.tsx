@@ -2,7 +2,12 @@
 import { useCallback, useEffect, useState, type ComponentType, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type ButtonHTMLAttributes } from 'react'
 import type { Role } from '../db/auth'
 
-export type Page = { path: string; title: string; component: ComponentType; role?: Role; hidden?: boolean }
+/**
+ * A page of the app.
+ * public: true — open to anyone without signing in, shown without navigation (forms for clients, booking, landing).
+ * role — only users with this role see it. hidden — reachable by link but not in the navigation.
+ */
+export type Page = { path: string; title: string; component: ComponentType; role?: Role; hidden?: boolean; public?: boolean }
 
 /** Load data once (and again when deps change). `reload()` refetches. */
 export function useQuery<T>(load: () => Promise<T>, deps: unknown[] = []) {
