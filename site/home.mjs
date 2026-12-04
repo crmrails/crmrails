@@ -194,7 +194,7 @@ ${shotsLead(c)}
 
 ${SHOTS.map(([f, alt, cap]) => `![${alt}](${c.ORIGIN}/screens/${f})\n${cap}.`).join('\n\n')}
 
-More on the look and \`crmrails theme\`: [Theming](${c.ORIGIN}/docs/theming).
+Every component, live in light and dark with accent presets, and the code for each: [UI kit](${c.ORIGIN}/ui-kit). More on the look and \`crmrails theme\`: [Theming](${c.ORIGIN}/docs/theming).
 
 ## Example: online booking for a salon
 
@@ -315,7 +315,7 @@ ${SHOTS.slice(0, 2).map(([f, alt, cap]) => `<figure class="shot">${c.img('/scree
 <div class="shots grid">
 ${SHOTS.slice(2).map(([f, alt, cap]) => `<figure class="shot">${c.img('/screens/' + f, alt)}<figcaption>${esc(cap)}</figcaption></figure>`).join('\n')}
 </div>
-<p class="small">More on the look and <code>crmrails theme</code>: <a href="/docs/theming">Theming</a>.</p>
+<p class="small">Every component, live in light and dark with accent presets, and the code for each: <a href="/ui-kit">UI kit</a>. More on the look and <code>crmrails theme</code>: <a href="/docs/theming">Theming</a>.</p>
 </div></section>
 
 <section class="s band" id="example"><div class="wrap">

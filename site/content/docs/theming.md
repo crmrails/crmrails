@@ -14,7 +14,7 @@ Every page of a new app uses one theme: a sidebar that collapses (a drawer on ph
 
 ![Contacts list in the default light theme: sidebar, search and filters, saved views, rows with e-mail, phone and company links](https://crmrails.com/screens/contacts.webp)
 
-Generated pages already use it: lists (a title with the count, export and New, filters, saved views, a bulk bar), record pages (back link, status pill, Edit, Delete behind a dialog, tabs), kanban boards, calendars, booking schedules and the public slot picker, class schedules, reports, catalogs, sign-in and password pages. More screenshots are on the [home page](https://crmrails.com/#screens).
+Generated pages already use it: lists (a title with the count, export and New, filters, saved views, a bulk bar), record pages (back link, status pill, Edit, Delete behind a dialog, tabs), kanban boards, calendars, booking schedules and the public slot picker, class schedules, reports, catalogs, sign-in and password pages. More screenshots are on the [home page](https://crmrails.com/#screens); every component, rendered live with light and dark and a few accents, is on the [UI kit](https://crmrails.com/ui-kit) page.
 
 ## Dark mode
 
@@ -51,7 +51,7 @@ What it writes: `app/ui/theme.css` (the font and the accent family for both mode
 
 ## Ready-made UI blocks
 
-Pages are built from the blocks in `app/ui/kit.tsx` (more in `app/ui/blocks.tsx`, re-exported by the kit), so a hand-written page looks like a generated one: `PageHeader`, `Card`, `Table` (numeric columns, empty state), `Button` (primary, secondary, ghost, danger; `size`, `icon`, `busy`), `Field` (help, error, required), `Badge` and `stageTone` for status values, `EmptyState`, `Alert`, `toast`, `Dialog`, `ConfirmButton`, `Menu`, `Avatar`, `SearchInput`, `SlotPicker`, `Stat` and `Icon`. Layout classes: `cr-stack`, `cr-row`, `cr-toolbar`, `cr-form-grid`, `cr-form`, `cr-muted`, `cr-display`. The full list: `bunx crmrails help theme`, or the [theme recipe](https://crmrails.com/docs/recipes/theme).
+Pages are built from the blocks in `app/ui/kit.tsx` (more in `app/ui/blocks.tsx`, re-exported by the kit), so a hand-written page looks like a generated one: `PageHeader`, `Card`, `Table` (numeric columns, empty state), `Button` (primary, secondary, ghost, danger; `size`, `icon`, `busy`), `Field` (help, error, required), `Badge` and `stageTone` for status values, `EmptyState`, `Alert`, `toast`, `Dialog`, `ConfirmButton`, `Menu`, `Avatar`, `SearchInput`, `SlotPicker`, `Stat` and `Icon`. Layout classes: `cr-stack`, `cr-row`, `cr-toolbar`, `cr-form-grid`, `cr-form`, `cr-muted`, `cr-display`. The full list: `bunx crmrails help theme`, or the [theme recipe](https://crmrails.com/docs/recipes/theme). Each block and class, rendered with the shipped CSS next to the code that writes it: [UI kit](https://crmrails.com/ui-kit).
 
 ## Contrast warnings in `check`
 

@@ -514,14 +514,28 @@ page({
 })
 function BACKLOG() { return read('BACKLOG.md') }
 
+// /ui-kit: the components of the default theme, rendered with the CSS apps ship (site/ui-kit.mjs).
+const uikit = await import('./ui-kit.mjs')
+page({
+  ...uikit.meta,
+  order: 10.6,
+  crumbs: [['Home', '/'], ['UI kit', '/ui-kit']],
+  source: 'src/theme/components.css',
+  noWebFonts: true,
+  md: () => uikit.markdown({ ORIGIN, since }),
+})
+
 // ---------- HTML ----------
 
 const MARK = readFileSync(join(SITE, 'brand/mark.svg'), 'utf8').trim().replace('<svg ', '<svg aria-hidden="true" focusable="false" ').replace(/ role="img" aria-label="crmrails"/, '').replace(/<title>.*?<\/title>/, '')
 const css = readFileSync(join(SITE, 'assets/site.css'))
 const CSS_URL = `/assets/site.${createHash('sha256').update(css).digest('hex').slice(0, 10)}.css`
+// The kit's stylesheet: the app's crmrails.css scoped to the previews, plus the kit page's own frame (hashed, long cache).
+const kitCss = uikit.css(readFileSync(join(SITE, 'assets/ui-kit.css'), 'utf8'))
+const KIT_CSS_URL = `/ui-kit/assets/crmrails.${createHash('sha256').update(kitCss).digest('hex').slice(0, 10)}.css`
 const mdUrl = (u) => (u === '/' ? '/index.md' : `${u}.md`)
 const OG = { home: '/og.png', docs: '/og/docs.png', 'use-cases': '/og/use-cases.png', compare: '/og/compare.png', evidence: '/og/evidence.png' }
-const NAV = [['Docs', '/docs'], ['Use cases', '/use-cases'], ['Compare', '/compare'], ['Evidence', '/evidence'], ['Changelog', '/changelog']]
+const NAV = [['Docs', '/docs'], ['UI kit', '/ui-kit'], ['Use cases', '/use-cases'], ['Compare', '/compare'], ['Evidence', '/evidence'], ['Changelog', '/changelog']]
 
 function head(p, jsonld) {
   const url = ORIGIN + (p.url === '/' ? '/' : p.url)
@@ -553,11 +567,11 @@ ${p.noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonical" 
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
-<link rel="preconnect" href="https://fonts.googleapis.com">
+${p.noWebFonts ? '' : `<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap">
-<link rel="stylesheet" href="${CSS_URL}">
-${jsonld.map((j) => `<script type="application/ld+json">${JSON.stringify(j).replace(/</g, '\\u003c')}</script>`).join('\n')}
+`}<link rel="stylesheet" href="${CSS_URL}">
+${p.url === '/ui-kit' ? `<link rel="stylesheet" href="${KIT_CSS_URL}">\n` : ''}${jsonld.map((j) => `<script type="application/ld+json">${JSON.stringify(j).replace(/</g, '\\u003c')}</script>`).join('\n')}
 </head>
 <body>
 <a class="skip" href="#content">Skip to content</a>
@@ -678,7 +692,7 @@ mkdirSync(DIST, { recursive: true })
 const put = (rel, data) => { const f = join(DIST, rel); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, data) }
 
 for (const p of pages) p.mdText = typeof p.md === 'function' ? p.md() : p.md
-const ctx = { VERSION, NEXT, since, img, RELEASED, UPDATED, SELF_TESTS, SELF_TESTS_ON, ORIGIN, REPO, NPM, DEFINITION, HEADLINE, TOPICS, inline, mdToHtml, esc, head, foot, pageByUrl, topicTitle }
+const ctx = { VERSION, NEXT, since, img, RELEASED, UPDATED, SELF_TESTS, SELF_TESTS_ON, ORIGIN, REPO, NPM, DEFINITION, HEADLINE, TOPICS, inline, mdToHtml, esc, head, foot, pageByUrl, topicTitle, crumbsHtml }
 homePage.mdText = home.markdown(ctx)
 pages.unshift(homePage)
 
@@ -688,7 +702,7 @@ for (const p of pages) {
     put('index.md', pageMd(p))
     continue
   }
-  put(`${p.url.slice(1)}/index.html`, renderPage(p))
+  put(`${p.url.slice(1)}/index.html`, p.url === '/ui-kit' ? uikit.html(ctx, p, head(p, pageLd(p))) : renderPage(p))
   put(`${p.url.slice(1)}.md`, pageMd(p))
 }
 
@@ -709,6 +723,7 @@ put('404.html', head({ url: '/404', title: 'Page not found — crmrails', descri
 
 // Assets: stylesheet (hashed), brand files at the root, Open Graph images, screenshots.
 put(CSS_URL.slice(1), css)
+put(KIT_CSS_URL.slice(1), kitCss)
 for (const f of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'mark-192.png', 'mark-512.png', 'mark.svg', 'mark-dark.svg', 'logo.svg', 'og.png']) cpSync(join(SITE, 'brand', f), join(DIST, f))
 for (const f of readdirSync(join(SITE, 'og')).filter((f) => f.endsWith('.png'))) cpSync(join(SITE, 'og', f), join(DIST, 'og', f))
 // Screenshots of a generated app (home page, theming docs).
@@ -733,7 +748,7 @@ const abs = (u) => ORIGIN + (u === '/' ? '/' : u)
 const LLMS_SECTIONS = [
   ['Start', (p) => p.url === '/' || DOCS_NAV.Start.includes(p.url)],
   ['Use cases', (p) => p.url.startsWith('/use-cases')],
-  ['Docs', (p) => DOCS_NAV.Guides.includes(p.url) || p.url === '/docs'],
+  ['Docs', (p) => DOCS_NAV.Guides.includes(p.url) || p.url === '/docs' || p.url === '/ui-kit'],
   ['Recipes', (p) => p.url.startsWith('/docs/recipes')],
   ['Reference', (p) => DOCS_NAV.Reference.includes(p.url) || p.url === '/changelog'],
   ['Comparisons', (p) => p.url.startsWith('/compare')],
@@ -828,6 +843,7 @@ const SKILL_ROWS = [
   ['a public catalog with availability (add catalog)', '/use-cases/tool-library'],
   ['pick SQLite or Postgres, or move an app to Postgres (0.5.0)', '/docs/recipes/database'],
   ['change the look: name, logo, accent, font, dark mode (0.5.0)', '/docs/theming'],
+  ['write a page by hand that looks generated: components, cr- classes, colour tokens (0.5.0)', '/ui-kit'],
   ['put the app online, back it up, roll back', '/docs/deploy'],
   ['what does hosting cost', '/docs/deploy#cost'],
   ['upgrade crmrails in an existing app', '/docs/upgrading'],

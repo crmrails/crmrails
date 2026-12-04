@@ -18,6 +18,7 @@ docker run --rm -p 8080:80 crmrails-site              # http://localhost:8080
 | `/docs/reference` | the package's `llms.txt` |
 | `/docs/generators`, parts of `/docs/when-to-use`, `/docs/how-check-works`, `/docs/deploy`, `/docs/upgrading`, `/use-cases` | sections of `README.md`, included with `{{readme: <heading>}}` |
 | `/changelog`, `/roadmap` | `CHANGELOG.md`, `BACKLOG.md` |
+| `/ui-kit` | `site/ui-kit.mjs`: the components rendered with `frameworkCss()` of `src/lib/theme.mjs` (the app's `crmrails.css`), scoped to the previews and served as `/ui-kit/assets/crmrails.<hash>.css` with `site/assets/ui-kit.css`; accent presets from `accentFamily()` |
 | everything else | `site/content/**/*.md` (front matter: `title` ≤ 60, `description` ≤ 155, `h1`, `llms`, `og`, `order`) |
 
 Version and release date come from `package.json` and the matching `## <version> — <date>` line of `CHANGELOG.md`; the build fails if the README's definition line differs from the package description. `SELF_TESTS` at the top of `build.mjs` is the number of `✓` lines `node scripts/smoke.mjs` printed; update it with the README.

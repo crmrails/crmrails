@@ -1,0 +1,72 @@
+/* /ui-kit only: the frame around the previews. site/ui-kit.mjs appends it to the scoped crmrails.css of the page.
+   Outside .ukp the site's own variables apply; inside .ukp the app's tokens do. */
+.uk-page{padding-bottom:72px}
+.uk-intro{max-width:800px}
+.uk-intro p{color:var(--ink2)}
+.uk-intro pre code{white-space:pre-wrap;overflow-wrap:anywhere}
+.uk-sprite{position:absolute;width:0;height:0;overflow:hidden}
+
+/* controls */
+.uk-controls{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:flex-start;margin:28px 0 12px;padding:16px 18px;background:var(--paper);border:1px solid var(--line);border-radius:10px}
+@media (min-width:900px) and (min-height:700px){.uk-controls{position:sticky;top:0;z-index:10;box-shadow:0 6px 18px rgba(20,20,20,.06)}}
+.uk-seg{border:0;margin:0;padding:0;min-width:0}
+.uk-seg legend{padding:0;margin:0 0 6px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.uk-seg>div{display:flex;flex-wrap:wrap;gap:4px}
+.uk-seg input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.uk-seg label{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--ground);color:var(--ink2);font-size:14px;cursor:pointer;user-select:none}
+.uk-seg label:hover{border-color:var(--ink2)}
+.uk-seg input:checked+label{background:var(--ink);border-color:var(--ink);color:#fff}
+.uk-seg input:focus-visible+label{outline:2px solid var(--accent);outline-offset:2px}
+.uk-dot{width:12px;height:12px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.18)}
+.uk-cmd{flex:1 1 100%;margin:0;font-size:13px}
+.uk-cmd code{overflow-wrap:anywhere}
+.uk-note{display:none;flex:1 1 100%;margin:-6px 0 0;font-size:13px;color:var(--mute)}
+
+.uk-toc{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;margin:0 0 8px}
+.uk-sec{scroll-margin-top:150px}
+.uk-sec>h2{margin:56px 0 8px}
+.uk-lead{max-width:800px;color:var(--ink2);margin:0 0 16px}
+.uk-cls{font-size:13px;color:var(--mute);margin:-4px 0 0;line-height:1.9}
+.uk .uk-demo{margin:0;padding:24px;border:1px solid var(--line-strong);border-radius:10px;overflow:hidden}
+@media (max-width:640px){.uk .uk-demo{padding:16px}.uk-sec>h2{margin-top:44px}}
+
+/* the site's table, heading and link rules must not reach the previews */
+.ukp th,.ukp td{vertical-align:middle;text-transform:none;letter-spacing:normal}
+.ukp :is(h1,h2,h3,h4){letter-spacing:normal}
+
+/* layout helpers for the demos (pages get the same with the block's own inline style or a cr- class) */
+.uk .uk-mt{margin-top:var(--space-4)}
+.uk .uk-mt2{margin-top:var(--space-2)}
+.uk-gap2{gap:var(--space-2)}
+.uk-gap4{gap:var(--space-4)}
+.uk-w260{width:260px;max-width:100%}
+.uk-b{font-weight:500}
+.uk-m66{width:66%}
+.uk-stats{display:flex;flex-wrap:wrap;gap:var(--space-8)}
+.uk-toasts{display:grid;gap:var(--space-2);justify-items:start}
+.uk-toasts .cr-toast{max-width:100%}
+@media (max-width:640px){.uk-toasts .cr-toast{min-width:0}}
+.uk-static.cr-dialog{display:block;position:static;margin:0}
+
+/* swatches */
+.uk-demo .cr-overline{display:block;margin:24px 0 10px}
+.uk-demo>.cr-overline:first-child{margin-top:0}
+.uk-sws{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.uk-sw{display:grid;gap:4px;align-content:start;min-width:0}
+.uk-sw code{justify-self:start}
+.uk-sw small{overflow-wrap:anywhere}
+.uk-chip{display:block;height:44px;border-radius:var(--radius-sm);border:1px solid var(--line)}
+
+/* the app shell, inline instead of full-screen */
+.uk-shell{display:grid;grid-template-columns:232px minmax(0,1fr);border:1px solid var(--line);border-radius:var(--radius-md);overflow:hidden;background:var(--bg)}
+.uk .uk-shell .cr-side{position:static;height:auto;width:auto;transform:none;box-shadow:none;overflow:visible}
+.uk .uk-shell .cr-top,.uk .uk-pub .cr-pubhead,.uk .uk-pub .cr-cabnav{position:static}
+.uk-shell__main{display:flex;flex-direction:column;min-width:0}
+.uk-shell__content{min-height:330px;padding:var(--space-6);display:grid;gap:var(--space-4);align-content:start}
+.uk-pub{border:1px solid var(--line);border-radius:var(--radius-md);overflow:hidden;margin-top:var(--space-2)}
+@media (max-width:767px){
+  .uk-shell{grid-template-columns:minmax(0,1fr)}
+  .uk .uk-shell .cr-side{border-right:0;border-bottom:1px solid var(--line)}
+  .uk .uk-pub .cr-pubhead{flex-wrap:wrap;height:auto;padding:var(--space-3) var(--space-4);gap:var(--space-2)}
+  .uk .uk-pub .cr-pubhead nav{margin-left:0}
+}
