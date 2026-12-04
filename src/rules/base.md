@@ -16,8 +16,8 @@ Each `add` prints what it wrote and where business rules go. `check`: one line o
 
 - `bunx crmrails db` after editing `app/db/` (writes the migration, applied on next start; `--redo` replaces the newest unapplied one).
 - `bunx crmrails snapshot` before a risky change; `undo` puts code and local data back (`--code` keeps the data).
-- `bun run dev` (http://localhost:3000) is for the person to look at the app.
-- `bunx crmrails ship` puts the app online and rolls itself back on failure; `import` brings data from a file or another service.
+- `bun run dev` (http://localhost:3000) is for the person to see the app.
+- `bunx crmrails ship` puts the app online and rolls itself back on failure; `import` brings data from a file or a service.
 - Details when you need them: `bunx crmrails help deploy|import|lists|owners|public|tests`.
 
 ## Generators: one command per step, then edit what they wrote
@@ -32,7 +32,7 @@ Each `add` prints what it wrote and where business rules go. `check`: one line o
 
 Bookings (hours, free slots, no double booking, a public page): `add booking <plural> --resource <table> [--service <table>]`; recipe: `crmrails help booking`.
 
-Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, saved views, bulk edit, comments), `totals` (stock, debts), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees only assigned rows), `accounts` (residents, dealers see only their rows), `reports` (charts, export, print, PDF), `signin` (reset, invites, 2FA).
+Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit, comments), `totals` (stock, debts), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees assigned rows), `accounts` (residents see their own rows), `reports` (charts, export, PDF), `signin` (reset, invites, 2FA), `payments` (Stripe, pay links, packs).
 
 ## Where things go
 

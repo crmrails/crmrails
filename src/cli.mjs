@@ -17,6 +17,7 @@ import { addExternal } from './commands/external.mjs'
 import { addTenants } from './commands/tenants.mjs'
 import { addRole } from './commands/role.mjs'
 import { addAccounts } from './commands/accounts.mjs'
+import { addPayments } from './commands/payments.mjs'
 import { addJob, addReminder } from './commands/jobs.mjs'
 import { addBulk, addCalendar, addComments, addTasks, addViews } from './commands/crm.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
@@ -57,6 +58,10 @@ Usage:
   crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup]
                                      sign-in for people outside the company (residents, dealers): each account belongs to one
                                      <table> row and sees only rows linked to it; own cookie, invite links, a small cabinet (crmrails help accounts)
+  crmrails add payments <table> [--amount <money field>] [--for owner|<account kind>] [--kind one-time|package|subscription] [--uses <table>]
+                                     paying for rows with any provider (Stripe and manual ready): a payments ledger, a Pay button and
+                                     a pay link, class packs as credits, monthly charges, accounts pay their own; paid only by a verified
+                                     webhook (crmrails help payments)
   crmrails add reminder <table>.<date field> --before 1d --to owner|<email field>|<link field> [--when f=v[,v]] [--at 09:00]
                                      an e-mail through the outbox, once per row and date, sent by the scheduler in the app (APP_TZ)
   crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
@@ -135,6 +140,8 @@ const commands = {
                   ? addRole(rest.slice(rest.indexOf('role') + 1))
                   : args[0] === 'accounts'
                     ? addAccounts(rest.slice(rest.indexOf('accounts') + 1))
+                    : args[0] === 'payments'
+                    ? addPayments(rest.slice(rest.indexOf('payments') + 1))
                     : args[0] === 'reminder'
                       ? addReminder(rest.slice(rest.indexOf('reminder') + 1))
                       : args[0] === 'job'

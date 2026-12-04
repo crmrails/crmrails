@@ -88,7 +88,7 @@ export function ensureImport(text, names, from) {
 }
 
 /** [start, end) of the route handler `.<method>('<path>'` in an API file, or null. */
-function handlerRange(text, method, path) {
+export function handlerRange(text, method, path) {
   const m = new RegExp(`\\.${method}\\(\\s*'${esc(path)}'`).exec(text)
   if (!m) return null
   const open = m.index + m[0].indexOf('(')

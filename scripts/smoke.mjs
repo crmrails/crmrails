@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|payments runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -146,6 +146,7 @@ try {
   if (runs('unique-tests')) await uniqueTestsSection()
   if (runs('creator-edit')) await creatorEditSection()
   if (runs('date-filters')) await dateFiltersSection()
+  if (runs('payments')) await paymentsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -3429,5 +3430,233 @@ export const overdueStatsRoutes = new Hono<Env>()
     const c = a.checkOf()
     ok(!c.ok && c.errors.some((e) => e.check === 'ownership' && e.file === rel && e.message.includes(words)), `check fails when ${what} drops the owner filter (${a.brief(c)})`)
     writeFileSync(a.file(rel), saved)
+  }
+}
+
+/**
+ * Payments (crmrails add payments): a dance school charging monthly fees per family (parents pay their own), a class pack
+ * of 10 used up by visits, an invoice paid by a public link; check catches each payment rule broken on purpose; then over
+ * HTTP with Stripe as the provider, its API played by a local fake and its webhooks signed here.
+ */
+async function paymentsSection() {
+  const base = join(work, 'pay')
+  mkdirSync(base, { recursive: true })
+  const papp = join(base, 'app')
+  const pcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: papp, encoding: 'utf8' })
+  const checkOf = (r = pcli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`)).slice(0, 700)
+  const broken = (edits) => {
+    const originals = edits.map(([rel, from, to]) => [join(papp, rel), edit(join(papp, rel), from, to)])
+    try {
+      return checkOf()
+    } finally {
+      for (const [path, text] of originals.reverse()) writeFileSync(path, text)
+    }
+  }
+
+  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for payments')
+  const agents = readFileSync(join(papp, 'AGENTS.md'), 'utf8')
+  const help = pcli('help', 'payments')
+  ok(
+    help.status === 0 && ['add payments packs --kind package --uses visits', 'verifyWebhook', 'app/api/_pay-<name>.ts', 'STRIPE_WEBHOOK_SECRET', 'useFakeProvider'].every((x) => help.stdout.includes(x)) && pointsTo(agents, 'payments') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES,
+    `crmrails help payments prints the recipe and how to write an adapter; AGENTS.md points to it in ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES})`,
+  )
+  const adds = [
+    pcli('add', 'entity', 'families', 'name:text:required'),
+    pcli('add', 'entity', 'memberships', 'student:text:required', 'fee:money:required', 'family:ref:families:required'),
+    pcli('add', 'accounts', 'parent', '--record', 'families', '--sees', 'memberships'),
+    pcli('add', 'entity', 'clients', 'name:text:required'),
+    pcli('add', 'entity', 'packs', 'client:ref:clients:required', 'classes:int:required', 'price:money:required'),
+    pcli('add', 'entity', 'visits', 'day:date:required', 'client:ref:clients:required'),
+    pcli('add', 'entity', 'invoices', 'title:text:required', 'amount:money:required', 'client:ref:clients'),
+  ]
+  ok(adds.every((r) => r.status === 0), `entities and parent accounts for payments (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const refusals = [
+    [pcli('add', 'payments', 'nope'), 'no entity nope'],
+    [pcli('add', 'payments', 'families'), 'has none'],
+    [pcli('add', 'payments', 'memberships', '--for', 'teacher'), 'no accounts of kind teacher'],
+    [pcli('add', 'payments', 'invoices', '--for', 'parent'), 'parent accounts do not see invoices'],
+    [pcli('add', 'payments', 'invoices', '--kind', 'package'), 'needs a required link'],
+  ]
+  ok(refusals.every(([r, text]) => r.status !== 0 && r.stderr.includes(text)) && !existsSync(join(papp, 'app', 'api', '_billing.ts')), `add payments refuses what cannot work, before writing anything (${refusals.map(([r]) => r.stderr.trim()).join(' | ')})`)
+
+  const monthly = pcli('add', 'payments', 'memberships', '--amount', 'fee', '--for', 'parent', '--kind', 'subscription')
+  const pack = pcli('add', 'payments', 'packs', '--kind', 'package', '--uses', 'visits')
+  const invoice = pcli('add', 'payments', 'invoices')
+  const file = (rel) => readFileSync(join(papp, rel), 'utf8')
+  ok(
+    [monthly, pack, invoice].every((r) => r.status === 0) &&
+      file('app/jobs/index.ts').includes('membershipsCharges') &&
+      file('app/api/visits.ts').includes('takePackCredit(tx, row.clientId') &&
+      file('app/ui/pages/InvoiceCard.tsx').includes("<PaymentsTab table='invoices'") &&
+      file('app/api/_payable.ts').includes("payer: { kind: 'parent', key: 'familyId', link: memberships.familyId }") &&
+      existsSync(join(papp, 'app', 'api', 'parent-payments.ts')),
+    `add payments: monthly fees paid by parents, a class pack used by visits, invoices; a tab on each record page (${[monthly, pack, invoice].map((r) => (r.stderr || r.stdout.split('\n')[0]).trim()).join(' | ')})`,
+  )
+  const green = checkOf()
+  ok(green.ok && ['memberships', 'packs', 'invoices'].every((t) => green.probe.payments?.includes(t)) && green.tests.failed === 0 && green.probe.accounts?.includes('parent'), `check is green; the payments probe ran on every payable table (${brief(green)} ${JSON.stringify(green.probe?.payments)} ${JSON.stringify(green.warnings).slice(0, 300)})`)
+  const tried = pcli('try')
+  ok(tried.status === 0 && tried.stdout.trim().endsWith('all passed'), `try passes with payments, the visits taking credits (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+
+  // Each rule broken on purpose: check must fail on it.
+  const cases = [
+    [
+      'the amount comes from the request',
+      [['app/api/payments.ts', "const payment = visiblePayment(c.get('user'), Number(c.req.param('id')))\n    return c.json(await startPayment(", "const payment = { ...visiblePayment(c.get('user'), Number(c.req.param('id'))), amountCents: Number(((await c.req.json()) as { amountCents?: number }).amountCents ?? 0) }\n    return c.json(await startPayment("]],
+      /asked the provider for 1 /,
+    ],
+    ['the Stripe webhook is not checked for a signature', [['app/api/_payments.ts', "if (!verifyStripeSignature(req.headers.get('stripe-signature') ?? '', rawBody, env('STRIPE_WEBHOOK_SECRET'))) return null", '']], /as stripe with (no|a wrong) signature changed/],
+    [
+      'a repeated webhook is counted again',
+      [
+        ['app/api/_billing.ts', 'const key = r.eventId ?? `${r.paymentId}:${r.status}:${r.amountCents}`', 'const key = crypto.randomUUID()'],
+        ['app/api/_billing.ts', ".set({ ...set, status: 'paid', paidAt: new Date(), problem: null })\n    .where(and(eq(payments.id, payment.id), inArray(payments.status, [...OPEN])))", ".set({ ...set, status: 'paid', paidAt: new Date(), problem: null })\n    .where(eq(payments.id, payment.id))"],
+        ['app/api/_billing.ts', "if (payment.status === 'paid' || payment.status === 'refunded') outcome = 'paid already'", "if (Number('0')) outcome = 'paid already'"],
+      ],
+      /delivered twice changed packCredits/,
+    ],
+    [
+      'the page the payer comes back to marks the payment paid',
+      [['app/api/pay.ts', 'export const payRoutes = new Hono()\n', "export const payRoutes = new Hono()\n  .get('/back/:token', rateLimit({ max: 30, windowSec: 60 }), (c) => {\n    const p = paymentByLink(c.req.param('token'))\n    if (c.req.query('status') === 'paid') applyWebhook('stripe', { paymentId: 'back', ref: String(p.id), status: 'paid', amountCents: p.amountCents, currency: p.currency })\n    return c.json({ ok: true })\n  })\n"]],
+      /GET \/pay\/back\/:token changed a payment/,
+    ],
+    ['a parent pays a charge of another family', [['app/api/parent-payments.ts', 'where(and(eq(payments.id, id), mine(account, payments.familyId)))', 'where(eq(payments.id, id))']], /let parent B start a payment/],
+    ['a webhook with another amount marks the charge paid', [['app/api/_billing.ts', 'else if (r.amountCents !== payment.amountCents || r.currency.toUpperCase() !== payment.currency) {', 'else if (Number(r.amountCents) < 0) {']], /paid 1 \w+ instead of 4321/],
+  ]
+  for (const [what, edits, expect] of cases) {
+    const c = broken(edits)
+    ok(!c.ok && c.errors.some((e) => e.check === 'payments' && expect.test(e.message)), `check fails when ${what} (${brief(c)})`)
+  }
+  ok(checkOf().ok, 'check is green again after the broken cases are put back')
+
+  // Over HTTP: Stripe as the provider, its API answered by a fake on this machine, its webhooks signed here.
+  const { createServer: httpServer } = await import('node:http')
+  const sessions = []
+  const stripeApi = httpServer((req, res) => {
+    let raw = ''
+    req.on('data', (d) => (raw += d))
+    req.on('end', () => {
+      const form = Object.fromEntries(new URLSearchParams(raw))
+      sessions.push({ path: req.url, auth: req.headers.authorization, form })
+      const id = `cs_test_${sessions.length}`
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id, url: `https://checkout.stripe.test/${id}` }))
+    })
+  })
+  const SP = await freePort()
+  await new Promise((r) => stripeApi.listen(SP, '127.0.0.1', r))
+  const PPORT = await freePort()
+  const WHSEC = 'whsec_smoke_test'
+  await startServer({ PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}` }, { cwd: papp, port: PPORT })
+  const hook = async (event, { secret = WHSEC, signature } = {}) => {
+    const body = JSON.stringify(event)
+    const t = Math.floor(Date.now() / 1000)
+    const sig = signature ?? `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`
+    const res = await fetchAgain(`http://localhost:${PPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', ...(sig ? { 'stripe-signature': sig } : {}) }, body })
+    return res.status
+  }
+  let evt = 0
+  const completed = (sessionId, ref, cents, extra = {}) => ({ id: `evt_smoke_${++evt}`, type: 'checkout.session.completed', data: { object: { id: sessionId, object: 'checkout.session', mode: 'payment', payment_status: 'paid', client_reference_id: String(ref), amount_total: cents, currency: 'usd', payment_intent: `pi_smoke_${sessionId}`, ...extra } } })
+  try {
+    const admin = session(PPORT)
+    const m = session(PPORT)
+    const m2 = session(PPORT)
+    const visitor = session(PPORT)
+    await admin('POST', '/auth/setup', { email: 'boss@pay.test', password: 'secret123', name: 'Boss' })
+    for (const [who, email] of [
+      [m, 'mia@pay.test'],
+      [m2, 'max@pay.test'],
+    ]) {
+      await addPerson(admin, { email, name: email.split('@')[0], port: PPORT })
+      await who('POST', '/auth/login', { email, password: 'secret123' })
+    }
+    const statusOf = async (id) => (await m('GET', `/payments/${id}`)).body.status
+
+    // A dance school: monthly fees per family, each parent pays their own.
+    const fam1 = (await m('POST', '/families', { name: 'Garcia' })).body
+    const fam2 = (await m('POST', '/families', { name: 'Okafor' })).body
+    const mem1 = (await m('POST', '/memberships', { student: 'Lucia', feeCents: 12000, familyId: fam1.id })).body
+    const mem2 = (await m('POST', '/memberships', { student: 'Ada', feeCents: 9000, familyId: fam2.id })).body
+    const fee1 = (await m('POST', '/payments/charge', { table: 'memberships', id: mem1.id, amountCents: 1 })).body
+    const fee2 = (await m('POST', '/payments/charge', { table: 'memberships', id: mem2.id })).body
+    ok(fee1.amountCents === 12000 && /^\d{4}-\d\d$/.test(fee1.period) && fee1.status === 'due' && fee2.amountCents === 9000, `staff charge this month's fee of each membership, of its own amount (${JSON.stringify(fee1)})`)
+    const p1 = session(PPORT)
+    const p2 = session(PPORT)
+    for (const [who, familyId, email] of [
+      [p1, fam1.id, 'rosa@garcia.test'],
+      [p2, fam2.id, 'chi@okafor.test'],
+    ]) {
+      const sent = await m('POST', '/parent-access', { familyId, email, name: email.split('@')[0] })
+      await who('POST', '/parent-auth/join', { token: sent.body.link.split('/').pop(), password: 'secret123' })
+    }
+    const mine1 = (await p1('GET', '/parent-payments')).body
+    const mine2 = (await p2('GET', '/parent-payments')).body
+    ok(mine1.rows?.length === 1 && mine1.rows[0].id === fee1.id && mine1.dueCents === 12000 && !('ownerId' in mine1.rows[0]) && mine2.rows?.length === 1 && mine2.rows[0].id === fee2.id, `each parent sees only their family's fee and what is due (${JSON.stringify(mine1)})`)
+    const stolen = await p2('POST', `/parent-payments/${fee1.id}/pay`)
+    const paying = await p1('POST', `/parent-payments/${fee1.id}/pay`, { amountCents: 1 })
+    const sent1 = sessions.at(-1)
+    ok(stolen.status === 404 && paying.status === 200 && paying.body.redirectUrl === `https://checkout.stripe.test/cs_test_${sessions.length}` && sent1.form['line_items[0][price_data][unit_amount]'] === '12000' && sent1.form.client_reference_id === String(fee1.id) && sent1.form.success_url.endsWith('/#/parent/payments') && sent1.auth === 'Bearer sk_test_smoke', `a parent pays their fee: Stripe Checkout gets the fee's own amount; another parent gets 404 (${JSON.stringify(sent1)})`)
+    const back = await p1('GET', `/parent-payments?status=paid&session_id=cs_test_${sessions.length}`)
+    ok(back.status === 200 && (await statusOf(fee1.id)) === 'pending', 'coming back from Stripe with "paid" in the address changes nothing: the fee is pending')
+    ok((await hook(completed(`cs_test_${sessions.length}`, fee1.id, 12000))) === 200 && (await statusOf(fee1.id)) === 'paid' && (await p1('GET', '/parent-payments')).body.dueCents === 0, 'the signed checkout.session.completed marks the fee paid; nothing is due')
+    const sub = await p2('POST', '/parent-payments/subscribe', { table: 'memberships', id: mem2.id })
+    const subForm = sessions.at(-1).form
+    ok(sub.status === 200 && subForm.mode === 'subscription' && subForm['line_items[0][price_data][recurring][interval]'] === 'month' && subForm['subscription_data[metadata][crmrails_ref]'] === `memberships:${mem2.id}`, `a parent starts a card subscription for the monthly fee (${JSON.stringify(subForm)})`)
+    const invoicePaid = { id: `evt_smoke_${++evt}`, type: 'invoice.paid', data: { object: { id: 'in_smoke_1', object: 'invoice', amount_paid: 9000, currency: 'usd', payment_intent: 'pi_smoke_in_1', parent: { subscription_details: { metadata: { crmrails_ref: `memberships:${mem2.id}` } } } } } }
+    ok((await hook(invoicePaid)) === 200 && (await statusOf(fee2.id)) === 'paid', "Stripe's invoice.paid of the subscription pays the open month")
+
+    // A class pack of 10, used up by visits.
+    const client = (await m('POST', '/clients', { name: 'Noor' })).body
+    const pack10 = (await m('POST', '/packs', { clientId: client.id, classes: 10, priceCents: 9900 })).body
+    const packCharge = (await m('POST', '/payments/charge', { table: 'packs', id: pack10.id })).body
+    const visit = (n) => m('POST', '/visits', { day: `2026-05-${String(n).padStart(2, '0')}`, clientId: client.id })
+    ok((await visit(1)).status === 409, 'no visit before the pack is paid: 409')
+    await m('POST', `/payments/${packCharge.id}/pay`)
+    const packSession = `cs_test_${sessions.length}`
+    const packPaid = completed(packSession, packCharge.id, 9900)
+    ok((await hook(packPaid)) === 200 && (await hook(packPaid)) === 200 && (await m('GET', `/clients/${client.id}`)).body.classesLeft === 10, 'the pack is paid; the same webhook delivered twice credits 10 classes once')
+    const codes = []
+    for (let n = 1; n <= 11; n++) codes.push((await visit(n)).status)
+    ok(codes.slice(0, 10).every((c) => c === 200) && codes[10] === 409 && (await m('GET', `/clients/${client.id}`)).body.classesLeft === 0 && (await m('GET', `/visits?clientId=${client.id}`)).body.total === 10, `ten visits use the pack; the eleventh is refused and not saved (${codes.join(',')})`)
+    const refund = { id: `evt_smoke_${++evt}`, type: 'charge.refunded', data: { object: { id: 'ch_smoke_1', object: 'charge', payment_intent: `pi_smoke_${packSession}`, amount_refunded: 9900, currency: 'usd' } } }
+    ok((await hook(refund)) === 200 && (await statusOf(packCharge.id)) === 'refunded', 'a refund at Stripe (charge.refunded) is recorded on the charge')
+
+    // An invoice paid by a public link.
+    const inv = (await m('POST', '/invoices', { title: 'Wedding choreography', amountCents: 25000, clientId: client.id })).body
+    const invCharge = (await m('POST', '/payments/charge', { table: 'invoices', id: inv.id })).body
+    const linked = await m('POST', `/payments/${invCharge.id}/link`)
+    const token = String(linked.body.link ?? '').split('/').pop()
+    const shown = await visitor('GET', `/pay/link/${token}`)
+    ok(linked.status === 200 && linked.body.link.startsWith(`http://localhost:${PPORT}/#/pay/`) && shown.status === 200 && shown.body.amountCents === 25000 && shown.body.status === 'due' && !JSON.stringify(shown.body).includes('Wedding') && (await m2('POST', `/payments/${invCharge.id}/link`)).status === 404, `staff make a pay link; a visitor sees the amount and status, nothing of the invoice; manager B cannot make one (${JSON.stringify(shown.body)})`)
+    ok((await visitor('GET', `/pay/link/${'x'.repeat(32)}`)).status === 404, 'a made-up pay link is 404')
+    const payByLink = await visitor('POST', `/pay/link/${token}`, { amountCents: 1 })
+    const linkForm = sessions.at(-1).form
+    ok(payByLink.status === 200 && linkForm['line_items[0][price_data][unit_amount]'] === '25000' && linkForm.success_url.endsWith(`/#/pay/${token}`), `the visitor pays by the link; Stripe gets the invoice's own amount (${JSON.stringify(linkForm)})`)
+    const linkSession = `cs_test_${sessions.length}`
+    await visitor('GET', `/pay/link/${token}?status=paid&session_id=${linkSession}`)
+    const event = completed(linkSession, invCharge.id, 25000)
+    const forged = await hook(event, { secret: 'whsec_not_the_one' })
+    const unsigned = await hook(event, { signature: '' })
+    const cheap = await hook(completed(linkSession, invCharge.id, 100))
+    ok(forged === 400 && unsigned === 400 && cheap === 200 && (await statusOf(invCharge.id)) === 'pending' && (await m('GET', `/payments/${invCharge.id}`)).body.problem?.includes('1 USD'), `the return address, a forged and an unsigned webhook change nothing; a genuine one with another amount leaves it unpaid with a note (${forged}, ${unsigned}, ${cheap})`)
+    ok((await hook(event)) === 200 && (await visitor('GET', `/pay/link/${token}`)).body.status === 'paid' && (await m2('GET', `/payments/${invCharge.id}`)).status === 404 && !(await m2('GET', '/payments')).body.rows.length, 'the genuine webhook marks the invoice paid; the link shows it; manager B sees none of these payments')
+    let limited = false
+    for (let i = 0; i < 12 && !limited; i++) limited = (await visitor('POST', `/pay/link/${token}`)).status === 429
+    ok(limited, 'paying by link is rate-limited')
+
+    // Bank transfer: staff mark it paid by hand, and refunded.
+    const inv2 = (await m('POST', '/invoices', { title: 'Costumes', amountCents: 4000 })).body
+    const manualCharge = (await m('POST', '/payments/charge', { table: 'invoices', id: inv2.id })).body
+    const marked = await m('POST', `/payments/${manualCharge.id}/mark-paid`)
+    ok(marked.status === 200 && marked.body.status === 'paid' && marked.body.provider === 'manual' && (await m('POST', `/payments/${manualCharge.id}/mark-paid`)).status === 409 && (await m('POST', `/payments/${manualCharge.id}/mark-refunded`)).body.status === 'refunded', 'staff mark a bank transfer paid (once), then refunded')
+  } finally {
+    await stopServer()
+    stripeApi.close()
   }
 }

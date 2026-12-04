@@ -497,6 +497,7 @@ export async function check({ pretty = false } = {}) {
       if (p.reports?.length) parts.push(`reports compared for manager B before and after manager A adds rows: ${p.reports.join(', ')}`)
       if (p.signin?.length) parts.push(`sign-in misuse tried on ${p.signin.join(', ')}`)
       if (p.hooks?.length) parts.push(`webhooks ${p.hooks.join(', ')}: secret, rate limit and answer checked`)
+      if (p.payments?.length) parts.push(`payments of ${p.payments.join(', ')}: amount from the row, signatures, repeated webhooks and the return page checked`)
       console.log(`  probe: ${parts.join('; ')}`)
     }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)

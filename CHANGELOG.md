@@ -2,6 +2,14 @@
 
 ## 0.3.1 — unreleased
 
+### Payments as a tool (backlog item 5)
+
+- `crmrails add payments <table> [--amount <money field>] [--for owner|<account kind>] [--kind one-time|package|subscription] [--count <int field>] [--uses <table>]`. The first one copies `template/payments/`: a `payments` table (one row per charge: the paid row, period, amount, currency, status, provider and its id, refunds) and `payment_events`; `app/api/_payments.ts` with the provider contract (`createPayment`, optional `createSubscription`, `verifyWebhook`), Stripe Checkout (webhook signature with `STRIPE_WEBHOOK_SECRET`, events applied once by id) and `manual`; `_billing.ts` (charges, starting a payment, pay links, `applyWebhook`); `_payable.ts` (PAYABLE: each table's amount, payer and `onPaid`); staff routes and page, a Payments tab on the record page, a public pay link page and webhook route, a fake provider for tests. A payment becomes paid only from a verified webhook or a staff "Mark paid".
+- `--kind package`: a paid row adds its count to a credits ledger with a total that cannot go below 0; `--uses visits` makes each new visit take one (409 when none is left); refunds take them back. `--kind subscription`: a monthly job adds a charge per row; a card subscription at Stripe pays them (`invoice.paid`). `--for <kind>`: accounts of that kind see and pay their own charges at `/#/<kind>/payments`.
+- check: with a fake provider in place of the active one, every payment route is called with a cheaper amount in the body, GET routes with "paid" in the query, every provider's webhook without and with a wrong signature, a verified webhook twice and one with another amount; manager B and account B try A's charges. `crmrails help payments` has the recipe and how to write an adapter for another provider in one file.
+- `crmrails try` gives the holder credits before it adds rows of a `--uses` table.
+- AGENTS.md of an app: one more topic in the list of recipes (`payments`); a few words shorter elsewhere to stay within 6500 bytes.
+
 ### Fixed
 
 - check: planted rows with date or datetime columns also get copies dated yesterday, a month, 40 days and a year ago, tomorrow, in 3 days and next month (reports add such rows too), so a hand-written route that filters by a date relative to now (overdue, the next 7 days) and drops the owner filter is caught; it passed before, because every planted date was now.

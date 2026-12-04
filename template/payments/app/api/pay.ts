@@ -1,0 +1,34 @@
+// crmrails:public — open to anyone: pay links (/#/pay/<token>) and the providers' webhooks (crmrails add payments).
+// A pay link shows one charge's amount and status, nothing of the row it is for. A webhook changes a payment only after
+// its provider verified it (verifyWebhook in app/api/_payments.ts); applyWebhook counts each event once.
+import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import { rateLimit } from './_guard'
+import { providers } from './_payments'
+import { applyWebhook, paymentByLink, publicCharge, returnUrl, startPayment } from './_billing'
+
+export const payRoutes = new Hono()
+  .get('/link/:token', rateLimit({ max: 30, windowSec: 60 }), (c) => c.json(publicCharge(paymentByLink(c.req.param('token')))))
+  // The payer pressed Pay: start a payment of the charge's own amount and send them to the provider.
+  .post('/link/:token', rateLimit({ max: 10, windowSec: 600 }), async (c) => {
+    const token = c.req.param('token')
+    return c.json(await startPayment(paymentByLink(token), returnUrl(`/pay/${token}`)))
+  })
+  // Payment providers call this: <APP_URL>/api/pay/webhook/<provider>.
+  .post('/webhook/:provider', rateLimit({ max: 300, windowSec: 60 }), async (c) => {
+    const name = c.req.param('provider')
+    const provider = Object.hasOwn(providers, name) ? providers[name] : undefined
+    if (!provider) throw new HTTPException(404, { message: 'not found' })
+    const raw = await c.req.text()
+    let result
+    try {
+      result = await provider.verifyWebhook(c.req.raw, raw)
+    } catch (e) {
+      // A provider that throws (a missing secret in .env) verified nothing.
+      if (process.env.NODE_ENV !== 'test') console.error(`[pay] ${name} webhook:`, e)
+      result = null
+    }
+    if (!result) throw new HTTPException(400, { message: 'webhook not verified' })
+    if (result !== 'ignored') applyWebhook(name, result)
+    return c.json({ ok: true })
+  })
