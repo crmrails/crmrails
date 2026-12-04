@@ -64,7 +64,7 @@ Done and no longer in the queue: custom roles and outside accounts (1), e-mail r
 13. Errors visible in production (29), after deploy.
 14. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
 15. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
-16. mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
+16. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
 17. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
 18. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
 19. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
