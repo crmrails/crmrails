@@ -10,7 +10,7 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { ensureKitParts, ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { addAllow } from './role.mjs'
-import { labelOf, lit, localeKeys, sampleOf, singularOf, tr, used } from './entity.mjs'
+import { an, labelOf, lit, localeKeys, sampleOf, singularOf, tr, used } from './entity.mjs'
 
 const USAGE = `usage: crmrails add report <name> --from <table> --group <field>[:day|week|month] (--sum <field> | --count) [--where field=value] [--chart bar|line] [--period <field>] [--title <label>]
   --group stage            = one bar per value of an enum, status, bool, text, int or link field (a link shows the linked name)
@@ -80,7 +80,7 @@ function readWhere(text, fieldOf) {
     if (!/^-?\d+$/.test(raw)) throw new Error(`--where ${text}: a whole number`)
     value = Number(raw)
   } else if (f.type === 'text' || f.type === 'email') value = raw
-  else throw new Error(`--where ${m[1]}: a ${f.type} field cannot be a filter here; use an enum, status, bool, int or text field`)
+  else throw new Error(`--where ${m[1]}: ${an(f.type)} field cannot be a filter here; use an enum, status, bool, int or text field`)
   return { field: f, value, code: typeof value === 'string' ? lit(value) : String(value) }
 }
 

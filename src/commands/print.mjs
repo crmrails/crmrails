@@ -10,7 +10,7 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { addAllow } from './role.mjs'
-import { labelOf, lit, localeKeys, sampleOf, singularOf, tr, used } from './entity.mjs'
+import { an, labelOf, lit, localeKeys, sampleOf, singularOf, tr, used } from './entity.mjs'
 
 const USAGE = `usage: crmrails add print <table> --template <name> [--lines <child table>] [--title <label>]
   --template invoice | work-order | receipt | <any name>   the heading and the signature lines (any other name: its words)
@@ -145,7 +145,7 @@ function testFile(p) {
   const label = p.labelField
   const L = []
   const who = p.owned ? 'its owner (and admins) only' : 'everyone signed in'
-  L.push(`test(${lit(`the ${p.template} print form shows a ${words(p.singular)} to ${who}, ready for paper`)}, async () => {`)
+  L.push(`test(${lit(`the ${p.template} print form shows ${an(words(p.singular))} to ${who}, ready for paper`)}, async () => {`)
   L.push(`  const a = as('manager')`)
   L.push(`  const b = as('manager')`)
   const cols = [`${ownerKey}: a.user.id`]
@@ -223,7 +223,7 @@ export async function addPrint(argv, { root = findRoot(), snapshot = true, quiet
     const links = []
     if (ce.parent === o.table) links.push(`${singular}Id`)
     for (const f of ce.fields.filter((f) => f.type === 'ref' && f.ref === o.table)) links.push(f.key)
-    if (!links.length) throw new Error(`--lines ${o.lines}: it has no link to ${o.table}; make it with --parent ${o.table} or a ${singular}:ref:${o.table} field`)
+    if (!links.length) throw new Error(`--lines ${o.lines}: it has no link to ${o.table}; make it with --parent ${o.table} or ${an(singular)}:ref:${o.table} field`)
     if (links.length > 1) throw new Error(`--lines ${o.lines}: it links to ${o.table} ${links.length} times (${links.join(', ')}); write the form by hand`)
     const cfields = ce.fields.filter((f) => f.key !== links[0]).map((f) => (f.type === 'ref' ? { ...f, alias: null } : f))
     child = {

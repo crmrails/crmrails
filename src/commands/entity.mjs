@@ -34,7 +34,24 @@ const snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
 const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 const words = (s) => snake(s).replace(/_/g, ' ')
 
+/** Nouns with no plural that a table may be named by (staff, kitchenStaff); the singular is the name and one more word. */
+const UNCOUNTABLE = { staff: 'Member', personnel: 'Member', equipment: 'Item', inventory: 'Item' }
+const lastWord = (s) => snake(s).split('_').pop()
+
+/** A table name the generators take: camelCase, a plural (cars, serviceOrders) or an uncountable noun (staff, equipment). */
+export function validPlural(name) {
+  return /^[a-z][a-zA-Z0-9]*$/.test(name ?? '') && (/s$/.test(name) || lastWord(name) in UNCOUNTABLE)
+}
+
+/** 'a' or 'an' before a word: an employee, an hour, a user, a unit. */
+export function an(word) {
+  const w = String(word).toLowerCase()
+  const vowel = /^[aeio]/.test(w) ? !/^(?:eu|ewe|one|once)/.test(w) : /^u/.test(w) ? !/^u(?:ni|s[aeiu]|tens|ti|r[aeiou]|ku)/.test(w) : /^(?:hour|honest|honou?r|heir)/.test(w)
+  return `${vowel ? 'an' : 'a'} ${word}`
+}
+
 export function singularOf(plural) {
+  if (UNCOUNTABLE[lastWord(plural)]) return plural + UNCOUNTABLE[lastWord(plural)]
   if (/ies$/.test(plural)) return plural.slice(0, -3) + 'y'
   if (/(sses|xes|zes|ches|shes)$/.test(plural)) return plural.slice(0, -2)
   if (/s$/.test(plural) && !/ss$/.test(plural)) return plural.slice(0, -1)
@@ -130,7 +147,7 @@ export function parseField(spec) {
   }
   const key = type === 'money' ? `${name}Cents` : type === 'ref' ? `${name}Id` : name
   if (RESERVED.has(key)) throw new Error(`"${name}" is added automatically; pick another field name`)
-  if (uniq && (type === 'bool' || type === 'status' || type === 'ref')) throw new Error(`"${name}": a ${type} field cannot be unique`)
+  if (uniq && (type === 'bool' || type === 'status' || type === 'ref')) throw new Error(`"${name}": ${an(type)} field cannot be unique`)
   if (label !== undefined && !label.trim()) throw new Error(`"${name}": the label after = is empty`)
   return {
     name,
@@ -209,7 +226,7 @@ function parseArgs(argv) {
     } else throw new Error(`unknown option ${a}\n${USAGE}`)
   }
   if (!out.plural) throw new Error(USAGE)
-  if (!/^[a-z][a-zA-Z0-9]*s$/.test(out.plural)) throw new Error(`"${out.plural}": use a plural name in camelCase letters, e.g. cars, invoices, serviceOrders`)
+  if (!validPlural(out.plural)) throw new Error(`"${out.plural}": use a plural name in camelCase letters, e.g. cars, invoices, serviceOrders (or staff, personnel, equipment, inventory)`)
   if (out.parent !== null && !/^[a-z][a-zA-Z0-9]*$/.test(out.parent ?? '')) throw new Error(`--parent needs a table name, e.g. --parent contacts`)
   for (const n of out.signed) if (!out.fields.some((f) => f.name === n)) throw new Error(`--signed ${n}: there is no field "${n}"`)
   if (out.signed.length && !out.ledger) throw new Error('--signed only makes sense with --ledger')
@@ -323,7 +340,7 @@ function dbFile(e) {
     lines.push(`    ${f.key}: ${col},`)
   }
   if (e.parent) {
-    lines.push(`    // Deleting a ${e.parent.singular} that still has ${words(e.plural)} is refused (409), never cascaded.`)
+    lines.push(`    // Deleting ${an(e.parent.singular)} that still has ${words(e.plural)} is refused (409), never cascaded.`)
     lines.push(`    ${e.parent.key}: integer('${snake(e.parent.key)}')`)
     lines.push(`      .notNull()`)
     lines.push(`      .references(() => ${e.parent.table}.id, { onDelete: 'restrict' }),`)
@@ -1320,7 +1337,7 @@ function testFile(e) {
   T.push(` */`)
   T.push(validFields.length ? `const ${valid} = (n: number) => ({ ${validFields.map((f) => `${f.key}: ${sample(f).code}`).join(', ')} })` : `const ${valid} = (_n: number) => ({})`)
   T.push('')
-  T.push(`test('a manager adds a ${words(e.singular)}${owned ? `; another manager gets 404 on it` : ' and everyone signed in sees it'}', async () => {`)
+  T.push(`test('a manager adds ${an(words(e.singular))}${owned ? `; another manager gets 404 on it` : ' and everyone signed in sees it'}', async () => {`)
   T.push(`  const a = as('manager')`)
   T.push(`  const b = as('manager')`)
   T.push(linkLines('a') + `  const created = await a.request('POST', '${url}', ${bodyOf(1)})`)
@@ -1373,7 +1390,7 @@ function testFile(e) {
   const foreign = e.links.find((L) => L.owned)
   if (foreign) {
     T.push('')
-    T.push(`test('nobody links a ${words(e.singular)} to a ${words(foreign.singular)} they cannot see', async () => {`)
+    T.push(`test('nobody links ${an(words(e.singular))} to ${an(words(foreign.singular))} they cannot see', async () => {`)
     T.push(`  const a = as('manager')`)
     T.push(`  const b = as('manager')`)
     T.push(linkLines('a') + `  const theirs = seed(${foreign.table}, { ownerId: b.user.id })`)
@@ -1383,7 +1400,7 @@ function testFile(e) {
   const O = e.ownerLink
   if (O) {
     T.push('')
-    T.push(`test('a ${words(e.singular)} an admin adds to the ${words(O.singular)} of a manager belongs to that manager', async () => {`)
+    T.push(`test('${an(words(e.singular))} an admin adds to the ${words(O.singular)} of a manager belongs to that manager', async () => {`)
     T.push(`  const admin = as('admin')`)
     T.push(`  const a = as('manager')`)
     T.push(`  const b = as('manager')`)
@@ -1491,7 +1508,7 @@ function testFile(e) {
     // A field and value for a PATCH that the route accepts (an empty body would not reach the organization filter).
     const edit = e.fields.find((f) => f.type !== 'ref' && f.type !== 'status' && sampleOf(f, 33) !== undefined)
     T.push('')
-    T.push(`test('nobody in another organization sees or changes a ${words(e.singular)}, not even its admin', async () => {`)
+    T.push(`test('nobody in another organization sees or changes ${an(words(e.singular))}, not even its admin', async () => {`)
     T.push(`  const a = as('manager')`)
     T.push(`  const other = as('admin', { org: newOrg().id })`)
     T.push(linkLines('a') + `  const created = await a.request('POST', '${url}', ${bodyOf(31)})`)
