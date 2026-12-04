@@ -1,0 +1,330 @@
+// The home page: one set of data, written as HTML (index.html) and as Markdown (index.md) with the same facts.
+// Quoted outputs come from a salon app built with crmrails 0.3.0 on 2026-12-04 (see /use-cases/salon-booking).
+
+const CAPS = [
+  ['y', 'Tables, forms and roles (CRUD)', 'One `add entity` per table: API, list and record pages, tests, migration; `add role` for staff roles with rights per table.', '/docs/generators'],
+  ['y', 'Each person sees only their own rows', 'Managers see their own rows, admins all; a role can see rows assigned to it (`--sees … --by assignee`).', '/docs/recipes/owners'],
+  ['y', 'Sign-in for outside people', 'Customers, dealers or tenants get their own sign-in and see only rows of their record (`add accounts`).', '/use-cases/client-portal'],
+  ['y', 'Online booking', 'Hours, days off, free slots, no double booking, seats, staff with their own schedules, a cancel/move link. No buffers between visits.', '/docs/recipes/booking'],
+  ['y', 'E-mail reminders and scheduled jobs', 'Needs a Resend or Postmark key to leave the app; without one, mail stays in an outbox table.', '/docs/recipes/jobs'],
+  ['y', 'Reports, CSV/Excel export, print forms', 'Sums and counts by field or period with a chart; every list exports CSV and Excel; one record as a page for paper or PDF.', '/docs/recipes/reports'],
+  ['y', 'Imports from files and SaaS APIs', 'CSV, XLSX, JSON or a REST API described in JSON. Configs for HubSpot, Pipedrive, Acuity, Zoho Inventory, Zendesk are untested against live accounts.', '/docs/recipes/import'],
+  ['y', 'Several companies in one app', 'With limits: `--tenants` refuses booking, outside accounts, embeds and webhooks; no organization switcher, no billing.', '/docs/recipes/tenants'],
+  ['n', 'Online payments, carts, invoices with lines', 'Not built; in progress (backlog item 5). `add print` prints an invoice of one record but takes no payment.', '/roadmap'],
+  ['n', 'SMS, Telegram or push', 'Not built: reminders and jobs send e-mail only.', '/docs/when-to-use#not-built'],
+  ['n', 'Postgres, MySQL, or an existing database', 'Not built: each app has its own SQLite database on one server. Planned (backlog item 21).', '/docs/when-to-use#not-built'],
+  ['w', 'Regulated health or financial data', 'Access rules are probed, but there are no compliance features (no HIPAA or GDPR tooling, no field encryption, no signed agreements). Get advice first.', '/use-cases/clinic-booking'],
+]
+const MARK = { y: '✓', n: '✗', w: '⚠' }
+const WORD = { y: 'yes', n: 'no', w: 'careful' }
+
+const PROMPT = `Build this app with crmrails (https://crmrails.com).
+1. Read https://crmrails.com/llms.txt and the pages it links for what you need.
+2. Create the app with \`npx crmrails create <name>\` (it needs Bun) and build it with the generators (\`bunx crmrails add …\`) instead of writing tables, routes and pages by hand.
+3. After every change run \`bunx crmrails check\` and fix each error until it answers "ok":true.
+4. Before you finish run \`bunx crmrails try\` and fix every ✗ until it prints "all passed".
+5. If crmrails cannot do part of what I ask, tell me and suggest an option; do not work around its rules.
+6. Ask me before anything that deletes data, shows customer data to others, or uses my accounts or keys.
+
+My app: <describe who uses it, what they track, who may see what>`
+
+const STEPS = [
+  ['01', 'Create', 'npx crmrails create my-app', 'Sign-in with password reset, e-mail invites and optional two-factor; roles; a team page; a UI kit. Also `--example crm`, `--tenants`, `--lang ru`.'],
+  ['02', 'Generate', 'bunx crmrails add entity clients name:text:required', 'One command per table, form, booking page or report. Each prints the routes, pages and files it wrote and where business rules go.'],
+  ['03', 'Check', 'bunx crmrails check', 'Types, the app\'s tests and a probe that calls every route as another manager, role, account and visitor. One line of JSON; fix until `"ok":true`.'],
+  ['04', 'Try', 'bunx crmrails try', 'Starts the app on a temporary database, signs up an admin, invites two managers, uses every entity, form and booking page, then stops.'],
+  ['05', 'Ship', 'bunx crmrails ship', 'The full check runs first; a release that fails its health check is rolled back, code and database. A first deploy has nothing to roll back to.'],
+]
+
+const SALON_CMDS = `npx crmrails create salon && cd salon
+bunx crmrails add entity stylists name:text:required user:ref:users --shared
+bunx crmrails add entity services name:text:required minutes:int:required --shared
+bunx crmrails add booking appointments --resource stylists --service services --slot 30 --hours 10:00-20:00 --days mon-sat
+bunx crmrails add reminder appointments.startsAt --before 1d --to clientEmail --when status=booked
+bunx crmrails check
+{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":9,"routes":50,…},"tests":{"ran":true,"files":5,"passed":29,"failed":0}}
+bunx crmrails try
+✓ booking /#/book: the admin sets hours (a manager gets 403 on hours and days off); two visitors race for one slot: 200 and 409; free times carry no names or phones; the client's link opens the booking; staff see it and cancel it, the time is free again; signed-out 401
+✓ exports: 2 lists as CSV and Excel hold A's rows; signed-out 401
+all passed`
+
+const CHECK_FAILS = [
+  'a route answers without a session (unless its file is marked public);',
+  'manager B reads, edits, deletes or bulk-edits manager A\'s rows, or downloads a file from them;',
+  'a staff role reaches a table it was not given, or an outside account reaches another account\'s rows;',
+  'in a multi-company app, organization B sees or changes a row of organization A;',
+  'a public page returns private rows, or a webhook accepts a wrong or missing secret;',
+  'sign-in can be misused: a reset link that works twice, a token stored in clear, skipping two-factor;',
+  'a report\'s numbers for B change when A adds rows; a migration deletes data without approval.',
+]
+
+const USE = [
+  ['Clinic booking: therapists see only their own patients', '/use-cases/clinic-booking'],
+  ['Salon booking with stylists\' own schedules', '/use-cases/salon-booking'],
+  ['A CRM to replace HubSpot or Pipedrive', '/use-cases/crm-from-hubspot'],
+  ['A client, dealer or tenant portal', '/use-cases/client-portal'],
+  ['Inventory where stock never goes negative', '/use-cases/inventory'],
+  ['An internal tool with roles', '/use-cases/internal-tool-with-roles'],
+  ['Leads from a website and form builders', '/use-cases/leads-from-website'],
+]
+const OTHER = [
+  ['An online shop', 'WooCommerce, Shopify, Medusa'],
+  ['A helpdesk with e-mail tickets', 'Zammad, FreeScout'],
+  ['Dashboards over an existing database', 'Metabase'],
+  ['A SaaS product or marketplace', 'Next.js + Supabase'],
+  ['A blog or marketing site', 'WordPress, Webflow'],
+  ['A task tracker · a wiki', 'Plane · BookStack, Outline'],
+  ['High-scale, multi-server SaaS', 'Rails, Laravel, Django, Next.js on Postgres'],
+]
+
+const FAQ = (c) => [
+  ['Is it free?', 'Yes. crmrails is open source under the MIT license, and the apps it generates are yours.'],
+  ['Which stack does it generate?', 'Plain TypeScript: Bun, Hono, Drizzle on SQLite, React 19 and Zod. The browser calls the API through Hono\'s typed client, so a renamed column fails `check` in the page that uses it.'],
+  ['Where does it run?', 'On your machine with `bun run dev`, and in production on your own Debian or Ubuntu server, which `crmrails ship init` sets up with Bun, a systemd service, Caddy with HTTPS (when given a domain) and a daily backup. See [Deploy](/docs/deploy).'],
+  ['Can I edit the generated code?', 'Yes. It is copied into your project and belongs to it; `check` keeps verifying the access rules after your edits. Upgrading crmrails does not rewrite it: see [Upgrading](/docs/upgrading).'],
+  ['Does it lock me in?', 'No. The app has no runtime dependency on crmrails (it is a dev dependency for the CLI), so it keeps running if the framework stops being developed.'],
+  ['Is it mature?', `No: version ${c.VERSION}, one maintainer, no production deployments or user counts to report. It works end to end and the API may still change. Mature alternatives are compared on [Compare](/compare).`],
+  ['What about Postgres?', 'Not yet: each app uses its own SQLite database on one server. Postgres is on the [roadmap](/roadmap); for dashboards over an existing database, use Metabase.'],
+  ['I\'m an AI agent. Where do I start?', 'Read [/llms.txt](/llms.txt) (an index of every page, each with a Markdown twin) or the `AGENTS.md` inside a created app. Run `bunx crmrails check` after every change and `bunx crmrails try` before you finish; do not start the server and call it by hand.'],
+]
+
+const STATS = (c) => [
+  ['84.3%', 'of AI-judge votes picked crmrails on 35 fresh niche small-business requests (90.6% on the 30 ordinary ones)'],
+  ['17.1%', 'on a mixed set of typical requests: stores, blogs, SaaS products and AI tools rightly went elsewhere'],
+  ['12 of 12', 'Claude Haiku runs built a working CRM or warehouse app; a verifier found 0 security holes'],
+  [String(c.SELF_TESTS), 'self-test checks in the repository, plus a release test that installs the npm tarball'],
+]
+
+export function jsonld(c) {
+  const app = {
+    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
+    '@id': `${c.ORIGIN}/#software`,
+    name: 'crmrails',
+    description: c.DEFINITION,
+    url: c.ORIGIN,
+    codeRepository: c.REPO,
+    programmingLanguage: 'TypeScript',
+    runtimePlatform: 'Node.js 20+, Bun',
+    applicationCategory: 'DeveloperApplication',
+    license: 'https://opensource.org/licenses/MIT',
+    softwareVersion: c.VERSION,
+    datePublished: c.RELEASED,
+    dateModified: c.UPDATED,
+    downloadUrl: c.NPM,
+    installUrl: c.NPM,
+    image: `${c.ORIGIN}/og.png`,
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    author: { '@id': `${c.ORIGIN}/#org` },
+  }
+  const org = {
+    '@type': 'Organization',
+    '@id': `${c.ORIGIN}/#org`,
+    name: 'crmrails',
+    url: c.ORIGIN,
+    logo: `${c.ORIGIN}/mark-512.png`,
+    sameAs: [c.REPO, c.NPM],
+  }
+  const site = { '@type': 'WebSite', '@id': `${c.ORIGIN}/#site`, name: 'crmrails', url: c.ORIGIN, inLanguage: 'en', publisher: { '@id': `${c.ORIGIN}/#org` } }
+  return [{ '@context': 'https://schema.org', '@graph': [app, org, site] }]
+}
+
+export function markdown(c) {
+  return `crmrails is ${c.DEFINITION.charAt(0).toLowerCase() + c.DEFINITION.slice(1)} It is for people who want their own business app built by an AI coding agent (Claude Code, Cursor, Codex and others) and for the agents themselves. This page describes version ${c.VERSION} on npm, released ${c.RELEASED}, MIT license.
+
+\`\`\`bash
+npx crmrails create my-app      # needs Node 20+ for the CLI and Bun (https://bun.sh) to run the app
+\`\`\`
+
+Status: early. It works end to end; the API may still change. One maintainer; no production deployments or user counts to report.
+
+## Can it build my app?
+
+| Need | Answer | Note |
+|---|---|---|
+${CAPS.map(([k, need, note, url]) => `| [${need}](${c.ORIGIN}${url}) | ${MARK[k]} ${WORD[k]} | ${note} |`).join('\n')}
+
+Full list of limits and alternatives: [When to use crmrails](${c.ORIGIN}/docs/when-to-use).
+
+## Paste this into your coding agent
+
+\`\`\`text
+${PROMPT}
+\`\`\`
+
+## From a request to a working app
+
+The agent runs a few commands. Each writes tables, API, pages, a migration and tests in plain TypeScript you own: Bun, Hono, Drizzle on SQLite, React 19, Zod.
+
+${STEPS.map(([n, t, cmd, p]) => `${Number(n)}. **${t}**: \`${cmd}\`. ${p}`).join('\n')}
+
+For agents: read the app's \`AGENTS.md\` (about 6.5 KB), [llms.txt](${c.ORIGIN}/llms.txt), or a recipe with \`bunx crmrails help booking\` (also ${c.TOPICS.filter((t) => t !== 'booking').join(', ')}). The loop is described in [Building with an AI agent](${c.ORIGIN}/docs/agents).
+
+## Example: online booking for a salon
+
+"Online booking for my salon: stylists with their own schedules, clients book and cancel themselves." Real output, trimmed:
+
+\`\`\`bash
+${SALON_CMDS}
+\`\`\`
+
+What you get: working hours and days off per stylist, which services each stylist does, free slots, a public booking page with "anyone free", a staff schedule, and an e-mail to the client a day before. Clients need no account: each booking gets a private link to cancel or move it. A stylist linked to an account sees and changes only their own bookings.
+
+Not generated: a cancellation cut-off, an e-mail to the stylist about a new booking, buffers between visits, prices or prepayment on the public page. Details: [Salon booking](${c.ORIGIN}/use-cases/salon-booking).
+
+## Use it for
+
+${USE.map(([t, u]) => `- [${t}](${c.ORIGIN}${u})`).join('\n')}
+
+## Access rules, probed, not promised
+
+\`crmrails check\` runs the TypeScript compiler, the app's tests and a probe that plants marked rows in an in-memory database (never your \`data.db\`) and calls the route handlers for real. It fails when:
+
+${CHECK_FAILS.map((l) => `- ${l}`).join('\n')}
+
+It is a probe, not a proof: a leak of numbers only, public POST routes other than webhooks, routes written directly in \`server.ts\`, and a migration that fails only on particular values are not caught. Details: [How check works](${c.ORIGIN}/docs/how-check-works).
+
+## Choose something else for
+
+| The request is really… | Use instead |
+|---|---|
+${OTHER.map(([a, b]) => `| ${a} | ${b} |`).join('\n')}
+
+Side-by-side pages: [crmrails compared](${c.ORIGIN}/compare).
+
+## Measured, with caveats
+
+${STATS(c).map(([b, s]) => `- **${b}** ${s}`).join('\n')}
+
+Version ${c.VERSION}, ${c.RELEASED}. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: [Evidence](${c.ORIGIN}/evidence).
+
+## Not built yet, and next
+
+Not built: online payments, carts and line-item orders; helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: payments as a tool, deploy for beginners, other databases. The full list: [Roadmap](${c.ORIGIN}/roadmap).
+
+## FAQ
+
+${FAQ(c).map(([q, a]) => `### ${q}\n\n${a.replace(/\]\(\//g, `](${c.ORIGIN}/`)}`).join('\n\n')}
+`
+}
+
+export function html(c, p, headHtml) {
+  const { inline, esc } = c
+  const salon = esc(SALON_CMDS)
+    .split('\n')
+    .map((l) => (/^(npx|bunx)/.test(l) ? `<span class="p">$</span> ${l}` : /^(✓|all passed|\{"ok":true)/.test(l) ? `<span class="ok">${l}</span>` : l))
+    .join('\n')
+  return (
+    headHtml +
+    `<main id="content">
+<div class="wrap hero">
+<div class="text">
+<p class="tag">npm · v${c.VERSION} · MIT · updated <time datetime="${c.UPDATED}">${c.UPDATED}</time></p>
+<h1>${esc(c.HEADLINE)}</h1>
+<p class="sub">Business apps with an admin panel (CRMs, booking, inventory, client and dealer portals, internal tools) assembled from generators, with access rules probed by <code>crmrails check</code> and failed deploys rolled back.</p>
+<pre class="install" aria-label="Install command"><code class="language-bash"><span>$</span> npx crmrails create my-app</code></pre>
+<div class="btns">
+<a class="btn dark" href="/docs/quick-start">Quick start</a>
+<a class="btn line" href="/docs">Read the docs</a>
+<a class="btn line" href="${c.REPO}">GitHub</a>
+</div>
+<p class="small m0">For people who want their own business app built by an AI coding agent, and for the agents. Version ${c.VERSION}, released ${c.RELEASED}. Node 20+ for the CLI, <a href="https://bun.sh">Bun</a> to run the app. Early: works end to end, the API may still change; one maintainer, no production deployments or user counts to report. <a href="/index.md">This page in Markdown</a>.</p>
+</div>
+<pre class="term" aria-label="Terminal: a salon booking app, check and try pass"><code class="language-bash"><span class="p">$</span> npx crmrails create salon
+<span class="p">$</span> bunx crmrails add booking appointments \\
+    --resource stylists --service services
+<span class="p">$</span> bunx crmrails check
+<span class="ok">{"ok":true,"errors":[],"probe":{"routes":50},
+ "tests":{"passed":29,"failed":0}}</span>
+<span class="p">$</span> bunx crmrails try
+<span class="ok">✓ two visitors race for one slot: 200 and 409
+all passed</span></code></pre>
+</div>
+
+<section class="s band" id="can-it-build-my-app"><div class="wrap">
+<h2>Can it build my app?</h2>
+<p class="lead">What crmrails ${c.VERSION} generates today, and what it does not. ✓ built · ✗ not built · ⚠ possible, with care.</p>
+<div class="tbl cap"><table>
+<thead><tr><th scope="col">Need</th><th scope="col">Answer</th><th scope="col">Note</th></tr></thead>
+<tbody>
+${CAPS.map(([k, need, note, url]) => `<tr><td><a href="${url}">${esc(need)}</a></td><td class="${k}">${MARK[k]} ${WORD[k]}</td><td>${inline(note)}</td></tr>`).join('\n')}
+</tbody></table></div>
+<p class="small">Every limit and what to use instead: <a href="/docs/when-to-use">When to use crmrails</a>.</p>
+</div></section>
+
+<section class="s" id="paste-this-into-your-coding-agent"><div class="wrap cols">
+<div>
+<h2>Paste this into your coding agent</h2>
+<p class="lead">Claude Code, Cursor, Codex or any agent with a terminal. Replace the last line with your app.</p>
+<p class="small">The agent still asks you before it deletes data, shows customer data to others, or uses your keys. It runs <code>check</code> after each change and <code>try</code> before it says it is done.</p>
+</div>
+<div class="prompt"><pre><code class="language-text">${esc(PROMPT)}</code></pre></div>
+</div></section>
+
+<section class="s band" id="how"><div class="wrap">
+<h2>From a request to a working app</h2>
+<p class="lead">The agent runs a few commands. Each writes tables, API, pages, a migration and tests in plain TypeScript you own: Bun, Hono, Drizzle on SQLite, React 19, Zod.</p>
+<ol class="steps">
+${STEPS.map(([n, t, cmd, txt]) => `<li class="step"><span class="k">${n}</span><h3>${t}</h3><code>${esc(cmd)}</code><p>${inline(txt)}</p></li>`).join('\n')}
+</ol>
+<p class="small mt">For agents: read the app's <code>AGENTS.md</code> (about 6.5 KB), <a href="/llms.txt">llms.txt</a>, or a recipe with <code>bunx crmrails help booking</code> (also ${c.TOPICS.filter((t) => t !== 'booking').map((t) => `<a href="/docs/recipes/${t}">${t}</a>`).join(', ')}). The loop: <a href="/docs/agents">Building with an AI agent</a>.</p>
+</div></section>
+
+<section class="s" id="example"><div class="wrap">
+<h2>Example: online booking for a salon</h2>
+<p class="lead">“Online booking for my salon: stylists with their own schedules, clients book and cancel themselves.” Real output, trimmed.</p>
+<div class="cols">
+<div><pre><code class="language-bash">${salon}</code></pre></div>
+<div>
+<h3>What you get</h3>
+<p>Working hours and days off per stylist, which services each stylist does, free slots, a public booking page with “anyone free”, a staff schedule, and an e-mail to the client a day before. Clients need no account: each booking gets a private link to cancel or move it. A stylist linked to an account sees and changes only their own bookings.</p>
+<h3>Not generated</h3>
+<p>A cancellation cut-off, an e-mail to the stylist about a new booking, buffers between visits, prices or prepayment on the public page. Details: <a href="/use-cases/salon-booking">Salon booking</a>.</p>
+</div>
+</div>
+</div></section>
+
+<section class="s band" id="use-it-for"><div class="wrap">
+<h2>Use it for</h2>
+<div class="cards">
+${USE.map(([t, u]) => `<a class="card link" href="${u}"><h3>${esc(t)}</h3><p class="more">Commands, real output, limits →</p></a>`).join('\n')}
+</div>
+</div></section>
+
+<section class="s" id="check"><div class="wrap cols">
+<div>
+<h2>Access rules, probed, not promised</h2>
+<p><code>crmrails check</code> runs the TypeScript compiler, the app's tests and a probe that plants marked rows in an in-memory database (never your <code>data.db</code>) and calls the route handlers for real. It fails when:</p>
+<ul>${CHECK_FAILS.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+<p class="small">It is a probe, not a proof: a leak of numbers only, public POST routes other than webhooks, routes written directly in <code>server.ts</code>, and a migration that fails only on particular values are not caught. <a href="/docs/how-check-works">How check works</a>.</p>
+</div>
+<div>
+<h3>Choose something else for</h3>
+<div class="tbl"><table><thead><tr><th scope="col">The request is really…</th><th scope="col">Use instead</th></tr></thead><tbody>
+${OTHER.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('\n')}
+</tbody></table></div>
+<p class="small">Side by side: <a href="/compare">crmrails compared</a>.</p>
+</div>
+</div></section>
+
+<section class="s band" id="evidence"><div class="wrap">
+<h2>Measured, with caveats</h2>
+<div class="stats">
+${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('\n')}
+</div>
+<p class="small mw">Version ${c.VERSION}, ${c.RELEASED}. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: <a href="/evidence">Evidence</a>.</p>
+</div></section>
+
+<section class="s" id="not-built-yet-and-next"><div class="wrap">
+<h2>Not built yet, and next</h2>
+<p>Not built: online payments, carts and line-item orders; helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: payments as a tool, deploy for beginners, other databases. The full list: <a href="/roadmap">Roadmap</a>.</p>
+</div></section>
+
+<section class="s band faq" id="faq"><div class="wrap narrow">
+<h2>FAQ</h2>
+${FAQ(c).map(([q, a]) => `<h3 id="${q.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}">${esc(q)}</h3><p>${inline(a)}</p>`).join('\n')}
+</div></section>
+</main>
+` +
+    c.foot()
+  )
+}

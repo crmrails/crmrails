@@ -1,0 +1,838 @@
+#!/usr/bin/env node
+// Builds crmrails.com into site/dist/ from the repository: README.md, llms.txt, CHANGELOG.md, BACKLOG.md,
+// src/rules/topics/*.md, `crmrails help`, package.json, and the hand-written pages in site/content/.
+// Node 20+, built-ins only. Usage: node site/build.mjs   (INDEXNOW_KEY=<32 hex> or =generate adds /<key>.txt)
+// Every page is written twice: page/index.html and page.md with the same content. The build fails on a
+// broken internal link, a missing twin, a title over 60 or a description over 155 characters.
+import { createHash, randomBytes } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const SITE = dirname(fileURLToPath(import.meta.url))
+const ROOT = join(SITE, '..')
+const DIST = join(SITE, 'dist')
+const ORIGIN = 'https://crmrails.com'
+const REPO = 'https://github.com/crmrails/crmrails'
+const NPM = 'https://www.npmjs.com/package/crmrails'
+
+// Self-tests: the number of ✓ lines `node scripts/smoke.mjs` printed on this version (about 10 minutes to run).
+const SELF_TESTS = 736
+const SELF_TESTS_ON = '2026-12-04'
+
+const read = (p) => readFileSync(join(ROOT, p), 'utf8')
+const pkg = JSON.parse(read('package.json'))
+const VERSION = pkg.version
+const CHANGELOG = read('CHANGELOG.md')
+const RELEASED = (CHANGELOG.match(new RegExp(`^## ${VERSION.replace(/\./g, '\\.')} — (\\d{4}-\\d{2}-\\d{2})`, 'm')) ?? [])[1]
+if (!RELEASED) fail(`CHANGELOG.md has no "## ${VERSION} — YYYY-MM-DD" heading`)
+const README = read('README.md')
+const DEFINITION = pkg.description
+const HEADLINE = 'The web-app framework built for AI coding agents.'
+const UPDATED = process.env.SITE_UPDATED || RELEASED
+
+function fail(msg) {
+  console.error(`site/build.mjs: ${msg}`)
+  process.exit(1)
+}
+
+// The one-line definition is the same on npm, in the README and on the site.
+{
+  const readmeLine = README.split('\n').find((l) => l.startsWith('**The web-app framework'))
+  const plain = (readmeLine ?? '').replace(/\*\*/g, '').replace(/`/g, '')
+  if (plain !== DEFINITION) fail(`README's definition line differs from package.json "description":\n  ${plain}\n  ${DEFINITION}`)
+  if (!DEFINITION.startsWith(HEADLINE.slice(0, -1))) fail('package.json "description" must start with the headline')
+  if (pkg.homepage !== ORIGIN) fail(`package.json "homepage" must be ${ORIGIN}`)
+}
+
+// ---------- Markdown → HTML (the subset the sources use) ----------
+
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const slug = (s) =>
+  s.toLowerCase().replace(/`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'section'
+
+function inline(s) {
+  const codes = []
+  let t = s.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`)
+  t = esc(t)
+  t = t.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, url) => `<a href="${localHref(url)}">${text}</a>`)
+  t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[i])}</code>`)
+  return t
+}
+// In HTML, links to this site are root-relative; in Markdown they are absolute.
+const localHref = (u) => (u.startsWith(ORIGIN + '/') ? u.slice(ORIGIN.length) : u === ORIGIN ? '/' : u)
+
+function guessLang(code) {
+  const t = code.trim()
+  if (/^[{[]/.test(t)) return 'json'
+  if (/^(\$ |bunx |npx |bun |cd |curl |ssh|node |git |docker |# |crmrails )/m.test(t.split('\n')[0])) return 'bash'
+  if (/\b(function|const|import|export|await)\b|=>/.test(t)) return 'ts'
+  return 'text'
+}
+
+const isItem = (l) => /^(\s*)([-*]|\d+\.)\s+/.exec(l)
+const isBlockStart = (l) => /^(#{1,6}\s|```|>|\||---+\s*$)/.test(l) || isItem(l)
+
+function mdToHtml(md) {
+  const lines = md.replace(/\r/g, '').split('\n')
+  const out = []
+  const ids = new Set()
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) { i++; continue }
+    let m
+    if ((m = /^```(\w*)\s*$/.exec(line))) {
+      const code = []
+      i++
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) code.push(lines[i++])
+      i++
+      const text = code.join('\n')
+      out.push(`<pre><code class="language-${m[1] || guessLang(text)}">${esc(text)}</code></pre>`)
+      continue
+    }
+    if ((m = /^(#{1,6})\s+(.*?)\s*(?:\{#([\w-]+)\})?\s*$/.exec(line))) {
+      const level = m[1].length
+      let id = m[3] || slug(m[2])
+      if (ids.has(id)) { let n = 2; while (ids.has(`${id}-${n}`)) n++; id = `${id}-${n}` }
+      ids.add(id)
+      out.push(`<h${level} id="${id}">${inline(m[2])}</h${level}>`)
+      i++
+      continue
+    }
+    if (/^---+\s*$/.test(line)) { out.push('<hr>'); i++; continue }
+    if (line.startsWith('|') && i + 1 < lines.length && /^\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      const cells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
+      const head = cells(line)
+      i += 2
+      const rows = []
+      while (i < lines.length && lines[i].startsWith('|')) rows.push(cells(lines[i++]))
+      out.push(
+        `<div class="tbl"><table><thead><tr>${head.map((h) => `<th scope="col">${inline(h)}</th>`).join('')}</tr></thead><tbody>` +
+          rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('') +
+          '</tbody></table></div>',
+      )
+      continue
+    }
+    if (line.startsWith('>')) {
+      const q = []
+      while (i < lines.length && lines[i].startsWith('>')) q.push(lines[i++].replace(/^>\s?/, ''))
+      out.push(`<blockquote>${mdToHtml(q.join('\n'))}</blockquote>`)
+      continue
+    }
+    if (isItem(line)) {
+      const items = []
+      while (i < lines.length) {
+        const l = lines[i]
+        const it = isItem(l)
+        if (it) { items.push({ indent: it[1].length, ordered: /\d/.test(it[2]), text: l.slice(it[0].length) }); i++; continue }
+        if (!l.trim()) {
+          let j = i + 1
+          while (j < lines.length && !lines[j].trim()) j++
+          if (j < lines.length && (isItem(lines[j]) || /^\s{2,}\S/.test(lines[j]))) { i = j; continue }
+          break
+        }
+        if (/^\s+\S/.test(l) || !isBlockStart(l)) { items[items.length - 1].text += ' ' + l.trim(); i++; continue }
+        break
+      }
+      let k = 0
+      const level = () => {
+        const { indent, ordered } = items[k]
+        let h = ordered ? '<ol>' : '<ul>'
+        while (k < items.length && items[k].indent >= indent) {
+          if (items[k].indent > indent) { h = h.replace(/<\/li>$/, '') + level() + '</li>'; continue }
+          h += `<li>${inline(items[k].text)}</li>`
+          k++
+        }
+        return h + (ordered ? '</ol>' : '</ul>')
+      }
+      while (k < items.length) out.push(level())
+      continue
+    }
+    const para = []
+    while (i < lines.length && lines[i].trim() && !(para.length && isBlockStart(lines[i]))) para.push(lines[i++].trim())
+    out.push(`<p>${inline(para.join(' '))}</p>`)
+  }
+  return out.join('\n')
+}
+
+/** Indented code blocks (the topics use them) become fenced blocks with a language. */
+function fenceIndented(md) {
+  const lines = md.split('\n')
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    const prevBlank = i === 0 || !lines[i - 1].trim()
+    if (prevBlank && /^ {4,}\S/.test(l) && !isItem(l)) {
+      const block = []
+      let j = i
+      while (j < lines.length && (/^ {4,}/.test(lines[j]) || (!lines[j].trim() && j + 1 < lines.length && /^ {4,}/.test(lines[j + 1])))) block.push(lines[j++])
+      const min = Math.min(...block.filter((b) => b.trim()).map((b) => b.match(/^ */)[0].length))
+      const code = block.map((b) => b.slice(min)).join('\n')
+      out.push('```' + guessLang(code), code, '```')
+      i = j - 1
+      continue
+    }
+    out.push(l)
+  }
+  return out.join('\n')
+}
+
+// ---------- Sources ----------
+
+/** A README section's body (without its heading), up to the next heading of the same or a higher level. */
+function readmeSection(heading, md = README) {
+  const lines = md.split('\n')
+  const start = lines.findIndex((l) => l.replace(/^#+\s*/, '').trim() === heading && /^#+\s/.test(l))
+  if (start < 0) fail(`README.md has no section "${heading}"`)
+  const level = lines[start].match(/^#+/)[0].length
+  let end = start + 1
+  while (end < lines.length && !(new RegExp(`^#{1,${level}}\\s`).test(lines[end]))) end++
+  return rewriteLinks(lines.slice(start + 1, end).join('\n').replace(/\n---\s*$/, '').trim())
+}
+
+// README links → site URLs. An unknown anchor fails the build, so a renamed README heading cannot leave a dead link.
+const README_LINKS = {
+  '#1-online-booking-for-my-salon-stylists-with-their-own-schedules-clients-book-and-cancel-themselves': '/use-cases/salon-booking',
+  '#2-we-pay-for-hubspot-build-our-own-crm-and-move-the-data': '/use-cases/crm-from-hubspot',
+  '#3-an-inventory-app-stock-in-and-out-stock-can-never-go-negative': '/use-cases/inventory',
+  '#more-requests-in-a-few-lines': '/use-cases',
+  '#not-built--choose-something-else': '/docs/when-to-use#not-built',
+  '#evidence-with-caveats': '/evidence',
+  'llms.txt': '/docs/reference',
+  'CHANGELOG.md': '/changelog',
+  'BACKLOG.md': '/roadmap',
+}
+function rewriteLinks(md) {
+  return md.replace(/\]\(([^)\s]+)\)/g, (all, url) => {
+    if (/^https?:/.test(url)) return all
+    if (!(url in README_LINKS)) fail(`README link "${url}" has no site URL; add it to README_LINKS`)
+    return `](${README_LINKS[url]})`
+  })
+}
+
+const TOPICS = readdirSync(join(ROOT, 'src/rules/topics')).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).sort()
+function cliHelp() {
+  const r = spawnSync(process.execPath, [join(ROOT, 'bin/crmrails.mjs'), 'help'], { encoding: 'utf8' })
+  if (r.status !== 0) fail(`crmrails help failed: ${r.stderr}`)
+  return r.stdout.trimEnd()
+}
+
+// ---------- Pages ----------
+
+const pages = []
+const page = (p) => {
+  for (const k of ['url', 'title', 'description', 'h1', 'md']) if (!p[k]) fail(`page ${p.url}: no ${k}`)
+  if (p.title.length > 60) fail(`title over 60 characters (${p.title.length}) on ${p.url}: ${p.title}`)
+  if (p.description.length > 155) fail(`description over 155 characters (${p.description.length}) on ${p.url}`)
+  if (pages.some((q) => q.url === p.url)) fail(`two pages at ${p.url}`)
+  pages.push({ updated: UPDATED, og: 'docs', type: 'TechArticle', ...p })
+}
+
+const vars = {
+  version: VERSION,
+  released: RELEASED,
+  updated: UPDATED,
+  selfTests: String(SELF_TESTS),
+  selfTestsOn: SELF_TESTS_ON,
+  definition: DEFINITION,
+  headline: HEADLINE,
+  topics: TOPICS.join('|'),
+}
+function expand(md, file) {
+  return md
+    .replace(/\{\{readme:\s*([^}|]+?)\s*(?:\|\s*shift=(\d))?\s*\}\}/g, (_, h, shift) => {
+      const body = readmeSection(h)
+      return shift ? body.replace(/^(#+)/gm, (x) => x + '#'.repeat(Number(shift))) : body
+    })
+    .replace(/\{\{(\w+)\}\}/g, (all, k) => {
+      if (k in vars) return vars[k]
+      if (k in generated) return generated[k]()
+      fail(`${file}: unknown placeholder ${all}`)
+    })
+}
+
+// Content files: front matter (key: value lines between ---), then Markdown.
+function loadContent(dir = join(SITE, 'content'), base = '') {
+  for (const f of readdirSync(dir).sort()) {
+    const p = join(dir, f)
+    if (statSync(p).isDirectory()) { loadContent(p, `${base}/${f}`); continue }
+    if (!f.endsWith('.md')) continue
+    const raw = readFileSync(p, 'utf8')
+    const m = /^---\n([\s\S]*?)\n---\n/.exec(raw)
+    if (!m) fail(`${relative(ROOT, p)}: no front matter`)
+    const meta = Object.fromEntries(m[1].split('\n').filter(Boolean).map((l) => { const i = l.indexOf(':'); return [l.slice(0, i).trim(), l.slice(i + 1).trim()] }))
+    const name = f.slice(0, -3)
+    const url = meta.url || (name === 'index' ? base || '/' : `${base}/${name}`)
+    page({ ...meta, url, order: Number(meta.order ?? 100), crumbs: crumbsFor(url, meta.h1), source: relative(ROOT, p), md: () => expand(raw.slice(m[0].length).trim(), f) })
+  }
+}
+
+const SECTION_NAMES = { docs: 'Docs', 'use-cases': 'Use cases', compare: 'Compare', recipes: 'Recipes' }
+function crumbsFor(url, h1) {
+  const parts = url.split('/').filter(Boolean)
+  const crumbs = [['Home', '/']]
+  let acc = ''
+  parts.forEach((p, i) => {
+    acc += '/' + p
+    crumbs.push([i === parts.length - 1 ? shortCrumb(h1) : SECTION_NAMES[p] ?? p, acc])
+  })
+  return url === '/' ? [] : crumbs
+}
+const shortCrumb = (h1) => (h1.length > 48 ? h1.split(/[:—(]/)[0].trim() : h1)
+
+// Recipes ↔ use cases: one table drives both directions of the links.
+const RECIPE_USE_CASES = {
+  accounts: ['client-portal'],
+  booking: ['clinic-booking', 'salon-booking'],
+  crm: ['crm-from-hubspot'],
+  deploy: ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website'],
+  files: ['client-portal'],
+  import: ['crm-from-hubspot', 'inventory'],
+  jobs: ['clinic-booking', 'salon-booking'],
+  leads: ['leads-from-website', 'crm-from-hubspot'],
+  lists: ['crm-from-hubspot', 'inventory', 'internal-tool-with-roles'],
+  owners: ['clinic-booking', 'crm-from-hubspot', 'client-portal'],
+  public: ['leads-from-website', 'client-portal'],
+  reports: ['inventory', 'crm-from-hubspot'],
+  roles: ['internal-tool-with-roles', 'inventory', 'clinic-booking'],
+  signin: ['internal-tool-with-roles', 'client-portal'],
+  tenants: [],
+  tests: ['clinic-booking', 'internal-tool-with-roles'],
+  totals: ['inventory'],
+}
+for (const t of TOPICS) if (!(t in RECIPE_USE_CASES)) fail(`topic ${t} is missing from RECIPE_USE_CASES`)
+
+// Search titles and descriptions of the recipe pages (the body is the topic file itself).
+const RECIPE_META = {
+  accounts: ['Customer, dealer and tenant sign-in — crmrails recipe', 'Give customers, dealers or tenants their own sign-in that sees only rows of their record: add accounts, invites, what check probes.'],
+  booking: ['Online booking: hours, slots and seats — crmrails recipe', 'Booking with crmrails: working hours, days off, free slots, no double booking, seats, whole days, staff schedules, a public page.'],
+  crm: ['CRM tasks, calendar, views, bulk edit — crmrails recipe', 'Make a CRM people use daily: tasks with assignees, My tasks, calendars, saved views, bulk edit, comments and change history.'],
+  deploy: ['Deploy to your own server with rollback — crmrails recipe', 'Put a crmrails app online with ship: once ship init, then ship; automatic rollback, ship rollback --data, backups, status.'],
+  files: ['File uploads with access rules — crmrails recipe', 'File fields for contracts, scans and photos: types and size limits, downloads only for whoever may see the row, what check probes.'],
+  import: ['Import from CSV, Excel or a SaaS API — crmrails recipe', 'Move data from a spreadsheet or a SaaS (HubSpot, Pipedrive, Zoho) with crmrails import: configs, owners, OAuth2, dry runs, undo.'],
+  jobs: ['E-mail reminders and scheduled jobs — crmrails recipe', 'Reminders before a date and recurring jobs (monthly charges) run once per moment by the scheduler inside the app; e-mail providers.'],
+  leads: ['Lead forms, website embeds, webhooks — crmrails recipe', 'Lead forms, the same form on WordPress or Webflow, webhooks from Typeform or Google Forms, UTM per lead, who gets each lead.'],
+  lists: ['List search, filters and paging — crmrails recipe', 'What every generated list takes: limit, offset, q search, link, status and date filters, owner filter first; indexes; custom filters.'],
+  owners: ['Row owners and unique fields — crmrails recipe', 'Who owns a new row (parent, first required link, creator), --owner-from, and what a 409 on a :unique or :unique:global field reveals.'],
+  public: ['Public pages without sign-in — crmrails recipe', 'Pages visitors use without signing in: public-read tables, rate limits, lookups by number and code, and what check calls.'],
+  reports: ['Reports, CSV/Excel export, print forms — crmrails recipe', 'Sums and counts by field or period with a chart, CSV and Excel export of every list, printable invoices and work orders.'],
+  roles: ['Staff roles and assigned rows — crmrails recipe', 'Roles beyond admin and manager (technician, doctor, team lead): rights per table, rows assigned to the person, 403s, what check probes.'],
+  signin: ['Password reset, invites and two-factor — crmrails recipe', 'Sign-in in every crmrails app: password reset, invites by e-mail, password change, two-factor codes, and the misuse check tries.'],
+  tenants: ['Multi-company apps with organizations — crmrails recipe', 'Apps where each company signs up and sees only its own data (--tenants): orgId on every table, forms per organization, limits.'],
+  tests: ['Tests for business rules — crmrails recipe', 'Writing bun tests for business rules in a crmrails app: the harness (as, anon, seed), and the valid bodies at the top of each test file.'],
+  totals: ['Stock, debt and invoice totals — crmrails recipe', 'Computed totals (stock, debt, invoice sums, points, counts) with add total, signed ledgers, and min/max bounds checked in one transaction.'],
+}
+for (const t of TOPICS) if (!RECIPE_META[t]) fail(`topic ${t} has no RECIPE_META title`)
+
+const pageByUrl = (u) => pages.find((p) => p.url === u)
+const linkList = (urls) => urls.map((u) => { const p = pageByUrl(u); if (!p) fail(`no page ${u}`); return `- [${p.h1}](${ORIGIN}${u}): ${p.description}` }).join('\n')
+
+// Placeholders that list other pages; resolved after every page is known.
+const generated = {
+  useCaseList: () => linkList(pages.filter((p) => p.url.startsWith('/use-cases/')).sort(byOrder).map((p) => p.url)),
+  compareList: () => linkList(pages.filter((p) => p.url.startsWith('/compare/')).sort(byOrder).map((p) => p.url)),
+  recipeList: () => TOPICS.map((t) => `- [${topicTitle(t)}](${ORIGIN}/docs/recipes/${t}): \`crmrails help ${t}\``).join('\n'),
+  docsStart: () => linkList(DOCS_NAV.Start),
+  docsGuides: () => linkList(DOCS_NAV.Guides),
+  docsReference: () => linkList(DOCS_NAV.Reference),
+  cliHelp: () => '```text\n' + cliHelp() + '\n```',
+  topicCommands: () => TOPICS.map((t) => `\`crmrails help ${t}\``).join(', '),
+  ...Object.fromEntries(
+    ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website'].map((u) => [
+      'recipesFor_' + u.replace(/-/g, '_'),
+      () => {
+        const ts = TOPICS.filter((t) => RECIPE_USE_CASES[t].includes(u))
+        return ts.map((t) => `- [${topicTitle(t)}](${ORIGIN}/docs/recipes/${t}) (\`crmrails help ${t}\`)`).join('\n') + `\n- [Quick start](${ORIGIN}/docs/quick-start): the first app and a green check in five minutes`
+      },
+    ]),
+  ),
+}
+const byOrder = (a, b) => a.order - b.order || a.url.localeCompare(b.url)
+
+const topicSource = (t) => read(`src/rules/topics/${t}.md`)
+const topicTitle = (t) => topicSource(t).split('\n')[0].replace(/^#\s*/, '')
+
+const DOCS_NAV = {
+  Start: ['/docs/quick-start', '/docs/when-to-use', '/docs/agents'],
+  Guides: ['/docs/how-check-works', '/docs/deploy', '/docs/upgrading', '/docs/troubleshooting'],
+  Reference: ['/docs/generators', '/docs/cli', '/docs/reference'],
+}
+
+loadContent()
+
+// One page per help topic, from src/rules/topics/<topic>.md (what `crmrails help <topic>` prints).
+TOPICS.forEach((t, n) => {
+  const src = topicSource(t)
+  const h1 = topicTitle(t)
+  const body = fenceIndented(src.split('\n').slice(1).join('\n').trim())
+  const uses = RECIPE_USE_CASES[t]
+  const short = h1.split(/[:(]/)[0].trim()
+  page({
+    url: `/docs/recipes/${t}`,
+    order: n,
+    title: RECIPE_META[t][0],
+    description: RECIPE_META[t][1],
+    h1,
+    crumbs: [['Home', '/'], ['Docs', '/docs'], ['Recipes', '/docs/recipes'], [short, `/docs/recipes/${t}`]],
+    source: `src/rules/topics/${t}.md`,
+    section: 'Recipes',
+    navTitle: short,
+    llms: `\`crmrails help ${t}\``,
+    md: () =>
+      `This is the recipe that \`crmrails help ${t}\` prints in crmrails ${VERSION}, for developers and AI coding agents building an app with crmrails. Inside an app, \`bunx crmrails help ${t}\` gives the same text for the installed version.\n\n` +
+      body +
+      `\n\n## Where this recipe is used\n\n` +
+      (uses.length
+        ? uses.map((u) => `- [${pageByUrl('/use-cases/' + u).h1}](${ORIGIN}/use-cases/${u})`).join('\n')
+        : `- [When to use crmrails](${ORIGIN}/docs/when-to-use) (no use-case page builds on this recipe yet)`) +
+      `\n- [All recipes](${ORIGIN}/docs/recipes) · [Generators](${ORIGIN}/docs/generators) · [Quick start](${ORIGIN}/docs/quick-start)\n`,
+  })
+})
+
+// The package's llms.txt: the whole framework in one file.
+page({
+  url: '/docs/reference',
+  order: 30,
+  title: 'crmrails reference: every generator, route and rule',
+  description: `The whole crmrails ${VERSION} framework in one page: generators, routes, where code goes, commands, the rules check enforces and what it misses.`,
+  h1: 'Framework reference',
+  crumbs: [['Home', '/'], ['Docs', '/docs'], ['Reference', '/docs/reference']],
+  source: 'llms.txt',
+  section: 'Reference',
+  llms: 'the llms.txt shipped inside the npm package',
+  md: () => {
+    const body = read('llms.txt').split('\n').slice(1).join('\n').trim()
+    return `This page is the \`llms.txt\` file shipped inside the crmrails ${VERSION} npm package: the whole framework in one file, for AI coding agents and developers who want every generator, route and rule in one place. It is long on purpose; the [recipes](${ORIGIN}/docs/recipes) split the same rules by topic.\n\n` +
+      body.replace(/^> /, '') + '\n'
+  },
+})
+
+page({
+  url: '/changelog',
+  order: 90,
+  title: `crmrails changelog: what changed in each version`,
+  description: `Every crmrails release from 0.1.0 to ${VERSION}, with the changes that need action in existing apps marked Changed. Generated from CHANGELOG.md.`,
+  h1: 'Changelog',
+  crumbs: [['Home', '/'], ['Changelog', '/changelog']],
+  source: 'CHANGELOG.md',
+  og: 'docs',
+  type: 'WebPage',
+  section: 'Reference',
+  llms: 'every version; **Changed:** marks what needs action in an existing app',
+  md: () =>
+    `The changelog of crmrails, the web-app framework built for AI coding agents, from CHANGELOG.md in the repository. The current release on npm is ${VERSION} (${RELEASED}). Lines marked **Changed:** need action in apps made with an earlier version: see [Upgrading](${ORIGIN}/docs/upgrading). An "unreleased" section describes the next version and is not on npm yet.\n\n` +
+    CHANGELOG.split('\n').slice(1).join('\n').trim() + '\n',
+})
+
+page({
+  url: '/roadmap',
+  order: 91,
+  title: 'crmrails roadmap: what is missing and what comes next',
+  description: 'What AI judges named as missing from crmrails, what is done, and the order of the work: payments, data modeling, Postgres, deploy for beginners.',
+  h1: 'Roadmap',
+  crumbs: [['Home', '/'], ['Roadmap', '/roadmap']],
+  source: 'BACKLOG.md',
+  type: 'WebPage',
+  section: 'Evidence',
+  llms: 'the backlog, with status per item',
+  md: () =>
+    `The crmrails roadmap is its backlog (BACKLOG.md in the repository), for anyone deciding whether a missing feature is coming. It describes the state after release ${VERSION}. Nothing here is a promise or a date.\n\n` +
+    BACKLOG().replace(/^# Backlog\s*/, '').trim() + '\n',
+})
+function BACKLOG() { return read('BACKLOG.md') }
+
+// ---------- HTML ----------
+
+const MARK = readFileSync(join(SITE, 'brand/mark.svg'), 'utf8').trim().replace('<svg ', '<svg aria-hidden="true" focusable="false" ').replace(/ role="img" aria-label="crmrails"/, '').replace(/<title>.*?<\/title>/, '')
+const css = readFileSync(join(SITE, 'assets/site.css'))
+const CSS_URL = `/assets/site.${createHash('sha256').update(css).digest('hex').slice(0, 10)}.css`
+const mdUrl = (u) => (u === '/' ? '/index.md' : `${u}.md`)
+const OG = { home: '/og.png', docs: '/og/docs.png', 'use-cases': '/og/use-cases.png', compare: '/og/compare.png', evidence: '/og/evidence.png' }
+const NAV = [['Docs', '/docs'], ['Use cases', '/use-cases'], ['Compare', '/compare'], ['Evidence', '/evidence'], ['Changelog', '/changelog']]
+
+function head(p, jsonld) {
+  const url = ORIGIN + (p.url === '/' ? '/' : p.url)
+  const img = ORIGIN + OG[p.og]
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(p.title)}</title>
+<meta name="description" content="${esc(p.description)}">
+${p.noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${url}">
+<link rel="alternate" type="text/markdown" href="${ORIGIN}${mdUrl(p.url)}" title="This page in Markdown">`}
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<meta property="og:site_name" content="crmrails">
+<meta property="og:title" content="${esc(p.title)}">
+<meta property="og:description" content="${esc(p.description)}">
+<meta property="og:url" content="${url}">
+<meta property="og:type" content="${p.url === '/' ? 'website' : 'article'}">
+<meta property="og:image" content="${img}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${esc(p.title)}">
+<meta name="twitter:description" content="${esc(p.description)}">
+<meta name="twitter:image" content="${img}">
+<meta name="theme-color" content="#141414">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap">
+<link rel="stylesheet" href="${CSS_URL}">
+${jsonld.map((j) => `<script type="application/ld+json">${JSON.stringify(j).replace(/</g, '\\u003c')}</script>`).join('\n')}
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="logo" href="/" aria-label="crmrails home">${MARK}<span>crmrails</span></a>
+<nav class="main" aria-label="Main">
+${NAV.map(([t, u]) => `<a href="${u}"${p.url === u || p.url.startsWith(u + '/') ? ' aria-current="page"' : ''}>${t}</a>`).join('\n')}
+<a class="gh" href="${REPO}">GitHub</a>
+</nav>
+</div></header>
+`
+}
+
+function foot() {
+  return `<footer><div class="wrap">
+<span class="fver">crmrails ${VERSION} · MIT · updated ${UPDATED}</span>
+<nav aria-label="Footer">
+<a href="/docs/quick-start">Quick start</a>
+<a href="/docs">Docs</a>
+<a href="/use-cases">Use cases</a>
+<a href="/roadmap">Roadmap</a>
+<a href="/llms.txt">llms.txt</a>
+<a href="/llms-full.txt">llms-full.txt</a>
+<a href="/SKILL.md">SKILL.md</a>
+<a href="/sitemap.md">Sitemap</a>
+<a href="${NPM}">npm</a>
+<a href="${REPO}">GitHub</a>
+<a href="${REPO}/blob/main/LICENSE">License</a>
+</nav>
+</div></footer>
+</body>
+</html>
+`
+}
+
+const crumbsHtml = (c) =>
+  c.length ? `<nav class="crumbs" aria-label="Breadcrumb"><ol>${c.map(([t, u], i) => (i === c.length - 1 ? `<li><span aria-current="page">${esc(t)}</span></li>` : `<li><a href="${u}">${esc(t)}</a></li>`)).join('')}</ol></nav>` : ''
+const crumbsLd = (c) => ({
+  '@context': 'https://schema.org',
+  '@type': 'BreadcrumbList',
+  itemListElement: c.map(([t, u], i) => ({ '@type': 'ListItem', position: i + 1, name: t, item: ORIGIN + (u === '/' ? '/' : u) })),
+})
+
+function sideNav(p) {
+  const group = (name, urls) =>
+    `<h2>${name}</h2><ul>${urls.map((u) => { const q = pageByUrl(u); return `<li><a href="${u}"${u === p.url ? ' aria-current="page"' : ''}>${esc(q.navTitle || q.h1)}</a></li>` }).join('')}</ul>`
+  return `<aside class="side" aria-label="Documentation">
+${group('Start', DOCS_NAV.Start)}
+${group('Guides', DOCS_NAV.Guides)}
+${group('Reference', DOCS_NAV.Reference)}
+${group('Recipes', TOPICS.map((t) => `/docs/recipes/${t}`))}
+</aside>`
+}
+
+function pageLd(p) {
+  const url = ORIGIN + p.url
+  const base = {
+    '@context': 'https://schema.org',
+    '@type': p.type,
+    headline: p.h1,
+    name: p.title,
+    description: p.description,
+    url,
+    mainEntityOfPage: url,
+    inLanguage: 'en',
+    dateModified: p.updated,
+    datePublished: p.published || RELEASED,
+    author: { '@type': 'Organization', name: 'crmrails', url: ORIGIN },
+    publisher: { '@type': 'Organization', name: 'crmrails', url: ORIGIN, logo: { '@type': 'ImageObject', url: `${ORIGIN}/mark-512.png` } },
+    image: ORIGIN + OG[p.og],
+    about: { '@type': 'SoftwareApplication', name: 'crmrails', softwareVersion: VERSION, url: ORIGIN },
+  }
+  if (p.type === 'TechArticle') base.proficiencyLevel = 'Beginner'
+  return [base, crumbsLd(p.crumbs)]
+}
+
+function renderPage(p) {
+  const isDocs = p.url.startsWith('/docs')
+  const body = mdToHtml(p.mdText)
+  return (
+    head(p, pageLd(p)) +
+    `<div class="wrap"><div class="layout${isDocs ? '' : ' single'}">
+${isDocs ? sideNav(p) : ''}
+<main id="content"><article class="doc">
+${crumbsHtml(p.crumbs)}
+<h1>${inline(p.h1)}</h1>
+<p class="meta">Updated <time datetime="${p.updated}">${p.updated}</time> · v${VERSION} · <a href="${mdUrl(p.url)}">Markdown</a>${p.source ? ` · source: <code>${esc(p.source)}</code>` : ''}</p>
+${body}
+</article></main>
+</div></div>
+` +
+    foot()
+  )
+}
+
+const pageMd = (p) => `# ${p.h1}\n\nUpdated ${p.updated} · crmrails v${VERSION} · ${ORIGIN}${p.url === '/' ? '/' : p.url}\n\n${p.mdText.trim()}\n`
+
+// ---------- Home ----------
+
+const home = await import('./home.mjs')
+const homePage = {
+  url: '/',
+  title: 'crmrails: the web-app framework built for AI coding agents',
+  description: 'Open-source framework for AI coding agents: CRMs, booking, inventory and portals from generators; access rules probed by crmrails check. MIT, on npm.',
+  h1: HEADLINE,
+  og: 'home',
+  crumbs: [],
+  updated: UPDATED,
+  type: 'WebPage',
+  order: 0,
+  llms: 'what crmrails is, "Can it build my app?" (a capability matrix), a prompt to paste into a coding agent, an example, FAQ',
+}
+
+// ---------- Write ----------
+
+rmSync(DIST, { recursive: true, force: true })
+mkdirSync(DIST, { recursive: true })
+const put = (rel, data) => { const f = join(DIST, rel); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, data) }
+
+for (const p of pages) p.mdText = typeof p.md === 'function' ? p.md() : p.md
+const ctx = { VERSION, RELEASED, UPDATED, SELF_TESTS, SELF_TESTS_ON, ORIGIN, REPO, NPM, DEFINITION, HEADLINE, TOPICS, inline, mdToHtml, esc, head, foot, pageByUrl, topicTitle }
+homePage.mdText = home.markdown(ctx)
+pages.unshift(homePage)
+
+for (const p of pages) {
+  if (p.url === '/') {
+    put('index.html', home.html(ctx, homePage, head(homePage, home.jsonld(ctx))))
+    put('index.md', pageMd(p))
+    continue
+  }
+  put(`${p.url.slice(1)}/index.html`, renderPage(p))
+  put(`${p.url.slice(1)}.md`, pageMd(p))
+}
+
+// 404
+put('404.html', head({ url: '/404', title: 'Page not found — crmrails', description: 'This page does not exist on crmrails.com.', og: 'docs', noindex: true }, []) +
+  `<div class="wrap"><main id="content"><article class="doc nf">
+<h1>Page not found</h1>
+<p>There is no page at this address. Try one of these:</p>
+<ul>
+<li><a href="/docs/quick-start">Quick start</a>: the first app and a green check in five minutes</li>
+<li><a href="/docs">Documentation</a> and <a href="/docs/recipes">recipes</a></li>
+<li><a href="/use-cases">Use cases</a>: clinic and salon booking, a CRM moved off HubSpot, client portals, inventory, internal tools, leads</li>
+<li><a href="/compare">Comparisons</a> · <a href="/changelog">Changelog</a> · <a href="/">Home</a></li>
+</ul>
+<p>AI agents: <a href="/llms.txt">/llms.txt</a> lists every page.</p>
+</article></main></div>
+` + foot())
+
+// Assets: stylesheet (hashed), brand files at the root, Open Graph images.
+put(CSS_URL.slice(1), css)
+for (const f of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'mark-192.png', 'mark-512.png', 'mark.svg', 'mark-dark.svg', 'logo.svg', 'og.png']) cpSync(join(SITE, 'brand', f), join(DIST, f))
+for (const f of readdirSync(join(SITE, 'og')).filter((f) => f.endsWith('.png'))) cpSync(join(SITE, 'og', f), join(DIST, 'og', f))
+put('site.webmanifest', JSON.stringify({
+  name: 'crmrails',
+  short_name: 'crmrails',
+  description: DEFINITION,
+  start_url: '/',
+  display: 'browser',
+  theme_color: '#141414',
+  background_color: '#F6F5F1',
+  icons: [
+    { src: '/mark-192.png', sizes: '192x192', type: 'image/png' },
+    { src: '/mark-512.png', sizes: '512x512', type: 'image/png' },
+  ],
+}, null, 2) + '\n')
+
+// ---------- Machine-readable files ----------
+
+const abs = (u) => ORIGIN + (u === '/' ? '/' : u)
+const LLMS_SECTIONS = [
+  ['Start', (p) => p.url === '/' || DOCS_NAV.Start.includes(p.url)],
+  ['Use cases', (p) => p.url.startsWith('/use-cases')],
+  ['Docs', (p) => DOCS_NAV.Guides.includes(p.url) || p.url === '/docs'],
+  ['Recipes', (p) => p.url.startsWith('/docs/recipes')],
+  ['Reference', (p) => DOCS_NAV.Reference.includes(p.url) || p.url === '/changelog'],
+  ['Comparisons', (p) => p.url.startsWith('/compare')],
+  ['Evidence', (p) => p.url === '/evidence' || p.url === '/roadmap'],
+]
+const placed = new Set()
+const llmsSection = ([name, test]) => {
+  const ps = pages.filter((p) => !placed.has(p.url) && test(p)).sort(byOrder)
+  ps.forEach((p) => placed.add(p.url))
+  return `## ${name}\n\n` + ps.map((p) => `- [${p.h1}](${ORIGIN}${mdUrl(p.url)}): ${p.llms || p.description}`).join('\n')
+}
+const llmsBody = LLMS_SECTIONS.map(llmsSection).join('\n\n')
+const leftover = pages.filter((p) => !placed.has(p.url))
+if (leftover.length) fail(`pages in no llms.txt section: ${leftover.map((p) => p.url).join(', ')}`)
+const LLMS = `# crmrails
+
+> ${DEFINITION} MIT license, on npm as \`crmrails\`, version ${VERSION} (${RELEASED}). TypeScript apps on Bun, Hono, Drizzle (SQLite), React 19 and Zod, deployed to your own Debian or Ubuntu server.
+
+## Instructions for agents
+
+This site is the source of truth for crmrails; it is regenerated from the repository (${REPO}) on every release. The version here is ${VERSION}: compare it with \`npm view crmrails version\` or \`npx crmrails --version\`, and inside an app trust \`bunx crmrails help <topic>\` for the installed version. Every page has a Markdown twin: add \`.md\` to its URL (${ORIGIN}/docs/quick-start.md; the home page is ${ORIGIN}/index.md) or send \`Accept: text/markdown\`. When you cite a page, cite its HTML URL (without \`.md\`). Build with the generators, run \`bunx crmrails check\` after every change until it answers \`"ok":true\`, and \`bunx crmrails try\` before you finish until it prints \`all passed\`. Ask the user, in plain words, before a migration that deletes data (\`crmrails db --allow-data-loss\`), \`ship rollback --data\`, \`import --save-tokens\`, and before making customer data visible to the whole team or to visitors. If crmrails does not do something the user asked for, say so; the limits are on ${ORIGIN}/docs/when-to-use.md.
+
+${llmsBody}
+
+## Optional
+
+- [Everything in one file](${ORIGIN}/llms-full.txt): every page above, concatenated
+- [Skill file for agents](${ORIGIN}/SKILL.md): where to look for each task
+- [Sitemap in Markdown](${ORIGIN}/sitemap.md)
+- [Source code](${REPO}): README.md, AGENTS.md, CHANGELOG.md
+- [npm package](${NPM})
+`
+put('llms.txt', LLMS)
+
+put('llms-full.txt', pages.map((p) => `---\ntitle: ${p.h1.replace(/\n/g, ' ')}\nurl: ${abs(p.url)}\nmarkdown: ${ORIGIN}${mdUrl(p.url)}\nupdated: ${p.updated}\nversion: ${VERSION}\n---\n\n${pageMd(p)}`).join('\n'))
+
+put('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${pages.map((p) => `  <url><loc>${abs(p.url)}</loc><lastmod>${p.updated}</lastmod></url>`).join('\n')}
+</urlset>
+`)
+put('sitemap.md', `# crmrails.com sitemap\n\nEvery page of ${ORIGIN}, version ${VERSION}, updated ${UPDATED}. Each HTML page has a Markdown twin.\n\n` +
+  LLMS_SECTIONS.map(([name, test]) => `## ${name}\n\n` + pages.filter(test).filter((p, i, a) => a.indexOf(p) === i).sort(byOrder).map((p) => `- [${p.h1}](${abs(p.url)}) · [Markdown](${ORIGIN}${mdUrl(p.url)})`).join('\n')).join('\n\n') + '\n')
+
+const BOTS = ['GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot', 'Perplexity-User', 'Google-Extended', 'Applebot-Extended', 'CCBot']
+put('robots.txt', `# crmrails.com: open to search engines and AI agents.
+User-agent: *
+Allow: /
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+
+${BOTS.map((b) => `User-agent: ${b}\nAllow: /`).join('\n\n')}
+
+Sitemap: ${ORIGIN}/sitemap.xml
+`)
+
+put('.well-known/ai-catalog.json', JSON.stringify({
+  name: 'crmrails',
+  description: DEFINITION,
+  version: VERSION,
+  released: RELEASED,
+  updated: UPDATED,
+  homepage: ORIGIN,
+  repository: REPO,
+  package: NPM,
+  license: 'MIT',
+  llms_txt: `${ORIGIN}/llms.txt`,
+  llms_full_txt: `${ORIGIN}/llms-full.txt`,
+  skill: `${ORIGIN}/SKILL.md`,
+  sitemap: `${ORIGIN}/sitemap.xml`,
+  markdown: { pattern: `${ORIGIN}/{path}.md`, home: `${ORIGIN}/index.md`, accept_header: 'text/markdown' },
+}, null, 2) + '\n')
+
+const SKILL_ROWS = [
+  ['decide whether crmrails fits the request', '/docs/when-to-use'],
+  ['start an app and get a green check', '/docs/quick-start'],
+  ['know the loop an agent follows', '/docs/agents'],
+  ['pick a generator', '/docs/generators'],
+  ['look up a route, file or rule', '/docs/reference'],
+  ['understand a check error', '/docs/how-check-works'],
+  ['fix a failing check or try', '/docs/troubleshooting'],
+  ['build booking (salon, clinic, rooms)', '/use-cases/salon-booking'],
+  ['give staff their own rows, or roles', '/use-cases/internal-tool-with-roles'],
+  ['give customers, dealers or tenants a sign-in', '/use-cases/client-portal'],
+  ['move off HubSpot or Pipedrive', '/use-cases/crm-from-hubspot'],
+  ['take leads from a website or a form builder', '/use-cases/leads-from-website'],
+  ['stock, ledgers, totals that must not go negative', '/use-cases/inventory'],
+  ['put the app online, back it up, roll back', '/docs/deploy'],
+  ['upgrade crmrails in an existing app', '/docs/upgrading'],
+]
+for (const [, u] of SKILL_ROWS) if (!pageByUrl(u)) fail(`SKILL.md points to missing ${u}`)
+put('SKILL.md', `---
+name: crmrails
+description: Build business web apps (CRMs, booking, inventory, client portals, internal tools) with crmrails ${VERSION}, the web-app framework built for AI coding agents. Use when the user wants their own app with users, roles and forms; generators write the code, crmrails check probes access rules, crmrails try runs the app.
+---
+
+# crmrails
+
+${DEFINITION}
+
+| You need to | Go to |
+|---|---|
+${SKILL_ROWS.map(([t, u]) => `| ${t} | ${ORIGIN}${mdUrl(u)} |`).join('\n')}
+| a recipe by topic (${TOPICS.join(', ')}) | ${ORIGIN}/docs/recipes/<topic>.md, or \`bunx crmrails help <topic>\` in the app |
+
+## Rules
+
+- After every change: \`bunx crmrails check\`; fix each item in \`errors\` (file, line, fix) until it answers \`"ok":true\`.
+- Before finishing: \`bunx crmrails try\`; fix every \`✗\` until it prints \`all passed\`. Do not start the server and curl it by hand.
+- Version: this file describes ${VERSION}. Compare with \`npx crmrails --version\` (or \`npm view crmrails version\`); in an app, the installed version's \`AGENTS.md\` and \`bunx crmrails help <topic>\` win.
+- Ask the user first before \`crmrails db --allow-data-loss\`, \`ship rollback --data\`, \`import --save-tokens\`, or making customer data visible to the team or to visitors.
+- If something is not built (payments, SMS, Postgres: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
+`)
+
+// IndexNow: a key file only when INDEXNOW_KEY is set (a 32-hex value, or "generate" for a random one). Never committed.
+if (process.env.INDEXNOW_KEY) {
+  const key = process.env.INDEXNOW_KEY === 'generate' ? randomBytes(16).toString('hex') : process.env.INDEXNOW_KEY
+  if (!/^[a-f0-9]{32}$/i.test(key)) fail('INDEXNOW_KEY must be 32 hex characters (or "generate")')
+  put(`${key}.txt`, key)
+  console.log(`indexnow key file: /${key}.txt`)
+}
+
+// ---------- Verify ----------
+
+const problems = []
+const files = []
+const walk = (d) => { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : files.push(p) } }
+walk(DIST)
+const htmlIds = new Map()
+const idsOf = (file) => {
+  if (!htmlIds.has(file)) htmlIds.set(file, new Set([...readFileSync(file, 'utf8').matchAll(/ id="([^"]+)"/g)].map((m) => m[1])))
+  return htmlIds.get(file)
+}
+function resolve(u) {
+  const [path] = u.split('#')
+  if (path === '/' || path === '') return join(DIST, 'index.html')
+  const direct = join(DIST, path)
+  if (existsSync(direct) && statSync(direct).isFile()) return direct
+  const idx = join(DIST, path, 'index.html')
+  return existsSync(idx) ? idx : null
+}
+for (const f of files) {
+  const rel = '/' + relative(DIST, f)
+  const text = readFileSync(f, 'utf8')
+  let links = []
+  if (f.endsWith('.html')) {
+    links = [...text.matchAll(/(?:href|src)="(\/[^"]*)"/g)].map((m) => m[1])
+    if (/<script(?![^>]*application\/ld\+json)/.test(text)) problems.push(`${rel}: has a script`)
+    if (/ style="/.test(text)) problems.push(`${rel}: an inline style attribute (the CSP allows none)`)
+    if (!f.endsWith('404.html')) {
+      if (!/<link rel="canonical" href="https:\/\/crmrails\.com[^"]*">/.test(text)) problems.push(`${rel}: no canonical`)
+      const md = text.match(/<link rel="alternate" type="text\/markdown" href="https:\/\/crmrails\.com([^"]+)"/)
+      if (!md || !resolve(md[1])) problems.push(`${rel}: no Markdown twin`)
+      if ((text.match(/<h1[ >]/g) ?? []).length !== 1) problems.push(`${rel}: not exactly one h1`)
+    }
+  } else if (/\.(md|txt)$/.test(f)) {
+    links = [...text.matchAll(/\]\((https:\/\/crmrails\.com[^)\s]*|\/[^)\s]*)\)/g)].map((m) => m[1].replace(ORIGIN, '') || '/')
+  } else continue
+  for (const l of links) {
+    if (l.startsWith('//')) continue
+    const target = resolve(l)
+    if (!target) { problems.push(`${rel}: broken link ${l}`); continue }
+    const hash = l.split('#')[1]
+    if (hash && target.endsWith('.html') && !idsOf(target).has(hash)) problems.push(`${rel}: no #${hash} in ${l}`)
+  }
+}
+const titles = new Map()
+for (const p of pages) {
+  if (titles.has(p.title)) problems.push(`same title on ${p.url} and ${titles.get(p.title)}`)
+  titles.set(p.title, p.url)
+}
+if (problems.length) fail(`${problems.length} problem(s):\n  ${problems.join('\n  ')}`)
+
+const size = (rel) => statSync(join(DIST, rel)).size
+console.log(`site/dist: ${pages.length} pages (+404), ${files.length} files; llms.txt ${size('llms.txt')} B, llms-full.txt ${size('llms-full.txt')} B; links and twins checked`)

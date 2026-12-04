@@ -1,0 +1,5 @@
+# Used by BuildKit for site/Dockerfile (the build context is the repository root).
+.git
+node_modules
+**/node_modules
+site/dist
