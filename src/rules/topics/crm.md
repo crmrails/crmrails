@@ -34,6 +34,7 @@ On top of entities made by `add entity`; each command writes plain files and tes
 ## Comments and history
 
 - `add comments <plural>...`: table `<singular>Comments` (`app/db/dealComments.ts`: `body`, `createdBy` = the author, deleted with the record) and routes in the entity's API: `GET /:id/timeline` (the comments and every activity-log entry of the record, by anyone), `POST /:id/comments { body }`, `DELETE /:id/comments/:commentId` (its author or an admin). Each checks first that the user may see the record (404). The record page's History tab becomes Comments and history (`Timeline` from `app/ui/Timeline.tsx`).
+- The activity log: `logActivity(user, 'car', id, 'updated', summary)` from `app/api/_activity.ts` (it comes with the first entity) after a change your own route makes; it shows in the record's history.
 - Edits are logged with what changed: `changesOf(before, row)` from `app/api/_activity.ts` gives "stage lead → won, amount 100.00 → 250.00".
 - `// crmrails:comments: dealComments.dealId` in app/db tells `check` whose rows they are: it plants a comment on manager A's deal and fails when manager B gets it.
 

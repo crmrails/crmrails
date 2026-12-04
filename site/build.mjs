@@ -287,6 +287,7 @@ const shortCrumb = (h1) => (h1.length > 48 ? h1.split(/[:—(]/)[0].trim() : h1)
 const RECIPE_USE_CASES = {
   accounts: ['client-portal'],
   booking: ['clinic-booking', 'salon-booking'],
+  classes: [],
   crm: ['crm-from-hubspot'],
   deploy: ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website'],
   files: ['client-portal'],
@@ -295,6 +296,7 @@ const RECIPE_USE_CASES = {
   leads: ['leads-from-website', 'crm-from-hubspot'],
   lists: ['crm-from-hubspot', 'inventory', 'internal-tool-with-roles'],
   owners: ['clinic-booking', 'crm-from-hubspot', 'client-portal'],
+  payments: [],
   public: ['leads-from-website', 'client-portal'],
   reports: ['inventory', 'crm-from-hubspot'],
   roles: ['internal-tool-with-roles', 'inventory', 'clinic-booking'],
@@ -309,21 +311,23 @@ for (const t of TOPICS) if (!(t in RECIPE_USE_CASES)) fail(`topic ${t} is missin
 const RECIPE_META = {
   accounts: ['Customer, dealer and tenant sign-in — crmrails recipe', 'Give customers, dealers or tenants their own sign-in that sees only rows of their record: add accounts, invites, what check probes.'],
   booking: ['Online booking: hours, slots and seats — crmrails recipe', 'Booking with crmrails: working hours, days off, free slots, no double booking, seats, whole days, staff schedules, a public page.'],
+  classes: ['Group classes with places and a waitlist — crmrails recipe', 'Timetable classes (yoga, dance, courses): places taken without overbooking, weekly series, a waitlist, a public schedule, attendance, teachers.'],
   crm: ['CRM tasks, calendar, views, bulk edit — crmrails recipe', 'Make a CRM people use daily: tasks with assignees, My tasks, calendars, saved views, bulk edit, comments and change history.'],
   deploy: ['Deploy to your own server with rollback — crmrails recipe', 'Put a crmrails app online with ship: once ship init, then ship; automatic rollback, ship rollback --data, backups, status.'],
   files: ['File uploads with access rules — crmrails recipe', 'File fields for contracts, scans and photos: types and size limits, downloads only for whoever may see the row, what check probes.'],
   import: ['Import from CSV, Excel or a SaaS API — crmrails recipe', 'Move data from a spreadsheet or a SaaS (HubSpot, Pipedrive, Zoho) with crmrails import: configs, owners, OAuth2, dry runs, undo.'],
   jobs: ['E-mail reminders and scheduled jobs — crmrails recipe', 'Reminders before a date and recurring jobs (monthly charges) run once per moment by the scheduler inside the app; e-mail providers.'],
   leads: ['Lead forms, website embeds, webhooks — crmrails recipe', 'Lead forms, the same form on WordPress or Webflow, webhooks from Typeform or Google Forms, UTM per lead, who gets each lead.'],
-  lists: ['List search, filters and paging — crmrails recipe', 'What every generated list takes: limit, offset, q search, link, status and date filters, owner filter first; indexes; custom filters.'],
+  lists: ['List filters, overdue and saved lists — crmrails recipe', 'What every list takes: search, link, status and date filters (before today, within 7 days, overdue), add view for saved lists, paging.'],
   owners: ['Row owners and unique fields — crmrails recipe', 'Who owns a new row (parent, first required link, creator), --owner-from, and what a 409 on a :unique or :unique:global field reveals.'],
-  public: ['Public pages without sign-in — crmrails recipe', 'Pages visitors use without signing in: public-read tables, rate limits, lookups by number and code, and what check calls.'],
+  payments: ['Payments with Stripe or manual — crmrails recipe', 'Take money for rows: a payments ledger, pay links, Stripe Checkout or manual, class packs as credits, monthly charges, verified webhooks.'],
+  public: ['Public pages without sign-in — crmrails recipe', 'Pages visitors use without signing in: public catalogs (add catalog), public-read tables, rate limits, lookups by code, and what check calls.'],
   reports: ['Reports, CSV/Excel export, print forms — crmrails recipe', 'Sums and counts by field or period with a chart, CSV and Excel export of every list, printable invoices and work orders.'],
   roles: ['Staff roles and assigned rows — crmrails recipe', 'Roles beyond admin and manager (technician, doctor, team lead): rights per table, rows assigned to the person, 403s, what check probes.'],
   signin: ['Password reset, invites and two-factor — crmrails recipe', 'Sign-in in every crmrails app: password reset, invites by e-mail, password change, two-factor codes, and the misuse check tries.'],
   tenants: ['Multi-company apps with organizations — crmrails recipe', 'Apps where each company signs up and sees only its own data (--tenants): orgId on every table, forms per organization, limits.'],
   tests: ['Tests for business rules — crmrails recipe', 'Writing bun tests for business rules in a crmrails app: the harness (as, anon, seed), and the valid bodies at the top of each test file.'],
-  totals: ['Stock, debt and invoice totals — crmrails recipe', 'Computed totals (stock, debt, invoice sums, points, counts) with add total, signed ledgers, and min/max bounds checked in one transaction.'],
+  totals: ['Stock, debt and invoice totals — crmrails recipe', 'Computed totals (stock, debt, hours this year) with add total: signed ledgers, period totals, calc totals, min/max bounds in one transaction.'],
 }
 for (const t of TOPICS) if (!RECIPE_META[t]) fail(`topic ${t} has no RECIPE_META title`)
 

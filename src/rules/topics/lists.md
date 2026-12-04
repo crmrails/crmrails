@@ -27,6 +27,8 @@ A filter of your own: add it to `listQuery` in `app/api/<plural>.ts` and to the 
 
 ## Saved views: overdue, expiring, due this week
 
+`add view` is the way to an overdue or expiring list (AGENTS.md has one line for it); several `--where` must all hold:
+
     bunx crmrails add view loans overdue --where 'dueOn<today' --where status=out
     bunx crmrails add view certificates expiring --where 'expiresOn>=today' --where 'expiresOn<=today+30d' --title 'Expiring in 30 days'
     bunx crmrails add view tasks thisWeek --where 'dueOn>=week' --where 'dueOn<week+1w'

@@ -30,7 +30,7 @@ Each `add` prints what it wrote and where business rules go. `check`: one line o
 
 `add form <plural> [field...] --path <url> --title <label> [--also <plural>]` writes a public page `/#/<url>` and a rate-limited endpoint that creates a row (`--also`: and a linked row); owners, UTM, embeds: `crmrails help leads`.
 
-`add view <plural> <name> --where 'dueOn<today' --where status=open` writes a saved list (overdue, expiring): route, page, test; date filters: `crmrails help lists`.
+`add view <plural> <name> --where 'dueOn<today'` = a saved list (overdue, expiring) with a page and test: `crmrails help lists`.
 
 Bookings: `add booking <plural> --resource <table>` (free slots, a public page); group classes with places: `add classes`; `crmrails help booking|classes`.
 
@@ -45,8 +45,7 @@ Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, saved views, bulk edit
 | Access | `_guard.ts`: `requireUser`, `requireRole('admin')`, `rateLimit()`; `_owned.ts`: `visibleTo`, `assertVisible`, `notFound` |
 | Pages | `app/ui/pages/<Name>.tsx`, listed in `app/ui/pages.ts` (`public: true` = no sign-in); blocks in `app/ui/kit.tsx`; data via `call(client.api.<area>.$get(...))` |
 | Tests | `app/test/<area>.test.ts`: `as('manager')`, `anon()`, `seed(table)` from `app/test/harness.ts` |
-| Activity log | `logActivity(user, 'car', id, 'updated', summary)` from `app/api/_activity.ts` |
-| E-mail, files, who gets a record | `_mail.ts` `sendMail`, `_files.ts` `saveUpload` / `sendStored`, `_assign.ts` `pickAssignee`: usage atop each file |
+| E-mail, files, assignee, activity log | `_mail.ts` `sendMail`, `_files.ts` `saveUpload` / `sendStored`, `_assign.ts` `pickAssignee`, `_activity.ts` `logActivity`: usage atop each file |
 | Server-rendered public pages | `app/site/<area>.ts`, wired in `server.ts` |
 | Text people see | `t('English text')` from `app/i18n.ts`; Russian in `app/locales/ru.ts` |
 | Secrets | `.env` / `.env.production`, `process.env` in server code only |

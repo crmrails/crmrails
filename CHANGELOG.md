@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 — unreleased
+## 0.4.0 — unreleased
 
 ### Dates relative to today, saved views, period totals, public catalogs
 
@@ -30,6 +30,11 @@ In the last measurement, agents most often wrote these by hand: overdue and expi
 - check: with a fake provider in place of the active one, every payment route is called with a cheaper amount in the body, GET routes with "paid" in the query, every provider's webhook without and with a wrong signature, a verified webhook twice and one with another amount; manager B and account B try A's charges. `crmrails help payments` has the recipe and how to write an adapter for another provider in one file.
 - `crmrails try` gives the holder credits before it adds rows of a `--uses` table.
 - AGENTS.md of an app: one more topic in the list of recipes (`payments`); a few words shorter elsewhere to stay within 6500 bytes.
+
+### The three together
+
+- The app's AGENTS.md with all three is 6,485 bytes (budget 6,500): the `add view` line is shorter (its examples are in `crmrails help lists`), the activity-log row of "Where things go" joined the e-mail and files row (`logActivity` usage is atop `_activity.ts` and in `crmrails help crm`), and bookings and classes share one line.
+- crmrails.com gets a recipe page for `classes` and `payments`; the lists, public and totals pages describe views, catalogs and period totals.
 
 ### Fixed
 
