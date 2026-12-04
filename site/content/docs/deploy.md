@@ -1,16 +1,32 @@
 ---
-title: Deploy a crmrails app: server, HTTPS, e-mail, backups
-description: Put a crmrails app online with crmrails ship: server requirements, rough cost, DNS and HTTPS, mail provider, backups, rollback and the first-deploy caveat.
+title: Deploy a crmrails app: Fly.io or a server, HTTPS, backups
+description: Put a crmrails app online with ship: on Fly.io with no server, or your own Debian/Ubuntu server; cost, HTTPS, e-mail, S3 backups, rollback.
 h1: Deploy
 order: 11
-llms: ship to your own server: requirements, cost, DNS/HTTPS, mail, backups, rollback
+llms: ship to Fly.io or your own server: requirements, cost, DNS/HTTPS, mail, backups (also to S3), rollback, other Docker hosts
 ---
 
-This page explains how to put a crmrails {{version}} app online with `crmrails ship`, for the person who owns the app and the agent who runs the commands. crmrails deploys to **your own** Debian or Ubuntu server over SSH, and rolls back when a new release fails its health check. There is no hosted crmrails service.
+This page explains how to put a crmrails {{version}} app online with `crmrails ship`, for the person who owns the app and the agent who runs the commands. There are two targets, and both roll back by themselves when a new release fails its health check: **Fly.io**, with no server of your own (`ship fly`, {{since: 0.6.0}}), and **your own** Debian or Ubuntu server over SSH. There is no hosted crmrails service.
 
-## What you need
+## No server: Fly.io {#fly}
 
-- **A server** running Debian or Ubuntu with systemd, reachable as `root` (or a user with the same rights) by SSH key. `ship init` installs Bun with the official installer, `unzip` and `curl`, and Caddy with `apt` when you give a domain. Size: see [Which server](#server).
+{{since: 0.6.0}}. Fly.io runs the app's `Dockerfile` on one machine with a disk (a volume) for the data. Why Fly and not Railway: every step `ship` needs is a documented `flyctl` command (create the app and the volume, staged secrets, a deploy of an image tagged with the release, the same image again for a rollback, a command inside the running machine for the backup and the health check, a volume snapshot, a certificate), and the person signs in with `fly auth login` in a browser. For Railway we did not find CLI commands for deploying a chosen earlier image again or snapshotting a volume, so the automatic rollback would have needed its API; Railway gets the [Docker recipe](#docker) instead.
+
+1. **The person** installs `flyctl` once (on a Mac `brew install flyctl`; on Linux or WSL `curl -L https://fly.io/install.sh | sh`) and runs `fly auth login`: a browser opens, they sign up or sign in there (Fly may ask for a payment card). The agent never sees a password or a token.
+2. Secrets (mail key, Stripe…) go in `.env.production` next to the app, typed by the person.
+3. **The agent** runs `bunx crmrails ship fly`. Once, it creates the Fly app (`--app name`; the default is the folder name plus four random characters, since names are global on Fly), a 1 GB volume (`--region ams` by default), `fly.toml` (one machine, always on, health check `/api/health`), the secrets (sent on stdin, never printed) and HTTPS on `https://<app>.fly.dev`. Then it deploys.
+4. Every update: `bunx crmrails ship`.
+5. Your own domain: `bunx crmrails ship fly --domain crm.example.com` the first time (or `fly certs add` later), then the DNS record Fly prints (`fly certs show crm.example.com`).
+
+Each deploy runs the full `check` first (nothing is uploaded if it fails), copies the database inside the running machine (`/data/backups/pre-<release>.db`, or `.dump` for Postgres) and takes a volume snapshot, runs `fly deploy` with the image tagged by the release (Fly builds it), then asks the machine itself whether the new release answers with every migration applied and `GET /` serves the page. If Fly's own health check or this one fails, `ship` deploys the previous release's image again with the data from before the deploy and prints `rolledBack: true`. If the build fails before the machine was replaced, nothing was changed.
+
+What runs where: the SQLite file, the uploads and the backups live on the volume at `/data`; the reminders and jobs run inside the app's process, which is why `fly.toml` keeps exactly one machine and never stops it (`check` fails if `fly.toml` says otherwise). A Postgres app needs `DATABASE_URL=postgres://…` of a managed Postgres in `.env.production`.
+
+Tested how: against a fake `flyctl` in the smoke test (the app really runs from the image folder, the volume is a folder, a release that fails the health check is really rolled back). It was **not** run against a real Fly.io account; Fly's prices are on fly.io/docs/about/pricing (one small always-on machine and a 1 GB volume).
+
+## Your own server: what you need
+
+- **A server** running Debian or Ubuntu with systemd, reachable as `root` (or a user with the same rights) by SSH key. `ship init` installs Bun with the official installer, `unzip` and `curl`, and Caddy with `apt` when you give a domain. Size: see [Which server](#server). No server yet: [let crmrails create one](#provider).
 - **Money:** see [What it costs](#cost). crmrails itself is free.
 - **SSH key access**, set up once by the person: `ssh-copy-id root@<server ip>`. crmrails never handles passwords.
 - **A domain** for HTTPS (optional): an `A` record (and `AAAA` for IPv6) pointing at the server. Without one the app answers on `http://<server>:<port>` (port 3000 by default).
@@ -26,6 +42,16 @@ You (the person) do the steps that need an account, money or a password; the age
 4. **Set up e-mail**: a Resend or Postmark account and a verified sending domain ([Resend, step by step](#resend-step-by-step)). Put the key in `.env.production` yourself; the agent never needs to see it.
 5. **Let the agent deploy**: `bunx crmrails ship init root@<server ip> --domain crm.yourclinic.com`, then `bunx crmrails ship`. Open `https://crm.yourclinic.com`; the first account you create is the admin.
 6. **Keep a copy of the data off the server**: `bunx crmrails ship backup --pull` copies the newest backup to your computer ([Backups](#backups)).
+
+## A server from a Hetzner or DigitalOcean token {#provider}
+
+{{since: 0.6.0}}. Instead of renting a server by hand and setting up SSH:
+
+1. **The person** makes an API token: Hetzner Console → the project → Security → API tokens → Generate (Read & Write); or DigitalOcean → API → Tokens → Generate New Token. They paste it into `.env` of the app as `HCLOUD_TOKEN=…` or `DIGITALOCEAN_TOKEN=…` (not into the chat).
+2. This computer needs an SSH key; if it has none, the person runs `ssh-keygen -t ed25519` and presses Enter three times.
+3. **The agent** runs `bunx crmrails ship init --provider hetzner --domain crm.example.com` (or `--provider digitalocean`). It uploads the public key, creates the server (Hetzner `cx22` with Ubuntu 24.04 in `nbg1`; DigitalOcean `s-1vcpu-1gb` with Ubuntu 24.04 in `fra1`; `--size` and `--region` change them), waits until it answers over SSH and sets it up as below. Run again, it finds the same server by name instead of making another. The token is never printed.
+
+Tested against a fake API only, not against real Hetzner or DigitalOcean accounts. It does not set up the [firewall](#firewall-and-updates) for you.
 
 ## What it costs {#cost}
 
@@ -63,7 +89,7 @@ Without `--domain` the app answers on port 3000 instead, so you would also need 
 
 ## First deploy
 
-{{readme: `crmrails ship`: deploy to your own server}}
+{{readme: `crmrails ship`: deploy, with or without a server}}
 
 ## DNS and HTTPS
 
@@ -101,7 +127,25 @@ The provider asks you to verify the sending domain with DNS records it gives you
 - `ship` backs up the live database before every switch.
 - `bunx crmrails ship backup` backs up now; `--pull` copies the newest backup to your machine.
 - A Postgres app ({{since: 0.5.0}}) is backed up with `pg_dump` instead of a file copy: `backups/pre-<release>.dump` before each deploy, a daily `db-<day>.dump`. Put the `DATABASE_URL` of a managed Postgres in `.env.production`, or let `ship init --with-postgres` install Postgres on the server. Recipe: [Database](https://crmrails.com/docs/recipes/database).
-- Backups stay **on the same server** unless pulled. Copying them off the server (S3-compatible storage) is planned, not built.
+- On Fly the same backups live on the volume (`/data/backups`), and `ship` also takes a volume snapshot before each deploy.
+
+### Off the server: S3-compatible storage {#s3}
+
+{{since: 0.6.0}}. Without a bucket the backups stay on the same disk as the app. With these lines in `.env.production` (then `ship`), every daily backup and the copy before each deploy also go to a bucket of Cloudflare R2, Backblaze B2, AWS S3 or another S3-compatible store:
+
+```bash
+BACKUP_S3_BUCKET=clinic-backups
+BACKUP_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com   # B2: https://s3.<region>.backblazeb2.com
+BACKUP_S3_REGION=auto                                              # B2 or AWS: the bucket's region
+BACKUP_S3_ACCESS_KEY_ID=…
+BACKUP_S3_SECRET_ACCESS_KEY=…                                      # a key that may only use this bucket
+```
+
+The app's `deploy/s3.ts` signs requests with AWS Signature V4 over `fetch` (no SDK); its signatures match AWS's published examples, and the smoke test runs it against a fake S3 that checks every signature, not against a real bucket. The newest 30 daily copies are kept there (`BACKUP_S3_KEEP`), under the folder `<app name>/` (`BACKUP_S3_PREFIX`). Files are uploaded whole, not in parts, so very large uploads folders are a limit. The backups are not encrypted by crmrails; use the provider's encryption at rest.
+
+### Restore
+
+`bunx crmrails ship restore <backup>` puts one back: `db-2026-01-31.db`, `pre-<release>.db` or `uploads-<day>.tgz` (`.dump` in a Postgres app). It takes it from the target's disk, else from the bucket, stops the app while it replaces the data, keeps the replaced data as `backups/replaced-<time>`, and checks the app again. Everything entered after that backup is gone, so the agent asks first. After losing a server: set up a new one (or `ship fly`), `ship`, then `ship restore` the newest copy from the bucket.
 
 ## Rollback
 
@@ -117,6 +161,17 @@ If the very first deploy fails its health check, there is no previous release: t
 
 `bunx crmrails ship init local:/absolute/folder` deploys into a folder on this machine with the same steps (no systemd), to see what `ship` does before you rent a server.
 
+## Other Docker hosts: Coolify, Render, Railway, a VPS with Docker {#docker}
+
+{{since: 0.6.0}}. Every app has a `Dockerfile` (`oven/bun` slim; older apps get it with their next `add` or `ship`): one instance, every piece of data on a volume mounted at `/data`, port 3000, health check `GET /api/health`, the app run as the user `bun`, not root. `crmrails try` builds it when Docker runs on your computer, and notes it when Docker is missing. On any host that runs a Dockerfile with a persistent volume:
+
+```bash
+docker build -t clinic .
+docker run -d --name clinic -p 3000:3000 -v clinic-data:/data --env-file .env.production --restart unless-stopped clinic
+```
+
+Keep one instance (each would have its own database and run the jobs again). Those hosts redeploy by themselves, so `ship`'s rollback does not apply there: run `crmrails check` before you push, and use the host's own rollback. The daily backup runs inside the app (and goes to the bucket when one is set up); `DAILY_BACKUP=off` turns it off.
+
 ## What crmrails does not manage
 
-OS updates, a firewall, monitoring and off-server backups are yours. A deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback. Recipe: [deploy](https://crmrails.com/docs/recipes/deploy).
+OS updates, a firewall and monitoring are yours. A deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback. Recipe: [deploy](https://crmrails.com/docs/recipes/deploy).

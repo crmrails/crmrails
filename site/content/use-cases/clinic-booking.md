@@ -241,7 +241,7 @@ and `try` printed the same lines as above, ending in `all passed`.
 
 crmrails gives you access rules that `check` probes; the rest of running a system with health records is yours. Go through this list with the practice owner before the first real patient is entered.
 
-- **Off-site, encrypted backups: not built.** `ship init` makes a daily backup on the server itself (14 kept), unencrypted, on the same disk as the app. Copy one off the server regularly and encrypt it before it goes anywhere:
+- **Encrypted backups: not built.** `ship init` makes a daily backup on the server itself (14 kept), unencrypted, on the same disk as the app. From 0.6.0 (not released yet) `BACKUP_S3_*` in `.env.production` also copies each backup to S3-compatible storage ([Deploy](https://crmrails.com/docs/deploy#s3)), still unencrypted by crmrails: use a bucket with encryption at rest, or copy one off the server and encrypt it yourself before it goes anywhere:
 
 ```bash
 bunx crmrails ship backup --pull        # copies the newest db-<day>.db and uploads-<day>.tgz into .crmrails/backups/ on this computer

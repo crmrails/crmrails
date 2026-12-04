@@ -2,7 +2,7 @@
 
 **The web-app framework built for AI coding agents:** business apps with an admin panel (CRMs, booking, inventory, client portals, internal tools) assembled from generators, with access rules probed by `crmrails check` and failed deploys rolled back.
 
-Site and docs for people and agents: https://crmrails.com (every page also as Markdown; index at https://crmrails.com/llms.txt). `crmrails check` calls every route as another manager, another role, another account and a signed-out visitor, and answers with one line of JSON: each error names the check, usually the file and line, and access or test errors carry the fix (type errors carry the compiler's message). `crmrails ship` deploys to your own server and goes back to the previous release when the new one fails its health check.
+Site and docs for people and agents: https://crmrails.com (every page also as Markdown; index at https://crmrails.com/llms.txt). `crmrails check` calls every route as another manager, another role, another account and a signed-out visitor, and answers with one line of JSON: each error names the check, usually the file and line, and access or test errors carry the fix (type errors carry the compiler's message). `crmrails ship` deploys to Fly.io (no server of your own) or to your own server, and goes back to the previous release when the new one fails its health check.
 
 ```bash
 npx crmrails create my-app      # or: bunx crmrails create my-app   (requires Bun: https://bun.sh)
@@ -79,7 +79,7 @@ Requires [Bun](https://bun.sh) (`npm i -g bun`) to run the app, Node 20+ for the
 5. `bun run dev` is for the person to look at the app.
 6. Ask the person, in plain words, before: a migration that deletes data (`crmrails db --allow-data-loss`), `ship rollback --data`, `import --save-tokens`, or making customer data visible to the whole team or to visitors.
 
-**What the person has to provide** (the agent runs everything else): to go online, a Debian or Ubuntu server they can reach with an SSH key (`ssh-copy-id`; crmrails never handles passwords) and, for HTTPS, a domain pointed at it; to send real e-mail, a Resend or Postmark key (without one, mail stays in an outbox table); for an import, the source service's API keys in `.env`.
+**What the person has to provide** (the agent runs everything else): to go online, either a Fly.io account they sign in to in a browser (`fly auth login`), or a Debian or Ubuntu server they can reach with an SSH key (`ssh-copy-id`, or a Hetzner or DigitalOcean API token in `.env` and crmrails makes the server); crmrails never handles passwords; a domain for HTTPS on their own server (Fly gives `<app>.fly.dev`); to send real e-mail, a Resend or Postmark key (without one, mail stays in an outbox table); for an import, the source service's API keys in `.env`.
 
 ---
 
@@ -278,7 +278,19 @@ Starts the app on a free port with a temporary database, signs up an admin, invi
 
 Every generator and every real import snapshots code and the local database first. `undo` restores both; `undo --code` keeps the data.
 
-### `crmrails ship`: deploy to your own server
+### `crmrails ship`: deploy, with or without a server
+
+No server of your own: Fly.io (new, not released yet; the steps below were run against a fake `flyctl`, not a Fly account):
+
+```bash
+fly auth login                                                 # once, by the person: a browser opens
+bunx crmrails ship fly                                         # once: app, volume, fly.toml, secrets, HTTPS; then deploys
+bunx crmrails ship                                             # every update
+```
+
+`ship fly` creates the Fly app (`--app name`), a 1 GB volume at `/data`, `fly.toml` (one machine, always on, health check `/api/health`) and the secrets from `.env.production` (on stdin, never printed), and HTTPS on `https://<app>.fly.dev` (`--domain` adds a certificate for your own). Fly builds the app's `Dockerfile`. Each deploy: the full `check`, a copy of the database inside the machine (`pre-<release>.db`) and a volume snapshot, `fly deploy` of an image tagged with the release, a health check from inside the machine; on failure the previous image is deployed again with the data from before the deploy.
+
+Your own Debian/Ubuntu server:
 
 ```bash
 ssh-copy-id root@203.0.113.10                                  # once: SSH key access
@@ -286,14 +298,18 @@ bunx crmrails ship init root@203.0.113.10 --domain crm.example.com
 bunx crmrails ship                                             # every update
 ```
 
-`ship init` sets up a Debian/Ubuntu server once: Bun, a systemd service, Caddy with HTTPS when given `--domain` (without one the app answers on `http://<server>:<port>`), a daily backup of the database and uploads (14 kept by default). `ship` runs the full `check` (nothing is uploaded if it fails), uploads a new release, backs up the live database, switches, and waits for the new release to answer its health check with every migration applied. Then:
+No server yet: put `HCLOUD_TOKEN=…` or `DIGITALOCEAN_TOKEN=…` in `.env` and run `bunx crmrails ship init --provider hetzner|digitalocean --domain crm.example.com`; it creates the server with this computer's SSH key on it, then sets it up as below (tested against a fake API only).
+
+`ship init` sets up a Debian/Ubuntu server once: Bun, a systemd service, Caddy with HTTPS when given `--domain` (without one the app answers on `http://<server>:<port>`), a daily backup of the database and uploads (14 kept by default). `ship` runs the full `check` (nothing is uploaded if it fails), uploads a new release, backs up the live database, switches, and waits for the new release to answer its health check with every migration applied. Then, on either target:
 
 - a failure **before** the switch discards the new release; the live app is unchanged;
 - a failure **after** the switch puts the previous release back, restores the database from the pre-deploy backup, and prints `rolledBack: true` with the last log lines;
 - on the **first** deploy there is nothing to go back to: the service is left stopped and `rolledBack` is `false`;
 - if going back fails too, `rolledBack` is `"failed"` and the app is down; the output says so.
 
-Also `ship rollback [--data]`, `ship backup [--pull]` (copy a backup to this machine), `ship status`, `--dry-run`. crmrails does not manage OS updates or a firewall on the server, and backups stay on the server unless pulled.
+Backups off the server: with `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_ACCESS_KEY_ID` and `BACKUP_S3_SECRET_ACCESS_KEY` in `.env.production`, the daily backup and the one before each deploy are also copied to an S3-compatible bucket (Cloudflare R2, Backblaze B2, AWS S3), signed with AWS Signature V4 over `fetch` (no SDK); the newest 30 daily copies are kept there. `ship restore <backup>` puts one back, from the target's disk or the bucket.
+
+Also `ship rollback [--data]`, `ship backup [--pull]` (copy a backup to this machine), `ship status`, `--dry-run`. Every app has a `Dockerfile` (one instance, data on a volume at `/data`, not run as root) for other Docker hosts (Coolify, Render, a VPS with Docker): `crmrails help deploy` has the recipe, and `crmrails try` builds the image when Docker runs. crmrails does not manage OS updates or a firewall on your own server.
 
 ---
 
@@ -313,7 +329,8 @@ Things an agent might assume exist, but do not:
 - **`--tenants` apps**: `add booking`, `add classes`, `add accounts`, `add payments`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
 - **Import**: the HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk configs were written from public API docs and **not tested against live accounts**. No ready configs for Salesforce, Zoho CRM, Calendly or Freshdesk (the same JSON format can describe them). No GraphQL APIs. Imported rows skip API rules (stock floors included) and the activity log; rows deleted in the source stay.
 - **Webhook and embed examples** (Typeform, Webflow, Google Forms, WordPress) are text in `crmrails help leads`, not tested against live accounts. Forms with a link to another record (a `ref` field) cannot be embedded yet; choice lists can.
-- **Scale**: one app process on one server (SQLite, or Postgres that other tools may also read); a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.
+- **Scale**: one app process on one server or one Fly machine (SQLite, or Postgres that other tools may also read); a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.
+- **Deploy targets**: Fly.io and your own Debian/Ubuntu server are built; `ship fly`, `ship init --provider` and the S3 backups were tested against fakes (a fake `flyctl`, a fake Hetzner/DigitalOcean API, a fake S3 that checks signatures), not against real accounts. Railway, Render and Coolify get a recipe, not a `ship` target. Serverless hosts (Vercel, Netlify) do not fit: the app is one long-running process with a volume.
 - **Interface languages**: English, and Russian with `create --lang ru`.
 - **Old hand-written packs** (`crm`, `portal`, `helpdesk`, `shop`) are frozen: kept, not developed. Do not start from them.
 
@@ -327,7 +344,7 @@ Generated code is copied into the app and belongs to it; upgrading the `crmrails
 
 ## Evidence, with caveats
 
-**Self-test.** `node scripts/smoke.mjs` in this repository runs 852 checks (counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder with a forced failure and rollback, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
+**Self-test.** `node scripts/smoke.mjs` in this repository runs 909 checks (900 with `SMOKE_DB=postgres`; counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder and to Fly through a fake `flyctl` with forced failures and rollbacks, the Dockerfile built and run, backups to a fake S3 and back, servers from a fake Hetzner and DigitalOcean API, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
 
 **A cheap model can drive it.** Claude Haiku built a small CRM (clients and cars, two roles) and a warehouse (products, stock moves, stock total) with crmrails: 12 of 12 runs built a working app; an independent verifier started each app and found 5-6 of 5-6 features working and 0 security holes; typically 7-11 agent turns. On the warehouse task crmrails used fewer tokens than building from scratch; on the CRM task about the same. Measured on 2026-12-03 on version `107f2a1` and the lead-forms branch; the verifier was another Claude model (Sonnet) that started each app and called it. The run logs are not published in this repository.
 
@@ -356,7 +373,7 @@ The browser calls the API through Hono's typed client, and `check` runs the Type
 
 ## Roadmap
 
-From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). Next: deploy for beginners (a Dockerfile and a ready host, item 22), then data modeling (many-to-many links, `add field`, record labels; item 11).
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). In progress for 0.6.0: deploy for beginners (a Dockerfile in every app, `ship fly`, backups to S3-compatible storage, servers from a Hetzner or DigitalOcean token; item 22). Next: data modeling (many-to-many links, `add field`, record labels; item 11).
 
 ## License
 

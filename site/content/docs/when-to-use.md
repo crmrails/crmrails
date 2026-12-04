@@ -23,7 +23,7 @@ This page helps a person or an AI agent decide whether crmrails {{version}} fits
 - **Apps with a very high write rate, or that must run on many servers.** `crmrails ship` puts one app process on one server. On SQLite that is the ceiling. On Postgres ({{since: 0.5.0}}) several servers could share one database, but crmrails neither deploys nor tests that, and every write transaction takes one app-wide lock, so writes run one at a time.
 - **Apps that need MySQL, or a database that already exists.** An app uses only the database it created: SQLite (the default) or, from 0.5.0, Postgres. Frozen packs (`--with crm|helpdesk|portal|shop`) stay on SQLite, and the Postgres path has had no production traffic yet. For dashboards over an existing database, use Metabase.
 - **Regulated data (health, finance) without your own compliance work.** The access rules are probed by `crmrails check`, but crmrails has no compliance features: no HIPAA or GDPR tooling, no field-level encryption, no signed agreements with any host.
-- **People who want a hosted service with one-click publishing.** Today `crmrails ship` needs your own Debian or Ubuntu server reachable by SSH key; one-click hosts are on the [roadmap](https://crmrails.com/roadmap).
+- **People who want a hosted service with one-click publishing.** There is no crmrails hosting. `crmrails ship fly` ({{since: 0.6.0}}) puts the app on Fly.io without a server of your own, after the person signs in to Fly in a browser; otherwise `ship` needs your own Debian or Ubuntu server. Serverless hosts (Vercel, Netlify) do not fit. See [Deploy](https://crmrails.com/docs/deploy).
 - **Public websites, shops, blogs, mobile apps and games.**
 
 ## Rule of thumb

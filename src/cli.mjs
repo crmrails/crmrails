@@ -25,7 +25,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureTheme } from './lib/upgrade.mjs'
+import { ensureDeployFiles, ensureTheme } from './lib/upgrade.mjs'
 import { findRoot } from './lib/project.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { codeState, convertChanged } from './lib/dialect.mjs'
@@ -119,8 +119,14 @@ Usage:
                                      with roles or accounts: a person of each role and two accounts of each kind);
                                      stops it and prints pass/fail
   crmrails snapshot | undo [--code]  save / restore code and the local database
+  crmrails ship fly [--app name] [--region ams] [--domain d]
+                                     no server needed: the app on Fly.io (the person signs in with fly auth login in a
+                                     browser), a volume, HTTPS on <app>.fly.dev; then the same as ship (crmrails help deploy)
   crmrails ship init <user@host|local:/abs/path> [--domain d] [--port n] [--name prod]
-  crmrails ship [--dry-run] | ship rollback [--data] | ship backup [--pull] | ship status
+  crmrails ship init --provider hetzner|digitalocean   a new server from an API token in .env, then the same setup
+  crmrails ship [--dry-run] | ship rollback [--data] | ship backup [--pull] | ship restore <backup> | ship status
+                                     every deploy: check, backup, release, health check, rollback on failure; backups go to
+                                     an S3 bucket (R2, B2, AWS) when BACKUP_S3_* is in .env.production
   crmrails packs | add <pack> --frozen   old hand-written packs (crm, portal, helpdesk, shop), kept but not developed
 
 Agents: read AGENTS.md in the app. Run "crmrails check" after every change and "crmrails try" before you finish.`
@@ -220,6 +226,8 @@ function upgradeTheme() {
   }
   const changed = ensureTheme(root)
   if (changed.length) console.log(`theme added to this app (crmrails ${VERSION}): ${changed.join('; ')}`)
+  const deploy = ensureDeployFiles(root)
+  if (deploy.length) console.log(`deploy files added to this app (crmrails ${VERSION}): ${deploy.join(', ')}`)
 }
 
 /** crmrails help <topic>: a recipe printed when the agent needs it, instead of always sitting in AGENTS.md. */

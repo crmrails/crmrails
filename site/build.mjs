@@ -361,7 +361,7 @@ const RECIPE_META = {
   classes: ['Group classes with places and a waitlist — crmrails recipe', 'Timetable classes (yoga, dance, courses): places taken without overbooking, weekly series, a waitlist, a public schedule, attendance, teachers.'],
   database: ['SQLite or Postgres as the app database — crmrails recipe', 'Pick SQLite or Postgres: DATABASE_URL, PGlite for local work and check, deploys with pg_dump backups, moving a SQLite app to Postgres.'],
   crm: ['CRM tasks, calendar, views, bulk edit — crmrails recipe', 'Make a CRM people use daily: tasks with assignees, My tasks, calendars, saved views, bulk edit, comments and change history.'],
-  deploy: ['Deploy to your own server with rollback — crmrails recipe', 'Put a crmrails app online with ship: once ship init, then ship; automatic rollback, ship rollback --data, backups, status.'],
+  deploy: ['Deploy to Fly.io or a server with rollback — crmrails recipe', 'Put a crmrails app online: ship fly (no server) or ship init, then ship; automatic rollback, backups to S3-compatible storage, restore, Docker hosts.'],
   files: ['File uploads with access rules — crmrails recipe', 'File fields for contracts, scans and photos: types and size limits, downloads only for whoever may see the row, what check probes.'],
   import: ['Import from CSV, Excel or a SaaS API — crmrails recipe', 'Move data from a spreadsheet or a SaaS (HubSpot, Pipedrive, Zoho) with crmrails import: configs, owners, OAuth2, dry runs, undo.'],
   jobs: ['E-mail reminders and scheduled jobs — crmrails recipe', 'Reminders before a date and recurring jobs (monthly charges) run once per moment by the scheduler inside the app; e-mail providers.'],
@@ -750,7 +750,7 @@ const leftover = pages.filter((p) => !placed.has(p.url))
 if (leftover.length) fail(`pages in no llms.txt section: ${leftover.map((p) => p.url).join(', ')}`)
 const LLMS = `# crmrails
 
-> ${DEFINITION} MIT license, on npm as \`crmrails\`, version ${VERSION} (${RELEASED}). TypeScript apps on Bun, Hono, Drizzle (SQLite by default; Postgres with \`create --db postgres\`, ${since('0.5.0')}), React 19 and Zod, deployed to your own Debian or Ubuntu server.
+> ${DEFINITION} MIT license, on npm as \`crmrails\`, version ${VERSION} (${RELEASED}). TypeScript apps on Bun, Hono, Drizzle (SQLite by default; Postgres with \`create --db postgres\`, ${since('0.5.0')}), React 19 and Zod, deployed to Fly.io or your own Debian or Ubuntu server.
 
 ## Instructions for agents
 

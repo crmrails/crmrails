@@ -1,28 +1,36 @@
-// crmrails ship — put the app on a server and keep it working:
-//   ship init <host>   provision the target once (bun, folders, service, backup timer, Caddy for a domain)
-//   ship               check → snapshot → upload → backup → switch → health; any failure rolls code and data back
+// crmrails ship — put the app online and keep it working. Two kinds of target:
+//   a server  (user@host or local:/folder): POSIX sh scripts from src/deploy/plan.mjs, run over ssh or in that folder
+//   Fly.io    (ship fly): the app's Dockerfile on one Fly machine with a volume, through flyctl (src/deploy/fly.mjs)
+//   ship init <host> | fly | --provider p   set the target up once (a provider makes the server from an API token)
+//   ship [fly]         check → snapshot → backup → release → health; any failure rolls code and data back
 //   ship rollback      back to the previous release (--data: also the database from before the current deploy)
 //   ship backup        run the backup on the target now (--pull: copy the newest one to this machine)
+//   ship restore <b>   put a backup back (from the target's disk or the S3 bucket)
 //   ship status        what runs there
-// Every target step is a POSIX sh script from src/deploy/plan.mjs, run over ssh or in a local: folder.
-import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { findRoot, loadConfig, readJSON, saveConfig } from '../lib/project.mjs'
+import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { runCheck } from './check.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { makeTransport, parseHost } from '../deploy/transport.mjs'
 import * as plan from '../deploy/plan.mjs'
 import { dialectOf } from '../lib/dialect.mjs'
+import { ensureDeployFiles } from '../lib/upgrade.mjs'
+import { appName, log, postgresProblem, print, productionEnv, releaseId } from '../deploy/common.mjs'
+import { backupFly, deployFly, flyTarget, initFly, isFly, restoreFly, rollbackFly, statusFly } from '../deploy/fly.mjs'
+import { PROVIDER_NAMES, provisionServer } from '../deploy/providers.mjs'
 
 const USAGE = `usage:
   crmrails ship init <user@host | local:/abs/path> [--domain d] [--port n] [--name prod] [--with-postgres]
+  crmrails ship init --provider hetzner|digitalocean [--region r] [--size s] [--domain d] [--name prod]
+  crmrails ship fly [--app name] [--region ams] [--org o] [--domain d] [--name prod]   (set up on first use, then deploy)
   crmrails ship [--name prod] [--dry-run]
   crmrails ship rollback [--data] [--name prod]
   crmrails ship backup [--pull] [--name prod]
+  crmrails ship restore <backup name> [--name prod]
   crmrails ship status [--name prod]`
 
 function parseArgs(argv) {
-  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, domain: null, port: null, withPostgres: false }
+  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, domain: null, port: null, withPostgres: false, provider: null, region: null, size: null, app: null, org: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const value = () => {
@@ -37,8 +45,13 @@ function parseArgs(argv) {
     else if (a === '--data') out.data = true
     else if (a === '--pull') out.pull = true
     else if (a === '--with-postgres') out.withPostgres = true
+    else if (a === '--provider') out.provider = value()
+    else if (a === '--region') out.region = value()
+    else if (a === '--size') out.size = value()
+    else if (a === '--app') out.app = value()
+    else if (a === '--org') out.org = value()
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}\n${USAGE}`)
-    else if (!out.sub && ['init', 'rollback', 'backup', 'status'].includes(a)) out.sub = a
+    else if (!out.sub && ['init', 'rollback', 'backup', 'status', 'restore', 'fly'].includes(a)) out.sub = a
     else out.args.push(a)
   }
   if (!/^[a-z][a-z0-9-]*$/.test(out.name)) throw new Error('--name: lowercase letters, digits and -, e.g. --name staging')
@@ -46,25 +59,15 @@ function parseArgs(argv) {
   return out
 }
 
-function appName(root) {
-  const name = readJSON(join(root, 'package.json')).name ?? basename(root)
-  return String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'app'
-}
-
 /** The deploy settings of `name` from crmrails.json, as the scripts need them. */
 function targetOf(root, name) {
   const config = loadConfig(root)
   const d = config.deploy?.[name]
-  if (!d) throw new Error(`no deploy target "${name}" in crmrails.json; first run: crmrails ship init root@<server ip> --domain <domain>${name === 'prod' ? '' : ` --name ${name}`}`)
+  if (!d) throw new Error(`no deploy target "${name}" in crmrails.json; first run: crmrails ship fly (no server needed), or crmrails ship init root@<server ip> --domain <domain>${name === 'prod' ? '' : ` --name ${name}`} (crmrails help deploy)`)
   const where = parseHost(d.host)
   return { name, app: appName(root), host: d.host, domain: d.domain ?? null, dir: d.dir, port: d.port ?? 3000, keep: d.keep ?? 14, local: where.local, db: dialectOf(root), withPostgres: !!d.withPostgres }
 }
 
-/** 20261203T101530Z — sorts by time, which is how "previous release" is found. */
-const releaseId = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
-
-const log = (msg) => process.stderr.write(`ship: ${msg}\n`)
-const print = (obj) => console.log(JSON.stringify(obj, null, 2))
 
 function exec(tr, script, label) {
   const r = tr.run(script, label)
@@ -74,19 +77,6 @@ function exec(tr, script, label) {
   return out
 }
 
-/** .env.production without the settings ship controls; values never leave this function except to the target. */
-function productionEnv(root) {
-  const path = join(root, '.env.production')
-  if (!existsSync(path)) return null
-  const kept = []
-  const dropped = []
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const key = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/)?.[1]
-    if (key && plan.RESERVED_ENV.includes(key)) dropped.push(key)
-    else if (key) kept.push(line.replace(/^\s*export\s+/, ''))
-  }
-  return { text: kept.join('\n') + '\n', count: kept.length, dropped }
-}
 
 function uploadSecrets(root, t, tr) {
   const env = productionEnv(root)
@@ -117,21 +107,20 @@ function verifyHealth(h, id) {
   return { ok: true, health, warnings }
 }
 
-/**
- * A Postgres app needs a Postgres server in production: DATABASE_URL=postgres://… in .env.production (a managed one: Neon,
- * Supabase, Railway…), or ship init --with-postgres. PGlite (pglite:…) is for this machine only: pg_dump cannot back it up.
- * Answers the reason it cannot be shipped, or null.
- */
-function postgresProblem(root, t) {
-  if (t.db !== 'postgres' || t.withPostgres) return null
-  const path = join(root, '.env.production')
-  const url = existsSync(path) ? readFileSync(path, 'utf8').match(/^\s*(?:export\s+)?DATABASE_URL\s*=\s*["']?([^"'\s]*)/m)?.[1] : undefined
-  if (!url) return 'this app keeps its data in Postgres: put DATABASE_URL=postgres://user:password@host:5432/name in .env.production (a managed Postgres: Neon, Supabase, Railway), or run crmrails ship init <host> --with-postgres to put Postgres on the server (crmrails help database)'
-  if (!/^postgres(ql)?:\/\//.test(url)) return `DATABASE_URL in .env.production is ${url.split(':')[0]}:…; on a server it must be postgres://user:password@host:5432/name (PGlite is for this machine only; crmrails help database)`
-  return null
-}
-
 async function init(root, o) {
+  if (o.args[0] === 'fly') {
+    const r = initFly(root, o)
+    print({ ...r, ...(r.ok ? { next: o.dry ? 'dry run: nothing was changed' : 'crmrails ship' } : {}) })
+    return r.ok ? 0 : 1
+  }
+  if (o.provider) {
+    if (o.args.length) throw new Error(`--provider makes the server; give no host (got ${o.args.join(' ')})`)
+    if (!PROVIDER_NAMES.includes(o.provider)) throw new Error(`--provider ${o.provider}: one of ${PROVIDER_NAMES.join(', ')}`)
+    if (o.dry) throw new Error('--dry-run cannot show a server that does not exist yet; run without it')
+    const made = await provisionServer(root, { provider: o.provider, name: `${appName(root)}-${o.name}`, region: o.region, size: o.size })
+    o.args = [made.host]
+    o.providerInfo = made.provider
+  }
   const host = o.args[0]
   const where = parseHost(host)
   if (o.withPostgres && dialectOf(root) !== 'postgres') throw new Error('--with-postgres is for apps made with --db postgres; this app keeps its data in SQLite (data.db)')
@@ -146,6 +135,7 @@ async function init(root, o) {
     port: o.port ?? prev.port ?? 3000,
     keep: prev.keep ?? 14,
     ...(o.withPostgres || prev.withPostgres ? { withPostgres: true } : {}),
+    ...(o.providerInfo || prev.provider ? { provider: o.providerInfo ?? prev.provider } : {}),
   }
   config.deploy = { ...(config.deploy ?? {}), [o.name]: entry }
   saveConfig(root, config)
@@ -166,6 +156,7 @@ async function init(root, o) {
 }
 
 async function deploy(root, o) {
+  if (isFly(root, o.name)) return deployFly(root, o, flyTarget(root, o.name))
   const t = targetOf(root, o.name)
   const tr = makeTransport(t, { dry: o.dry })
   const out = { ok: false, release: null, step: null, rolledBack: false, error: null, logTail: [] }
@@ -214,6 +205,8 @@ async function deploy(root, o) {
     const bak = exec(tr, plan.backupBeforeScript(t, id), 'backup')
     if (!bak.ok) throw Object.assign(new Error(bak.error), { step: 'backup' })
     if (bak.predb) out.backup = bak.predb
+    if (bak.offsite) out.offsite = bak.offsite
+    if (bak.offsitefail) (out.warnings ??= []).push(`the backup before this deploy was not copied to the bucket: ${bak.offsitefail}`)
 
     // 5. SWITCH
     out.step = 'switch'
@@ -228,7 +221,7 @@ async function deploy(root, o) {
       log('health check')
       const h = verifyHealth(exec(tr, plan.healthScript(t, id), 'health'), id)
       if (!h.ok) throw Object.assign(new Error(h.error), { step: 'health' })
-      if (h.warnings.length) out.warnings = h.warnings
+      if (h.warnings.length) out.warnings = [...(out.warnings ?? []), ...h.warnings]
       out.migrations = h.health.migrations
     } else exec(tr, plan.healthScript(t, id), 'health')
   } catch (e) {
@@ -276,6 +269,7 @@ async function deploy(root, o) {
 }
 
 async function rollback(root, o) {
+  if (isFly(root, o.name)) return rollbackFly(root, o, flyTarget(root, o.name))
   const t = targetOf(root, o.name)
   const tr = makeTransport(t, { dry: o.dry })
   const stamp = releaseId()
@@ -299,6 +293,7 @@ async function rollback(root, o) {
 }
 
 async function backup(root, o) {
+  if (isFly(root, o.name)) return backupFly(root, o, flyTarget(root, o.name))
   const t = targetOf(root, o.name)
   const tr = makeTransport(t, { dry: o.dry })
   const r = exec(tr, plan.backupNowScript(t), 'backup')
@@ -306,7 +301,7 @@ async function backup(root, o) {
     print({ ok: false, error: r.error })
     return 1
   }
-  const out = { ok: true, db: r.db || null, uploads: r.uploads || null }
+  const out = { ok: true, db: r.db || null, uploads: r.uploads || null, offsite: r.offsite || null }
   if (o.pull) {
     out.pulled = []
     for (const remote of [r.db, r.uploads].filter(Boolean)) {
@@ -318,12 +313,36 @@ async function backup(root, o) {
       }
       out.pulled.push(`.crmrails/backups/${basename(remote)}`)
     }
-  } else out.note = 'these backups are on the same disk as the app; add --pull to keep a copy on this machine'
+  } else if (!r.offsite) out.note = 'these backups are on the same disk as the app: set up a bucket (BACKUP_S3_*, crmrails help deploy) or add --pull to keep a copy on this machine'
   print(out)
   return 0
 }
 
+/** Put a backup back; the service is stopped meanwhile, then checked like after a deploy. */
+async function restore(root, o) {
+  const name = o.args[0]
+  if (!name || o.args.length > 1 || !/^[\w.-]+$/.test(name)) throw new Error(`give one backup name, e.g. crmrails ship restore db-2026-01-31.db (ship status lists the newest)\n${USAGE}`)
+  if (isFly(root, o.name)) return restoreFly(root, o, flyTarget(root, o.name), name)
+  const t = targetOf(root, o.name)
+  const tr = makeTransport(t, { dry: o.dry })
+  const r = exec(tr, plan.restoreScript(t, name), 'restore')
+  if (!r.ok) {
+    // The app was stopped for the restore and started again: say whether it answers.
+    const up = r.release && !o.dry ? verifyHealth(exec(tr, plan.healthScript(t, r.release), 'health'), r.release) : null
+    print({ ok: false, error: `${r.error}. Nothing was restored.`, ...(up ? { running: up.ok } : {}) })
+    return 1
+  }
+  if (o.dry) {
+    print({ ok: true, note: 'dry run: nothing changed' })
+    return 0
+  }
+  const h = verifyHealth(exec(tr, plan.healthScript(t, r.release), 'health'), r.release)
+  print({ ok: h.ok, release: r.release, restored: r.restored, ...(h.ok ? {} : { error: `restored, but the app does not answer: ${h.error}` }) })
+  return h.ok ? 0 : 1
+}
+
 async function status(root, o) {
+  if (isFly(root, o.name)) return statusFly(root, o, flyTarget(root, o.name))
   const t = targetOf(root, o.name)
   const tr = makeTransport(t, { dry: o.dry })
   const r = exec(tr, plan.statusScript(t), 'status')
@@ -342,7 +361,25 @@ async function status(root, o) {
 export async function ship(argv) {
   const o = parseArgs(argv)
   const root = findRoot()
+  // Apps made before the Dockerfile and the bucket get them now, so the release has them.
+  const added = o.dry ? [] : ensureDeployFiles(root)
+  if (added.length) log(`added to this app: ${added.join(', ')}`)
   if (o.sub === 'init') return init(root, o)
+  if (o.sub === 'restore') return restore(root, o)
+  if (o.sub === 'fly') {
+    if (o.args.length) throw new Error(`unexpected ${o.args.join(' ')}\n${USAGE}`)
+    if (!isFly(root, o.name)) {
+      log('setting up Fly.io (once)')
+      const r = initFly(root, o)
+      if (!r.ok) {
+        print(r)
+        return 1
+      }
+      for (const s of r.steps) log(s)
+      if (o.dry) return 0
+    }
+    return deploy(root, o)
+  }
   if (o.args.length) throw new Error(`unexpected ${o.args.join(' ')}\n${USAGE}`)
   if (o.sub === 'rollback') return rollback(root, o)
   if (o.sub === 'backup') return backup(root, o)

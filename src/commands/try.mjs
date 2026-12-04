@@ -17,7 +17,8 @@
 // The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
 // "all passed" or "N failed"; exit code 1 on a failure.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +26,38 @@ import { findRoot, loadConfig } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { an, sample, sampleFile, singularOf } from './entity.mjs'
+
+/**
+ * The app's Dockerfile builds, when Docker runs here. The image changes only with the Dockerfile, .dockerignore,
+ * package.json and bun.lock (the code is copied in as it is), so a build that passed for the same four files is not run
+ * again (.crmrails/docker-build.json). Answers { did } or { problems } or { skipped }.
+ */
+export function dockerBuild(root) {
+  if (!existsSync(join(root, 'Dockerfile'))) return { skipped: 'no Dockerfile (crmrails ship adds one)' }
+  if (process.env.CRMRAILS_DOCKER === 'off') return { skipped: 'CRMRAILS_DOCKER=off' }
+  const info = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], { encoding: 'utf8', timeout: 20_000 })
+  if (info.error?.code === 'ENOENT') return { skipped: 'Docker is not installed here; a host (Fly) builds the image when you ship' }
+  if (info.status !== 0) return { skipped: 'Docker is installed but not running; start it to build the image here' }
+  const hash = createHash('sha256')
+  for (const f of ['Dockerfile', '.dockerignore', 'package.json', 'bun.lock']) hash.update(`${f}\0${existsSync(join(root, f)) ? readFileSync(join(root, f)) : ''}\0`)
+  const digest = hash.digest('hex')
+  const stampPath = join(root, '.crmrails', 'docker-build.json')
+  try {
+    const stamp = JSON.parse(readFileSync(stampPath, 'utf8'))
+    if (stamp.hash === digest) return { did: `the image built on ${stamp.at.slice(0, 10)} from the same Dockerfile, package.json and bun.lock (${stamp.size})` }
+  } catch {}
+  const tag = `crmrails-try-${String(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name || 'app').toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`
+  const b = spawnSync('docker', ['build', '-q', '-t', tag, '.'], { cwd: root, encoding: 'utf8', timeout: 15 * 60_000, maxBuffer: 16 * 1024 * 1024 })
+  if (b.status !== 0) {
+    const out = ((b.stderr ?? '') + (b.stdout ?? '')).split('\n').filter((l) => l.trim())
+    return { problems: [`docker build failed: ${out.filter((l) => /error|ERROR|failed/.test(l)).slice(-3).join(' | ') || out.slice(-3).join(' | ')}`] }
+  }
+  const bytes = Number(spawnSync('docker', ['image', 'inspect', '--format', '{{.Size}}', tag], { encoding: 'utf8' }).stdout.trim())
+  const size = bytes ? `${Math.round(bytes / 1e6)} MB` : 'size unknown'
+  mkdirSync(join(root, '.crmrails'), { recursive: true })
+  writeFileSync(stampPath, JSON.stringify({ hash: digest, at: new Date().toISOString(), size, tag }, null, 2) + '\n')
+  return { did: `docker build passes (image ${tag}, ${size})` }
+}
 
 const PASSWORD = 'try-password-1'
 
@@ -1011,6 +1044,10 @@ export async function tryApp({ root = findRoot() } = {}) {
       }
       report('pages', problems, `the bundle of ${count} pages builds; / and its ${assets} assets answer 200`)
     }
+
+    // ---- the Dockerfile builds (crmrails ship fly and other Docker hosts) ----
+    const docker = dockerBuild(root)
+    report('docker', docker.problems ?? [], docker.did, docker.skipped)
     return finish()
   } finally {
     stop()

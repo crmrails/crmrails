@@ -51,7 +51,7 @@ export function copyDir(src, dest, { overwrite = false } = {}) {
   const written = []
   const skipped = []
   for (const rel of listFiles(src)) {
-    const target = join(dest, rel.replace(/(^|[\\/])gitignore$/, '$1.gitignore'))
+    const target = join(dest, rel.replace(/(^|[\\/])(gitignore|dockerignore)$/, '$1.$2'))
     if (existsSync(target) && !overwrite) {
       skipped.push(relative(dest, target))
       continue

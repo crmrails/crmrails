@@ -16,6 +16,44 @@ function lineOf(text, index) {
   return text.slice(0, index).split('\n').length
 }
 
+/**
+ * The Dockerfile and fly.toml keep the guarantees of a deploy: no secrets or local data in the image, every piece of data
+ * on the volume (a container's own disk is new on every deploy), the app not run as root, one always-on machine on Fly
+ * (the reminders and jobs run inside the app's process). Static, so check stays fast; crmrails try builds the image.
+ */
+function dockerRules(root) {
+  const errors = []
+  const dockerfile = join(root, 'Dockerfile')
+  if (existsSync(dockerfile)) {
+    // continuation lines (ENV A=1 \\ B=2) read as one
+    const text = readFileSync(dockerfile, 'utf8').replace(/\\\r?\n/g, ' ')
+    const ignore = existsSync(join(root, '.dockerignore')) ? readFileSync(join(root, '.dockerignore'), 'utf8').split('\n').map((l) => l.trim()) : []
+    const missing = ['.env*', 'data.db*', 'node_modules'].filter((p) => !ignore.includes(p))
+    if (missing.length) errors.push({ check: 'docker', file: '.dockerignore', message: `the image would take ${missing.join(', ')} from this folder (secrets, local data or this machine's dependencies)`, fix: `list ${missing.join(', ')} in .dockerignore (crmrails help deploy)` })
+    const copiesEnv = text.match(/^\s*(?:COPY|ADD)\b[^\n]*\.env/im)
+    if (copiesEnv) errors.push({ check: 'docker', file: 'Dockerfile', line: lineOf(text, copiesEnv.index), message: 'the Dockerfile copies a .env file into the image', fix: 'remove it: the host passes secrets as environment variables (fly secrets, the host panel)' })
+    const volume = text.match(/^\s*VOLUME\s+\[?\s*["']?(\/[\w/-]+)/m)?.[1]
+    const env = (name) => text.match(new RegExp(`^\\s*ENV\\b[^\\n]*\\b${name}=(\\S+)`, 'm'))?.[1]
+    const postgres = dialectOf(root) === 'postgres'
+    const paths = postgres ? { UPLOADS_DIR: env('UPLOADS_DIR'), BACKUP_DIR: env('BACKUP_DIR') } : { DATABASE_PATH: env('DATABASE_PATH'), UPLOADS_DIR: env('UPLOADS_DIR'), BACKUP_DIR: env('BACKUP_DIR') }
+    const outside = Object.entries(paths).filter(([, v]) => !volume || !v || !(v === volume || v.startsWith(volume + '/')))
+    if (outside.length) errors.push({ check: 'docker', file: 'Dockerfile', line: 1, message: `${outside.map(([k, v]) => `${k}=${v ?? '(not set)'}`).join(', ')} not on the volume ${volume ?? '(no VOLUME line)'}: that data would be lost on every deploy`, fix: 'keep VOLUME /data and ENV DATABASE_PATH=/data/data.db UPLOADS_DIR=/data/uploads BACKUP_DIR=/data/backups as crmrails wrote them' })
+    const lastUser = [...text.matchAll(/^\s*USER\s+(\S+)/gm)].pop()
+    const dropsRoot = /^\s*ENTRYPOINT\b[^\n]*deploy\/entrypoint\.sh/m.test(text)
+    if ((lastUser && /^(root|0)(:|$)/.test(lastUser[1])) || (!dropsRoot && !lastUser)) errors.push({ check: 'docker', file: 'Dockerfile', line: lastUser ? lineOf(text, lastUser.index) : 1, message: 'the app would run as root in the container', fix: 'keep ENTRYPOINT ["sh", "/app/deploy/entrypoint.sh"] (it runs the app as the user bun), or end with USER bun' })
+  }
+  const flyPath = join(root, 'fly.toml')
+  if (existsSync(flyPath)) {
+    const text = readFileSync(flyPath, 'utf8')
+    const stops = text.match(/^\s*auto_stop_machines\s*=\s*("?)(?!off|false)\w+\1/m)
+    if (stops) errors.push({ check: 'docker', file: 'fly.toml', line: lineOf(text, stops.index), message: 'Fly would stop the machine when nobody visits: reminders and jobs would not run, and the app answers slowly after a pause', fix: 'auto_stop_machines = "off" and min_machines_running = 1' })
+    const many = text.match(/^\s*min_machines_running\s*=\s*([2-9]|\d{2,})/m)
+    if (many) errors.push({ check: 'docker', file: 'fly.toml', line: lineOf(text, many.index), message: 'more than one machine: each would have its own volume, so its own database, and jobs would run twice', fix: 'min_machines_running = 1 (one machine; crmrails help deploy)' })
+    if (!/destination\s*=\s*["']\/data["']/.test(text)) errors.push({ check: 'docker', file: 'fly.toml', line: 1, message: 'no volume at /data: the database and the uploads would be lost on every deploy', fix: '[[mounts]] source = "data" destination = "/data"' })
+  }
+  return errors
+}
+
 /** TypeScript errors, parsed to {file, line, message}. */
 function typecheck(root) {
   const r = run(localBin(root, 'tsc'), ['--noEmit', '-p', '.'], { cwd: root })
@@ -494,6 +532,7 @@ export function runCheck(root) {
     ...importConfigs(root),
     ...migrations(root),
     ...migrationDrift(root),
+    ...dockerRules(root),
   ]
   const warnings = [...(probe?.warnings ?? []), ...translations(root, config), ...themeWarnings(root, config)]
   if (!bun) warnings.push({ check: 'probe', message: 'bun is not installed: routes were not called, only a text check for requireUser/requireRole ran; tests did not run' })
