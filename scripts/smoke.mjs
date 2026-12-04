@@ -1314,6 +1314,16 @@ async function crmSection() {
   )
   ok(readFileSync(join(capp, 'app', 'ui', 'pages', 'Deals.tsx'), 'utf8').includes('className="cr-kanban"') && readFileSync(join(capp, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes('<DealsOfContact contactId={r.id} />'), 'deals are a kanban; the contact page has a Deals tab')
 
+  // Five lanes fit at 1280px: 1280 - the 232px sidebar - 2 x 24px page gutter - a 15px scrollbar = 985px for the board.
+  {
+    const css = readFileSync(join(capp, 'app', 'ui', 'crmrails.css'), 'utf8')
+    const px = (sel, prop) => Number(css.match(new RegExp(`(?:^|\\n)${sel.replace('.', '\\.')} \\{[^}]*?${prop}: (\\d+)px`))?.[1] ?? NaN)
+    const space = { 'var(--space-2)': 8, 'var(--space-3)': 12 }
+    const gap = space[css.match(/\n\.cr-kanban \{[^}]*?gap: ([^;]+);/)?.[1]] ?? NaN
+    const need = 5 * px('.cr-lane', 'min-width') + 4 * gap
+    ok(need <= 985 && /\n\.cr-kanban \{[^}]*overflow-x: auto/.test(css), `five kanban lanes fit beside the sidebar at 1280px (${need}px of 985px) and the board scrolls inside itself below that`)
+  }
+
   // Leak probe on the generated CRM, and the flow test catching a move it should refuse.
   const dealsApi = join(capp, 'app', 'api', 'deals.ts')
   const dealsOriginal = edit(dealsApi, '    visibleTo(user, deals.ownerId),\n', '')
