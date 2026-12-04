@@ -576,10 +576,14 @@ async function importRows(client: Json) {
       if (key.endsWith('Cents')) byName.set(norm(key.slice(0, -5)), key)
     }
     fields = {}
-    for (const header of Object.keys(sample ?? {})) {
+    const headers = Object.keys(sample ?? {})
+    // --id email names the "Email" column: the id is read from the header as the file spells it.
+    if (idPath !== null && !headers.includes(idPath)) idPath = headers.find((h) => norm(h) === norm(idPath!)) ?? idPath
+    for (const header of headers) {
       const key = byName.get(norm(header))
       if (idPath === null && norm(header) === 'id') idPath = header
-      if (header === idPath) continue
+      // The id column is also a field when it is named like one (--id Email fills email as well as externalId).
+      if (header === idPath && !key) continue
       if (!key) {
         ignored.push(header)
         continue

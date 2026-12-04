@@ -15,6 +15,10 @@
 - Not run against the real services: Fly.io (flyctl output formats, `fly ssh console` environment and working folder, the image tag from `--image-label`, volume ownership), Hetzner and DigitalOcean APIs, R2, B2 and AWS S3 buckets.
 - Not done: off-server backups are copied to the bucket unencrypted (encrypted backups come with backlog item 26); use a private bucket with a key limited to it.
 
+### Fixes from the independent review of 0.5.0
+
+- `crmrails import <table> file.csv --id Email` (or `--id email`): the id column is stored as the external id and, when it is named like a field, in that field too (the e-mail was left empty); the column is found in any case.
+
 ## 0.5.0 — 2026-12-04
 
 ### Postgres as the app's own database (backlog item 21a)
