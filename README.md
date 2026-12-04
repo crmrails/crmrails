@@ -283,7 +283,7 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 - Reminders and jobs: e-mail only (no SMS or Telegram); one recipient per reminder; reminders on entities made by `add entity` and on `add booking` tables (`--to clientEmail`). A job that was off for several periods runs once, for the latest; a run that throws is recorded, not retried. One scheduler per app process, ticking every minute.
 - Frozen helpdesk: SLA counts calendar minutes (no business hours). E-mail in reads Postmark's JSON and a generic JSON format; other providers need a mapping. No auto-close job and no e-mail threading by `In-Reply-To` (only `[#id]` in the subject).
 - Mail: no bounce handling; a failed message is retried at most 5 times.
-- Frozen shop: one currency per app; no tax, shipping cost or discounts; refunds are made in the provider's dashboard and only recorded here. Stripe and YooKassa are tested with webhook payloads built in the tests and a stubbed `fetch`, not against live accounts. The storefront has no search or categories.
+- Frozen shop: one currency per app; no tax, shipping cost or discounts; refunds are made in the provider's dashboard and only recorded here. Stripe is tested with webhook payloads built in the tests and a stubbed `fetch`, not against live accounts. The storefront has no search or categories.
 
 ## Roadmap
 

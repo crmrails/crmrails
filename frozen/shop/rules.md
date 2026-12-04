@@ -4,13 +4,13 @@
 |---|---|
 | Tables `products` (shared, `createdBy`), `productImages`, `orders` (ownerId = handling manager), `orderItems` (name and price copied at order time), `stockMoves`; `ORDER_STATUSES` | `app/db/shop.ts` |
 | Rules: `placeOrder`, `cancelOrder`, `expireUnpaid`, `markPaid`, `setOrderStatus`, `formatMoney` | `app/api/_shop.ts` |
-| Payment providers (`manual`, `stripe`, `yookassa`; `PaymentProvider`) | `app/api/_payments.ts` |
+| Payment providers (`manual`, `stripe`; `PaymentProvider`) | `app/api/_payments.ts` |
 | Staff endpoints: catalog (`/api/products`, writes admin only), orders (`/api/orders`, `?status=&contactId=`, `PATCH /:id/status`, `POST /:id/mark-paid`) | `app/api/products.ts`, `app/api/orders.ts` |
 | Visitor API: `/api/shop/config`, `/products`, `/products/:slug`, `/images/:name`, `POST /checkout`, `/orders/:token`, `POST /webhook/:provider` | `app/api/shop.ts` (`// crmrails:public`) |
 | Storefront pages `/shop`, `/shop/p/<slug>`, `/shop/cart`, `/shop/order/<token>`, `/sitemap.xml` (server-rendered, `hono/html`) | `app/site/shop.ts`, wired in `server.ts` |
 | Staff pages | `Products.tsx` (`/#/products`), `Orders.tsx`, `OrderCard.tsx` (`/#/orders/<id>`), `ContactOrders.tsx` (tab on the contact page) |
 | Tests | `app/test/shop.test.ts` |
-| Settings (`.env`) | `SHOP_CURRENCY` (USD), `SITE_URL`, `SHOP_ASSIGN` (`first-admin` default \| `round-robin` \| `contact-owner`), `SHOP_RESERVE_MIN` (30), `SHOP_PAYMENTS` (`manual` \| `stripe` \| `yookassa`) with `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` or `YOOKASSA_SHOP_ID` + `YOOKASSA_SECRET_KEY` |
+| Settings (`.env`) | `SHOP_CURRENCY` (USD), `SITE_URL`, `SHOP_ASSIGN` (`first-admin` default \| `round-robin` \| `contact-owner`), `SHOP_RESERVE_MIN` (30), `SHOP_PAYMENTS` (`manual` \| `stripe`) with `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` |
 
 Rules for shop code:
 
@@ -27,7 +27,7 @@ Rules for shop code:
 
 ### Recipe: a new payment provider
 
-1. In `app/api/_payments.ts` write `export const myPay: PaymentProvider = { name: 'mypay', createPayment, verifyWebhook }` with `payHttp.fetch`. `verifyWebhook` returns `null` when the call is not genuine (bad signature), `'ignored'` for events that do not change an order, else `{ paymentId, orderId, status, amountCents, currency }`. Do not trust amounts in the webhook body unless it is signed; when it is not, fetch the payment back from the provider (as `yookassa` does).
+1. In `app/api/_payments.ts` write `export const myPay: PaymentProvider = { name: 'mypay', createPayment, verifyWebhook }` with `payHttp.fetch`. `verifyWebhook` returns `null` when the call is not genuine (bad signature), `'ignored'` for events that do not change an order, else `{ paymentId, orderId, status, amountCents, currency }`. Do not trust amounts in the webhook body unless it is signed; when it is not, fetch the payment back from the provider.
 2. Add it to `paymentProviders`. Webhook URL: `/api/shop/webhook/mypay`.
 3. A test in `app/test/shop.test.ts`: replace `payHttp.fetch`, post a webhook, check the order.
 

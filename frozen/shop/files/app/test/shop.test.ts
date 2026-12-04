@@ -97,29 +97,6 @@ describe('shop', () => {
     expect(mails[0].status).toBe('logged')
   })
 
-  test('yookassa: the webhook body is not trusted; only the payment fetched back counts', async () => {
-    process.env.YOOKASSA_SHOP_ID = 'test-shop'
-    process.env.YOOKASSA_SECRET_KEY = 'test-key'
-    const p = await product(999, 5)
-    const order = orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
-    const realHttp = payHttp.fetch
-    let status = 'pending'
-    payHttp.fetch = async (url: string) => {
-      expect(url).toBe('https://api.yookassa.ru/v3/payments/pay-1')
-      return Response.json({ id: 'pay-1', status, amount: { value: '9.99', currency: order.currency }, metadata: { orderId: String(order.id) } })
-    }
-    try {
-      const claim = JSON.stringify({ event: 'payment.succeeded', object: { id: 'pay-1', status: 'succeeded', amount: { value: '9.99', currency: order.currency }, metadata: { orderId: String(order.id) } } })
-      expect((await webhook('yookassa', claim)).status).toBe(200)
-      expect(db.select().from(orders).where(eq(orders.id, order.id)).get()!.status).toBe('pending_payment')
-      status = 'succeeded'
-      expect((await webhook('yookassa', claim)).status).toBe(200)
-      expect(db.select().from(orders).where(eq(orders.id, order.id)).get()!.status).toBe('paid')
-    } finally {
-      payHttp.fetch = realHttp
-    }
-  })
-
   test('cancel returns stock; unpaid orders expire on the next shop request', async () => {
     const p = await product(100, 3)
     const order = orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 2 }] })).body.orderUrl)

@@ -10,5 +10,5 @@ export const SECRET_PATTERNS = [
   [/whsec_[0-9a-zA-Z+/=]{20,}/, 'webhook signing secret'],
   [/\bre_[0-9a-zA-Z]{8}_[0-9a-zA-Z]{20,}/, 'Resend API key'],
   [/rk_live_[0-9a-zA-Z]{10,}/, 'Stripe live restricted key'],
-  [/\blive_[A-Za-z0-9_-]{20,}/, 'YooKassa live secret key'],
+  [/\blive_[A-Za-z0-9_-]{20,}/, 'live secret key (payment providers)'],
 ]

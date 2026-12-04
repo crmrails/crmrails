@@ -74,7 +74,6 @@ export default {
   'refunded': 'возврат',
   'manual': 'вручную',
   'stripe': 'Stripe',
-  'yookassa': 'ЮKassa',
   'order': 'заказ',
   'cancel': 'отмена',
   'restock': 'поступление',

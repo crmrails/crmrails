@@ -1,6 +1,6 @@
 {
   "name": "shop",
-  "description": "Online shop on the CRM: catalog with images and stock, cart and checkout into contacts, orders, payments (manual, Stripe, YooKassa), server-rendered storefront",
+  "description": "Online shop on the CRM: catalog with images and stock, cart and checkout into contacts, orders, payments (manual, Stripe), server-rendered storefront",
   "requires": [
     "crm"
   ],

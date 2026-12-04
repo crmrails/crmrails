@@ -1,8 +1,7 @@
 // Payment providers. A provider creates a payment for an order and verifies the provider's webhook.
 // Payment status changes ONLY through verifyWebhook (or staff "Mark paid" for manual) — never from a redirect URL.
-//   SHOP_PAYMENTS = manual (default) | stripe | yookassa. NODE_ENV=test always uses manual.
+//   SHOP_PAYMENTS = manual (default) | stripe. NODE_ENV=test always uses manual.
 //   stripe:   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET; webhook URL /api/shop/webhook/stripe (event checkout.session.completed)
-//   yookassa: YOOKASSA_SHOP_ID, YOOKASSA_SECRET_KEY; webhook URL /api/shop/webhook/yookassa (event payment.succeeded)
 // A new provider = one object implementing PaymentProvider, added to `paymentProviders`. No SDKs: plain fetch.
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { orders } from '../db/schema'
@@ -77,50 +76,7 @@ export const stripe: PaymentProvider = {
   },
 }
 
-const yookassaAuth = () => 'Basic ' + Buffer.from(`${env('YOOKASSA_SHOP_ID')}:${env('YOOKASSA_SECRET_KEY')}`).toString('base64')
-
-export const yookassa: PaymentProvider = {
-  name: 'yookassa',
-  async createPayment(order, returnUrl) {
-    const res = await payHttp.fetch('https://api.yookassa.ru/v3/payments', {
-      method: 'POST',
-      headers: { authorization: yookassaAuth(), 'idempotence-key': `order-${order.id}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        amount: { value: (order.totalCents / 100).toFixed(2), currency: order.currency },
-        capture: true,
-        confirmation: { type: 'redirect', return_url: returnUrl },
-        description: `Order #${order.id}`,
-        metadata: { orderId: String(order.id) },
-      }),
-    })
-    const body = (await res.json()) as { id?: string; confirmation?: { confirmation_url?: string }; description?: string }
-    if (!res.ok || !body.id) throw new Error(`yookassa: ${body.description ?? res.status}`)
-    return { paymentId: body.id, redirectUrl: body.confirmation?.confirmation_url ?? null }
-  },
-  // The webhook body is never trusted: the payment is fetched again from YooKassa and only its answer counts.
-  async verifyWebhook(_req, rawBody) {
-    let id: unknown
-    try {
-      id = (JSON.parse(rawBody) as { object?: { id?: unknown } }).object?.id
-    } catch {
-      return null
-    }
-    if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) return null
-    const res = await payHttp.fetch(`https://api.yookassa.ru/v3/payments/${id}`, { headers: { authorization: yookassaAuth() } })
-    if (!res.ok) return null
-    const p = (await res.json()) as { id: string; status: string; amount?: { value?: string; currency?: string }; metadata?: { orderId?: string } }
-    if (p.status !== 'succeeded' && p.status !== 'canceled') return 'ignored'
-    return {
-      paymentId: p.id,
-      orderId: Number(p.metadata?.orderId),
-      status: p.status === 'succeeded' ? 'paid' : 'failed',
-      amountCents: Math.round(Number(p.amount?.value ?? 0) * 100),
-      currency: String(p.amount?.currency ?? ''),
-    }
-  },
-}
-
-export const paymentProviders: Record<string, PaymentProvider> = { manual, stripe, yookassa }
+export const paymentProviders: Record<string, PaymentProvider> = { manual, stripe }
 
 /** The provider new orders use. */
 export function activeProvider(): PaymentProvider {
