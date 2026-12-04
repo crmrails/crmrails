@@ -1,7 +1,7 @@
 // crmrails import <entity> <file | imports/<service>.json> — reads, validates and resumes; src/import/engine.ts (bun) writes.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, relative, resolve } from 'node:path'
 import { findRoot } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -9,13 +9,17 @@ import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { importConfigProblems, isImportConfig, lineOfKey } from '../import/config.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 
-const USAGE = `usage: crmrails import <entity> <source> [--dry-run] [--restart] [--owner <email>] [--org <slug>]
+const EXAMPLES_DIR = join(FRAMEWORK_ROOT, 'imports', 'examples')
+const EXAMPLES = existsSync(EXAMPLES_DIR) ? readdirSync(EXAMPLES_DIR).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort().join(', ') : ''
+const USAGE = `usage: crmrails import <entity> <source> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--save-tokens]
+       crmrails import --init <service>   copy an example config to imports/<service>.json (${EXAMPLES})
   <source>: imports/<service>.json (a REST API or a file described by a config), or a .csv/.tsv/.xlsx/.json file
   file without a config: columns named like the fields are imported; --id <column> (default "id"),
             --name <source name> (default: the file name), --sheet <name> (xlsx), --items <path> (json)
   --dry-run  report what would be created, updated and rejected; write nothing
   --restart  ignore the position saved by an interrupted run and start from the beginning
-  --owner    who owns the new rows (default: the first admin)
+  --owner    who owns the new rows (default: the first admin); with an owner mapping, the rows whose owner is not mapped
+  --save-tokens  OAuth2: let import write the new access and refresh tokens to .env (ask the user first)
   --org      in an app with organizations: the organization the rows go to (owner: its first admin)`
 
 const MAX_PRINTED_REJECTS = 10
@@ -23,13 +27,14 @@ const SNAP_DIR = '.crmrails/snapshots'
 const IMPORT_DIR = '.crmrails/imports'
 
 function parseArgs(argv) {
-  const out = { entity: null, source: null, dryRun: false, restart: false, owner: null, org: null, id: null, name: null, sheet: null, items: null }
-  const valued = { '--owner': 'owner', '--org': 'org', '--id': 'id', '--name': 'name', '--sheet': 'sheet', '--items': 'items' }
+  const out = { entity: null, source: null, dryRun: false, restart: false, saveTokens: false, owner: null, org: null, id: null, name: null, sheet: null, items: null, init: null }
+  const valued = { '--owner': 'owner', '--org': 'org', '--id': 'id', '--name': 'name', '--sheet': 'sheet', '--items': 'items', '--init': 'init' }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const [flag, inline] = a.split(/=(.*)/s)
     if (a === '--dry-run') out.dryRun = true
     else if (a === '--restart') out.restart = true
+    else if (a === '--save-tokens') out.saveTokens = true
     else if (valued[flag]) {
       const v = inline ?? argv[++i]
       if (!v) throw new Error(`${flag} needs a value\n${USAGE}`)
@@ -39,13 +44,16 @@ function parseArgs(argv) {
     else if (!out.source) out.source = a
     else throw new Error(`unexpected argument ${a}\n${USAGE}`)
   }
-  if (!out.entity || !out.source) throw new Error(USAGE)
+  if (out.init) {
+    if (out.entity) throw new Error(`--init takes only the service name\n${USAGE}`)
+  } else if (!out.entity || !out.source) throw new Error(USAGE)
   return out
 }
 
 export async function importData(argv) {
   const root = findRoot()
   const a = parseArgs(argv)
+  if (a.init) return initConfig(root, a.init)
   if (!hasBun()) throw new Error('bun is needed to import; install bun (https://bun.sh)')
   const path = resolve(process.cwd(), a.source)
   if (!existsSync(path)) throw new Error(`${a.source} not found`)
@@ -103,6 +111,7 @@ export async function importData(argv) {
     config,
     configDir: root,
     dryRun: a.dryRun,
+    saveTokens: a.saveTokens,
     owner: a.owner,
     org: a.org,
     statePath,
@@ -132,6 +141,7 @@ export async function importData(argv) {
   writeFileSync(join(root, reportRel), JSON.stringify({ ...summary, snapshot: kept, rejects }, null, 2) + '\n')
 
   let next
+  if (result.envUpdated?.length) notes.push(`.env updated: ${result.envUpdated.join(', ')} (the service issued new tokens)`)
   if (result.ok && a.dryRun) next = `nothing was written. ${result.rejected ? 'Rejected rows are skipped by the real run; fix the mapping first if they matter. ' : ''}Import with the same command without --dry-run.`
   else if (result.ok) next = kept ? `"crmrails undo" puts the database back as it was before this import` : 'nothing changed in the database'
   else if (existsSync(statePath)) {
@@ -145,4 +155,34 @@ export async function importData(argv) {
   out.next = next
   console.log(JSON.stringify(out, null, 2))
   return result.ok ? 0 : 1
+}
+
+/** crmrails import --init <service>: an example config copied to imports/, with what is left to do. */
+function initConfig(root, service) {
+  const name = String(service).toLowerCase().replace(/\.json$/, '')
+  const from = join(EXAMPLES_DIR, `${name}.json`)
+  if (!/^[\w.-]+$/.test(name) || !existsSync(from)) throw new Error(`no example config "${service}"; examples: ${EXAMPLES}. For another service write imports/<service>.json from its API docs (crmrails help import)`)
+  const to = join(root, 'imports', `${name}.json`)
+  if (existsSync(to)) throw new Error(`imports/${name}.json already exists; edit it, or remove it to copy the example again`)
+  const text = readFileSync(from, 'utf8')
+  const config = JSON.parse(text)
+  mkdirSync(join(root, 'imports'), { recursive: true })
+  writeFileSync(to, text)
+  const auth = config.auth ?? {}
+  const envNames = new Set([...`${config.baseUrl ?? ''}${Object.values(config.entities).map((e) => e.endpoint ?? '').join('')}`.matchAll(/\{([A-Z][A-Z0-9_]*)\}/g)].map((m) => m[1]))
+  for (const k of ['env', 'userEnv', 'passwordEnv', 'accessTokenEnv']) if (auth[k]) envNames.add(auth[k])
+  for (const v of Object.values(auth.bodyEnv ?? {})) envNames.add(v)
+  const out = {
+    created: `imports/${name}.json`,
+    about: config.about,
+    env: [...envNames].map((n) => `${n}=  (ask the user; it goes in .env, never in the config)`),
+    entities: Object.keys(config.entities),
+    next: [
+      'check every "fields" path and "map" value against the user\'s account (a --dry-run shows what is read)',
+      'make the tables the config fills, with --external (or bunx crmrails add external <table>), and rename "entities" keys to them',
+      `import parents first, in this order: ${Object.keys(config.entities).join(', ')}`,
+    ],
+  }
+  console.log(JSON.stringify(out, null, 2))
+  return 0
 }

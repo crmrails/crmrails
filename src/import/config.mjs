@@ -1,14 +1,17 @@
 // Import configs (imports/<service>.json): the shape `crmrails import` reads, and the rules `crmrails check` holds them to.
 import { SECRET_PATTERNS } from '../lib/secrets.mjs'
 
-export const TRANSFORMS = ['trim', 'lower', 'upper', 'number', 'int', 'cents', 'date', 'bool', 'string', 'digits', 'first', 'join']
+export const TRANSFORMS = ['trim', 'lower', 'upper', 'number', 'int', 'cents', 'date', 'bool', 'string', 'digits', 'first', 'join', 'abs', 'sign']
 export const PAGINATION = ['none', 'page', 'offset', 'cursor', 'link']
-export const AUTH = ['none', 'bearer', 'header', 'query', 'basic']
+export const AUTH = ['none', 'bearer', 'header', 'query', 'basic', 'oauth2']
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
+/** {NAME} in baseUrl or endpoint: the value of NAME from .env (a webhook token in the path, an account id). */
+export const ENV_PLACEHOLDER = /\{([A-Z][A-Z0-9_]*)\}/g
 // A key with one of these names holds a credential; its value belongs in .env.
 const CREDENTIAL_KEY = /^(token|accesstoken|refreshtoken|apikey|key|secret|clientsecret|password|passwd|pass|authorization|bearer|cookie|credentials?)$/
 const CREDENTIAL_HEADER = /authorization|api-?key|token|secret|cookie|session/i
 const CREDENTIAL_QUERY = /^(token|access_token|api_?key|apikey|key|secret|password|sig|signature)$/i
+const OAUTH_FIX = 'e.g. "auth": { "type": "oauth2", "tokenUrl": "https://example.com/oauth2/access_token", "accessTokenEnv": "X_ACCESS_TOKEN", "body": { "grant_type": "refresh_token" }, "bodyEnv": { "client_id": "X_CLIENT_ID", "client_secret": "X_CLIENT_SECRET", "refresh_token": "X_REFRESH_TOKEN" } }'
 const ENV_FIX = 'put the value in .env (NAME=value, ask the user for it) and name only the variable in the config: "auth": { "type": "bearer", "env": "NAME" }'
 
 /** A JSON object with "entities" is an import config; anything else is data. */
@@ -37,7 +40,7 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
     if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1))
     if (!isObj(v)) return
     for (const [k, x] of Object.entries(v)) {
-      if (k === 'fields' || k === 'map') continue
+      if (k === 'fields' || k === 'map' || k === 'bodyEnv') continue
       if (CREDENTIAL_KEY.test(k.toLowerCase().replace(/[-_]/g, '')) && typeof x === 'string' && x.trim()) add(k, `"${k}" holds a value; secrets never go in the config`, ENV_FIX)
       walk(x, depth + 1)
     }
@@ -55,7 +58,7 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
   if (api) {
     let url = null
     try {
-      url = new URL(String(config.baseUrl))
+      url = new URL(String(config.baseUrl).replace(ENV_PLACEHOLDER, 'x'))
     } catch {
       add('baseUrl', `"baseUrl" is not a URL: ${config.baseUrl}`, 'e.g. "baseUrl": "https://api.example.com/v1"')
     }
@@ -67,12 +70,25 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
     const auth = config.auth ?? { type: 'none' }
     if (!isObj(auth) || !AUTH.includes(auth.type)) add('auth', `"auth.type" must be one of ${AUTH.join(', ')}`, 'e.g. "auth": { "type": "bearer", "env": "ACME_TOKEN" }')
     else {
-      const need = { bearer: ['env'], header: ['name', 'env'], query: ['name', 'env'], basic: ['userEnv', 'passwordEnv'], none: [] }[auth.type]
+      const need = { bearer: ['env'], header: ['name', 'env'], query: ['name', 'env'], basic: ['userEnv', 'passwordEnv'], oauth2: ['tokenUrl'], none: [] }[auth.type]
       for (const k of need) {
-        if (typeof auth[k] !== 'string' || !auth[k]) add('auth', `"auth" of type ${auth.type} needs "${k}"`, ENV_FIX)
-        else if (k !== 'name' && !ENV_NAME.test(auth[k])) add('auth', `"auth.${k}" must be the NAME of an environment variable (A-Z, 0-9, _), not its value`, ENV_FIX)
+        if (typeof auth[k] !== 'string' || !auth[k]) add('auth', `"auth" of type ${auth.type} needs "${k}"`, auth.type === 'oauth2' ? OAUTH_FIX : ENV_FIX)
+        else if (k !== 'name' && k !== 'tokenUrl' && !ENV_NAME.test(auth[k])) add('auth', `"auth.${k}" must be the NAME of an environment variable (A-Z, 0-9, _), not its value`, ENV_FIX)
       }
+      if (auth.type === 'oauth2') oauth(auth)
     }
+  }
+  function oauth(auth) {
+    try {
+      if (!/^https?:$/.test(new URL(auth.tokenUrl.replace(ENV_PLACEHOLDER, 'x')).protocol)) throw 0
+    } catch {
+      add('auth', `"auth.tokenUrl" is not an http(s) URL: ${auth.tokenUrl}`, OAUTH_FIX)
+    }
+    if (!isObj(auth.bodyEnv) || !Object.keys(auth.bodyEnv).length) add('auth', '"auth.bodyEnv" must name the .env variables sent to tokenUrl (client id, secret, refresh token)', OAUTH_FIX)
+    else for (const [k, v] of Object.entries(auth.bodyEnv)) if (typeof v !== 'string' || !ENV_NAME.test(v)) add('auth', `"auth.bodyEnv.${k}" must be the NAME of an environment variable (A-Z, 0-9, _), not its value`, OAUTH_FIX)
+    if (auth.body !== undefined && !isObj(auth.body)) add('auth', '"auth.body" must be an object of fixed values sent to tokenUrl', 'e.g. "body": { "grant_type": "refresh_token" }')
+    if (auth.accessTokenEnv !== undefined && !ENV_NAME.test(String(auth.accessTokenEnv))) add('auth', '"auth.accessTokenEnv" must be the NAME of an environment variable', OAUTH_FIX)
+    if (auth.format !== undefined && !['form', 'json'].includes(auth.format)) add('auth', '"auth.format" must be "form" or "json"', 'leave it out for a form-encoded token request')
   }
   const headers = (where, h) => {
     if (h === undefined) return
@@ -86,6 +102,7 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
     if (!isObj(p) || !PAGINATION.includes(p.style ?? 'none')) return add('pagination', `"${where}pagination.style" must be one of ${PAGINATION.join(', ')}`, 'e.g. "pagination": { "style": "page", "param": "page", "sizeParam": "per_page", "size": 100 }')
     if ((p.style === 'cursor' || p.style === 'link') && typeof p.next !== 'string') add('pagination', `"${where}pagination" of style ${p.style} needs "next": where the answer gives the next ${p.style === 'cursor' ? 'cursor' : 'link'}${p.style === 'link' ? ' ("header" for a Link header)' : ''}`, 'e.g. "next": "meta.next_cursor"')
     if (p.size !== undefined && !(Number.isInteger(p.size) && p.size > 0)) add('pagination', `"${where}pagination.size" must be a whole number above 0`, 'e.g. "size": 100')
+    if (p.in !== undefined && !['query', 'body'].includes(p.in)) add('pagination', `"${where}pagination.in" must be "query" or "body"`, 'leave it out: GET pages in the query, POST in the body')
   }
   headers('', config.headers)
   pagination('', config.pagination)
@@ -106,6 +123,13 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
     }
     if (api && (typeof e.endpoint !== 'string' || !e.endpoint.startsWith('/'))) add(name, `"${where}endpoint" must be a path starting with / (added to baseUrl)`, 'e.g. "endpoint": "/people"')
     if (typeof e.id !== 'string' || !e.id) add(name, `"${where}id" must name where the record's id is in the source (e.g. "id")`, 'the id is stored in externalId, so a second run updates instead of duplicating')
+    if (e.method !== undefined && !['GET', 'POST'].includes(String(e.method).toUpperCase())) add(name, `"${where}method" must be GET or POST`, 'e.g. "method": "POST", "body": { "filter": {} }')
+    if (e.body !== undefined && (!isObj(e.body) || String(e.method ?? 'GET').toUpperCase() !== 'POST')) add(name, `"${where}body" must be an object, sent with "method": "POST"`, 'e.g. "method": "POST", "body": { "filter": {} }')
+    if (e.forEach !== undefined) {
+      if (typeof e.forEach !== 'string' || !e.forEach) add(name, `"${where}forEach" must name an imported parent table`, 'e.g. "forEach": "deals", "endpoint": "/deals/{parent}/notes"')
+      else if (!`${e.endpoint ?? ''}${JSON.stringify(e.body ?? {})}`.includes('{parent}')) add(name, `"${where}forEach" asks once per ${e.forEach} row, but neither "endpoint" nor "body" has {parent} (the row's external id), so every call would get the same list`, `e.g. "endpoint": "/${e.forEach}/{parent}/notes"`)
+    }
+    if (e.opening !== undefined && typeof e.opening !== 'boolean') add(name, `"${where}opening" must be true or false`, '"opening": true = one opening row per item of a stock or debt snapshot')
     headers(where, e.headers)
     pagination(where, e.pagination)
     numbers(where, e)
@@ -122,6 +146,13 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
       for (const t of [spec.transform ?? []].flat()) if (!TRANSFORMS.includes(t)) add(col, `field "${col}": unknown transform "${t}"`, `use ${TRANSFORMS.join(', ')}`)
       if (spec.ref !== undefined && (typeof spec.ref !== 'string' || typeof spec.path !== 'string')) add(col, `field "${col}": "ref" needs the table name and "path" to the related record's id`, 'e.g. "companyId": { "ref": "companies", "path": "org_id" }')
       if (spec.map !== undefined && !isObj(spec.map)) add(col, `field "${col}": "map" must be an object of source value → stored value`, 'e.g. "map": { "open": "lead", "closed": "won" }')
+      if (spec.users !== undefined || spec.usersFrom !== undefined) {
+        const fix = 'e.g. "ownerId": { "path": "responsible_user_id", "users": { "123": "anna@firm.ru" } }, or "usersFrom": { "endpoint": "/users", "id": "id", "email": "email" }, or "users": "email" when the source gives the e-mail'
+        if (col !== 'ownerId' && col !== 'createdBy') add(col, `field "${col}": "users" and "usersFrom" map the source's users to the owner; use them on "ownerId"`, fix)
+        if (typeof spec.path !== 'string') add(col, `field "${col}": owner mapping needs "path" to the source's user id or e-mail`, fix)
+        if (spec.users !== undefined && spec.users !== 'email' && (!isObj(spec.users) || Object.values(spec.users).some((v) => typeof v !== 'string' || !v.includes('@')))) add(col, `field "${col}": "users" must be "email" or an object of source user id → e-mail of a user of this app`, fix)
+        if (spec.usersFrom !== undefined && (!api || !isObj(spec.usersFrom) || typeof spec.usersFrom.endpoint !== 'string' || !spec.usersFrom.endpoint.startsWith('/'))) add(col, `field "${col}": "usersFrom" needs "endpoint" (the source's list of users; API configs only)`, fix)
+      }
     }
   }
   return out

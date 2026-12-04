@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, isAbsolute, join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
-import { TRANSFORMS } from './config.mjs'
+import { ENV_PLACEHOLDER, TRANSFORMS } from './config.mjs'
 
 const MARK = '@@crmrails-import@@'
 const FILE_BATCH = 200
@@ -19,13 +19,14 @@ type Spec = string | { path?: string; template?: string; value?: unknown; transf
 type Reject = { externalId: string | null; at: string; reason: string }
 type Counts = { created: number; updated: number; unchanged: number; rejected: number }
 type Position = Record<string, unknown>
-type Page = { rows: Json[]; label: string; firstRow?: number; next: Position | null }
+type Page = { rows: Json[]; label: string; firstRow?: number; next: Position | null; absent?: string }
 type Options = {
   entity: string
   mode: 'api' | 'file'
   config: Json
   configDir: string
   dryRun: boolean
+  saveTokens: boolean
   owner: string | null
   org: string | null
   statePath: string
@@ -35,7 +36,9 @@ type Options = {
 
 const root = process.argv[2]
 const opts: Options = JSON.parse(process.argv[3])
-const stats = { pages: 0, requests: 0, retries: 0, rateLimited: 0 }
+const stats = { pages: 0, requests: 0, retries: 0, rateLimited: 0, tokenRefreshes: 0 }
+/** .env variables this run rewrote (only with --save-tokens). */
+const envUpdated: string[] = []
 let written = false
 /** The page being read or written, for "stopped at". */
 let current = ''
@@ -117,6 +120,10 @@ function transform(name: string, v: Json): Json {
       return Array.isArray(v) ? v[0] : v
     case 'join':
       return Array.isArray(v) ? v.filter((x) => x != null && x !== '').join(', ') : v
+    case 'abs':
+      return v === '' ? null : Math.abs(toNumber(v))
+    case 'sign':
+      return v === '' ? null : toNumber(v) < 0 ? '-' : '+'
   }
   throw new Error(`unknown transform "${name}" (use ${TRANSFORMS.join(', ')})`)
 }
@@ -302,6 +309,24 @@ function env(name: string): string {
   return v
 }
 
+/** Set NAME=value lines in the app's .env, keeping every other line as it is. */
+function writeEnv(updates: Record<string, string>) {
+  const path = join(root, '.env')
+  const lines = existsSync(path) ? readFileSync(path, 'utf8').split('\n') : []
+  for (const [name, value] of Object.entries(updates)) {
+    const at = lines.findIndex((l) => l.replace(/^export\s+/, '').startsWith(`${name}=`))
+    if (at >= 0) lines[at] = `${name}=${value}`
+    else {
+      if (lines.length && lines[lines.length - 1] === '') lines.pop()
+      lines.push(`${name}=${value}`, '')
+    }
+    if (!envUpdated.includes(name)) envUpdated.push(name)
+  }
+  writeFileSync(path, lines.join('\n'))
+}
+
+type Client = ReturnType<typeof makeClient>
+
 function makeClient(cfg: Json) {
   const auth = cfg.auth ?? { type: 'none' }
   const rate = cfg.rateLimit ?? {}
@@ -312,18 +337,84 @@ function makeClient(cfg: Json) {
   if (auth.type === 'header') headers[auth.name] = env(auth.env)
   if (auth.type === 'basic') headers.authorization = `Basic ${Buffer.from(`${env(auth.userEnv)}:${env(auth.passwordEnv)}`).toString('base64')}`
   const queryAuth = auth.type === 'query' ? { name: auth.name as string, value: env(auth.env) } : null
-  const host = new URL(cfg.baseUrl).host
+  // {NAME} in baseUrl / endpoint comes from .env and never shows in messages or in the saved position.
+  const secrets = new Map<string, string>()
+  const fill = (s: string) =>
+    s.replace(ENV_PLACEHOLDER, (_, name) => {
+      const v = env(name)
+      secrets.set(v, `{${name}}`)
+      return v
+    })
+  const hide = (s: string) => [...secrets].reduce((acc, [v, p]) => acc.split(v).join(p), s)
+  const unhide = (s: string) => [...secrets].reduce((acc, [v, p]) => acc.split(p).join(v), s)
+  const base = fill(String(cfg.baseUrl).replace(/\/$/, ''))
+  const host = new URL(base).host
+  let accessToken: string | null = auth.type === 'oauth2' && auth.accessTokenEnv ? process.env[auth.accessTokenEnv] || null : null
   let last = 0
 
   const shown = (url: URL) => {
     const u = new URL(url)
     if (queryAuth) u.searchParams.delete(queryAuth.name)
-    return u.toString()
+    return hide(u.toString())
   }
 
-  async function request(url: URL, extraHeaders: Record<string, string> = {}): Promise<{ body: Json; headers: Headers }> {
+  /** OAuth2: a new access token from tokenUrl, with the client id, secret and refresh token from .env. */
+  async function refresh(reason: string) {
+    const bodyEnv: Record<string, string> = auth.bodyEnv ?? {}
+    const refreshEnv = bodyEnv.refresh_token ?? null
+    if (refreshEnv && !opts.saveTokens) {
+      throw new Fatal(
+        `${reason}; a new one is issued for the refresh token in ${refreshEnv}, and many services (amoCRM among them) then accept only the new refresh token, so it must be saved to .env. Ask the user whether crmrails may update ${[auth.accessTokenEnv, refreshEnv].filter(Boolean).join(' and ')} in .env; after a yes run the same command with --save-tokens`,
+      )
+    }
+    const fields: Record<string, string> = { ...(auth.body ?? {}) }
+    for (const [k, name] of Object.entries(bodyEnv)) fields[k] = env(name)
+    const json = auth.format === 'json'
+    let res: Response | null = null
+    let lastError = ''
+    for (let attempt = 0; attempt <= retry.times && !res; attempt++) {
+      if (attempt > 0) await sleep(backoff(attempt - 1))
+      try {
+        const r = await fetch(fill(auth.tokenUrl), {
+          method: 'POST',
+          headers: { accept: 'application/json', 'content-type': json ? 'application/json' : 'application/x-www-form-urlencoded', 'user-agent': 'crmrails-import' },
+          body: json ? JSON.stringify(fields) : new URLSearchParams(fields).toString(),
+          signal: AbortSignal.timeout(retry.timeoutMs),
+        })
+        if (RETRY_STATUS.has(r.status)) lastError = `HTTP ${r.status}`
+        else res = r
+      } catch (e) {
+        lastError = `network error: ${(e as Error).message}`
+      }
+    }
+    if (!res) throw new Fatal(`the token endpoint ${hide(fill(auth.tokenUrl))} failed ${retry.times + 1} times (${lastError})`)
+    const text = await res.text()
+    let answer: Json = null
+    try {
+      answer = JSON.parse(text)
+    } catch {}
+    const token = answer?.access_token
+    if (!res.ok || typeof token !== 'string' || !token) {
+      throw new Fatal(
+        `the token endpoint ${auth.tokenUrl} answered HTTP ${res.status}${res.ok ? ' without access_token' : `: ${text.slice(0, 200)}`}; check ${Object.values(bodyEnv).join(', ')} in .env${refreshEnv ? ` (an expired or already used refresh token: the user authorizes the integration again in the service and puts the new one in ${refreshEnv})` : ''}`,
+      )
+    }
+    accessToken = token
+    stats.tokenRefreshes++
+    const updates: Record<string, string> = {}
+    if (auth.accessTokenEnv) updates[auth.accessTokenEnv] = token
+    if (refreshEnv && typeof answer.refresh_token === 'string' && answer.refresh_token && answer.refresh_token !== process.env[refreshEnv]) updates[refreshEnv] = answer.refresh_token
+    for (const [k, v] of Object.entries(updates)) process.env[k] = v
+    if (opts.saveTokens && Object.keys(updates).length) writeEnv(updates)
+  }
+
+  async function request(url: URL, init: { method?: string; body?: Json; headers?: Record<string, string> } = {}): Promise<{ body: Json; headers: Headers }> {
     if (url.host !== host) throw new Fatal(`the API sent a next link to another host (${url.host}); credentials are only sent to ${host}`)
     if (queryAuth && !url.searchParams.has(queryAuth.name)) url.searchParams.set(queryAuth.name, queryAuth.value)
+    const method = init.method ?? 'GET'
+    const payload = init.body === undefined ? undefined : JSON.stringify(init.body)
+    if (auth.type === 'oauth2' && !accessToken) await refresh(`no access token${auth.accessTokenEnv ? ` in ${auth.accessTokenEnv}` : ''}`)
+    let refreshed = false
     let lastError = ''
     for (let attempt = 0; attempt <= retry.times; attempt++) {
       if (attempt > 0) stats.retries++
@@ -331,11 +422,14 @@ function makeClient(cfg: Json) {
       if (wait > 0) await sleep(wait)
       last = Date.now()
       stats.requests++
+      const h: Record<string, string> = { ...headers, ...(init.headers ?? {}) }
+      if (accessToken) h.authorization = `Bearer ${accessToken}`
+      if (payload !== undefined) h['content-type'] = 'application/json'
       let res: Response
       try {
-        res = await fetch(url, { headers: { ...headers, ...extraHeaders }, signal: AbortSignal.timeout(retry.timeoutMs) })
+        res = await fetch(url, { method, headers: h, body: payload, signal: AbortSignal.timeout(retry.timeoutMs) })
       } catch (e) {
-        lastError = `network error: ${(e as Error).message}`
+        lastError = `network error: ${hide((e as Error).message)}`
         await sleep(backoff(attempt))
         continue
       }
@@ -344,13 +438,20 @@ function makeClient(cfg: Json) {
         try {
           return { body: text ? JSON.parse(text) : null, headers: res.headers }
         } catch {
-          throw new Fatal(`${shown(url)} did not answer JSON: ${text.slice(0, 120)}`)
+          throw new Fatal(`${shown(url)} did not answer JSON: ${hide(text.slice(0, 120))}`)
         }
       }
-      const text = (await res.text().catch(() => '')).slice(0, 200)
+      const text = hide((await res.text().catch(() => '')).slice(0, 200))
+      // An expired OAuth2 access token: get a new one once and ask again.
+      if (res.status === 401 && auth.type === 'oauth2' && !refreshed) {
+        refreshed = true
+        await refresh(`the access token was refused (HTTP 401 from ${shown(url)})`)
+        attempt--
+        continue
+      }
       if (!RETRY_STATUS.has(res.status)) {
         const hint = res.status === 401 || res.status === 403 ? `; check the key in .env and "auth" in the config` : res.status === 404 ? '; check "baseUrl" and "endpoint"' : ''
-        throw new Fatal(`HTTP ${res.status} from ${shown(url)}: ${text}${hint}`)
+        throw new Fatal(`HTTP ${res.status} from ${method === 'GET' ? '' : `${method} `}${shown(url)}: ${text}${hint}`)
       }
       if (res.status === 429) stats.rateLimited++
       lastError = `HTTP ${res.status}: ${text}`
@@ -363,7 +464,7 @@ function makeClient(cfg: Json) {
   function backoff(attempt: number) {
     return Math.min(retry.baseMs * 2 ** attempt, retry.maxMs) * (0.75 + Math.random() * 0.5)
   }
-  return { request, shown }
+  return { request, shown, fill, hide, unhide, base }
 }
 
 /** Retry-After in seconds or as an HTTP date → milliseconds. */
@@ -385,45 +486,98 @@ function linkNext(h: Headers): string | null {
   return null
 }
 
-async function* apiPages(cfg: Json, ent: Json, start: Position | null): AsyncGenerator<Page> {
-  const client = makeClient({ ...cfg, headers: { ...(cfg.headers ?? {}), ...(ent.headers ?? {}) }, rateLimit: ent.rateLimit ?? cfg.rateLimit, retry: { ...(cfg.retry ?? {}), ...(ent.retry ?? {}) } })
+/** Set a.b.c in an object, making the objects on the way. */
+function setPath(obj: Json, path: string, value: Json) {
+  const parts = path.split('.')
+  let cur = obj
+  for (const p of parts.slice(0, -1)) cur = isObjectLike(cur[p]) ? cur[p] : (cur[p] = {})
+  cur[parts[parts.length - 1]] = value
+}
+
+/** {parent} in the strings of a request body → the parent row's external id. */
+function withParent(v: Json, parent: string | null): Json {
+  if (parent === null) return v
+  if (typeof v === 'string') return v === '{parent}' ? parent : v.split('{parent}').join(parent)
+  if (Array.isArray(v)) return v.map((x) => withParent(x, parent))
+  if (isObjectLike(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withParent(x, parent)]))
+  return v
+}
+
+/** The pages of one list endpoint (GET or POST; the page, offset or cursor in the query or the body). */
+async function* listPages(client: Client, cfg: Json, ent: Json, start: Position | null, parent: string | null = null, prefix = ''): AsyncGenerator<Page> {
   const p = { style: 'none', ...(cfg.pagination ?? {}), ...(ent.pagination ?? {}) }
   const itemsPath: string | undefined = ent.items ?? p.items ?? cfg.items
-  const base = String(cfg.baseUrl).replace(/\/$/, '')
+  const method = String(ent.method ?? 'GET').toUpperCase()
+  const inBody = (p.in ?? (method === 'POST' ? 'body' : 'query')) === 'body'
+  const endpoint = client.fill(parent === null ? ent.endpoint : String(ent.endpoint).split('{parent}').join(encodeURIComponent(parent)))
   let pos: Position = start ?? (p.style === 'page' ? { page: p.start ?? 1 } : p.style === 'offset' ? { offset: 0 } : p.style === 'link' ? { url: null, n: 1 } : {})
   while (true) {
-    let url = new URL(base + ent.endpoint)
-    if (p.style === 'link' && pos.url) url = new URL(String(pos.url), base + '/')
+    let url = new URL(client.base + endpoint)
+    const body = method === 'POST' ? withParent(structuredClone(ent.body ?? {}), parent) : undefined
+    const put = (k: string, v: Json) => (inBody ? setPath(body, k, v) : url.searchParams.set(k, String(v)))
+    if (p.style === 'link' && pos.url) url = new URL(client.unhide(String(pos.url)), client.base + '/')
     else {
-      for (const [k, v] of Object.entries(ent.query ?? {})) url.searchParams.set(k, String(v))
-      if (p.size && p.sizeParam) url.searchParams.set(p.sizeParam, String(p.size))
-      if (p.style === 'page') url.searchParams.set(p.param ?? 'page', String(pos.page))
-      if (p.style === 'offset') url.searchParams.set(p.param ?? 'offset', String(pos.offset))
-      if (p.style === 'cursor' && pos.cursor) url.searchParams.set(p.param ?? 'cursor', String(pos.cursor))
+      for (const [k, v] of Object.entries(ent.query ?? {})) url.searchParams.set(k, String(withParent(v, parent)))
+      if (p.size && p.sizeParam) put(p.sizeParam, p.size)
+      if (p.style === 'page') put(p.param ?? 'page', Number(pos.page))
+      if (p.style === 'offset') put(p.param ?? 'offset', Number(pos.offset))
+      if (p.style === 'cursor' && pos.cursor !== undefined) put(p.param ?? 'cursor', pos.cursor)
     }
-    const label = p.style === 'page' ? `page ${pos.page}` : p.style === 'offset' ? `offset ${pos.offset}` : p.style === 'cursor' ? `cursor ${pos.cursor ?? '(first)'}` : p.style === 'link' ? `page ${pos.n}` : 'the only page'
+    const label = prefix + (p.style === 'page' ? `page ${pos.page}` : p.style === 'offset' ? `offset ${pos.offset}` : p.style === 'cursor' ? `cursor ${pos.cursor ?? '(first)'}` : p.style === 'link' ? `page ${pos.n}` : 'the only page')
     current = label
-    const { body, headers } = await client.request(url)
-    const items = itemsPath ? get(body, itemsPath) : body
+    const { body: answer, headers } = await client.request(url, { method, body })
+    const items = itemsPath ? get(answer, itemsPath) : answer
     if (!Array.isArray(items)) {
-      const keys = isObjectLike(body) ? Object.keys(body).slice(0, 10).join(', ') : typeof body
+      // An empty answer (HTTP 204 after the last page) and an absent per-parent list (a deal without comments) are empty pages.
+      if (answer === null || (parent !== null && (items === undefined || items === null))) {
+        yield { rows: [], label, next: null, absent: answer === null ? '' : Object.keys(answer).slice(0, 10).join(', ') }
+        return
+      }
+      const keys = isObjectLike(answer) ? Object.keys(answer).slice(0, 10).join(', ') : typeof answer
       throw new Fatal(`${label}: no list ${itemsPath ? `at "${itemsPath}"` : 'at the top of the answer'} (answer has: ${keys}); set "items" in the config to the path of the list`)
     }
     let next: Position | null = null
     if (p.style === 'page' && items.length && !(p.size && items.length < p.size)) next = { page: Number(pos.page) + 1 }
     if (p.style === 'offset' && items.length && !(p.size && items.length < p.size)) next = { offset: Number(pos.offset) + items.length }
     if (p.style === 'cursor') {
-      const c = get(body, p.next)
+      const c = get(answer, p.next)
       if (c !== undefined && c !== null && c !== '' && c !== false) next = { cursor: c }
     }
     if (p.style === 'link') {
-      const n = p.next === 'header' ? linkNext(headers) : get(body, p.next)
-      if (n) next = { url: String(n), n: Number(pos.n) + 1 }
+      const n = p.next === 'header' ? linkNext(headers) : get(answer, p.next)
+      // Saved to the state file: a token in the link stays out of it.
+      if (n) {
+        const u = new URL(String(n), client.base + '/')
+        if (cfg.auth?.type === 'query') u.searchParams.delete(cfg.auth.name)
+        next = { url: client.hide(u.toString()), n: Number(pos.n) + 1 }
+      }
     }
     yield { rows: items, label, next }
     if (!next) return
     pos = next
   }
+}
+
+/** An entity's pages; with "forEach" one list per imported parent row, each row carrying the parent's id as $parent. */
+async function* apiPages(client: Client, cfg: Json, ent: Json, start: Position | null, parents: string[] | null): AsyncGenerator<Page> {
+  if (!parents) return yield* listPages(client, cfg, ent, start)
+  const from = start?.parent !== undefined ? parents.indexOf(String(start.parent)) : 0
+  // A wrong "items" path would read every parent as empty: stop when no answer had the list at all.
+  let found = 0
+  let absent = ''
+  for (let i = Math.max(0, from); i < parents.length; i++) {
+    const inner = i === from && start?.inner ? (start.inner as Position) : null
+    for await (const page of listPages(client, cfg, ent, inner, parents[i], `${ent.forEach} ${parents[i]}, `)) {
+      if (page.absent === undefined) found++
+      else absent = page.absent
+      yield {
+        ...page,
+        rows: page.rows.map((r) => (isObjectLike(r) ? { ...r, $parent: parents[i] } : r)),
+        next: page.next ? { parent: parents[i], inner: page.next, label: page.label } : i + 1 < parents.length ? { parent: parents[i + 1] } : null,
+      }
+    }
+  }
+  if (!found && absent) throw new Fatal(`no answer had a list ${ent.items ? `at "${ent.items}"` : 'at the top'} (an answer has: ${absent}); set "items" to the path of the list`)
 }
 
 // ---------------------------------------------------------------------------- database
@@ -488,7 +642,16 @@ async function main() {
   // The source rows (files are read whole; APIs page by page).
   const fileSource = opts.mode === 'file'
   const from = fileSource ? `file ${cfg.file}` : `api ${String(cfg.baseUrl).replace(/\/$/, '')}${ent.endpoint}`
-  const pages = fileSource ? filePages(cfg, opts.state?.next ?? null) : apiPages(cfg, ent, opts.state?.next ?? null)
+  const api = fileSource ? null : makeClient({ ...cfg, headers: { ...(cfg.headers ?? {}), ...(ent.headers ?? {}) }, rateLimit: ent.rateLimit ?? cfg.rateLimit, retry: { ...(cfg.retry ?? {}), ...(ent.retry ?? {}) } })
+  // "forEach": one list per row of an imported parent table (comments of each deal), by the parent's external id.
+  let parents: string[] | null = null
+  if (ent.forEach) {
+    if (fileSource) throw new Fatal('"forEach" is for APIs; a file already has every row')
+    const { table: pt } = tableOf(ent.forEach)
+    parents = db.select({ ext: pt.externalId }).from(pt).where(and(eq(pt.externalSource, source), inOrg(pt))).orderBy(asc(pt.id)).all().map((r: Json) => String(r.ext))
+    if (!parents.length) throw new Fatal(`no ${ent.forEach} imported from ${source} yet: import ${ent.forEach} first, then ${opts.entity}`)
+  }
+  const pages = fileSource ? filePages(cfg, opts.state?.next ?? null) : apiPages(api!, cfg, ent, opts.state?.next ?? null, parents)
 
   const SKIP = new Set(['id', 'externalSource', 'externalId', 'ownerId', 'createdBy', 'createdAt', 'updatedAt', 'orgId'])
   let fields: Record<string, Spec> | null = ent.fields ?? null
@@ -526,6 +689,64 @@ async function main() {
       if (typeof spec === 'object' && spec.ref) tableOf(spec.ref)
     }
   }
+
+  // Owner per row: the source's responsible user → the app user with the same e-mail ("users" map, "users": "email",
+  // or "usersFrom" the source's user list). Unmapped owners fall back to --owner (or the first admin) and are reported.
+  const ownerSpec: Json = ownerKey && isObjectLike(ent.fields?.[ownerKey]) ? ent.fields[ownerKey] : null
+  if (ent.fields && !ownerKey && Object.values<Json>(ent.fields).some((f) => isObjectLike(f) && (f.users !== undefined || f.usersFrom !== undefined))) throw new Fatal(`${opts.entity} has no owner column (it is shared): remove the owner mapping`)
+  if (ownerKey && ent.fields?.[ownerKey] !== undefined && !(ownerSpec && (ownerSpec.users !== undefined || ownerSpec.usersFrom !== undefined))) throw new Fatal(`"${ownerKey}" holds a user of this app: map the source's users with "users" or "usersFrom", e.g. "${ownerKey}": { "path": "responsible_user_id", "users": { "123": "anna@firm.ru" } }`)
+  const owners = { mapped: 0, fallback: 0, fromLink: 0, unmapped: [] as { source: string; email?: string; reason: string; rows: number }[], ...(opts.state as Json)?.owners }
+  let sourceEmails: Map<string, string> | null = null
+  if (ownerSpec?.usersFrom) {
+    const uf = ownerSpec.usersFrom
+    sourceEmails = new Map()
+    const usersClient = makeClient({ ...cfg, headers: { ...(cfg.headers ?? {}), ...(uf.headers ?? {}) } })
+    for await (const page of listPages(usersClient, cfg, uf, null, null, 'source users, ')) {
+      for (const u of page.rows) {
+        const id = get(u, uf.id ?? 'id')
+        const email = get(u, uf.email ?? 'email')
+        if (id != null && typeof email === 'string' && email.includes('@')) sourceEmails.set(String(id), email)
+      }
+    }
+  }
+  const appUsers = new Map<string, number | null>()
+  const appUser = (email: string) => {
+    const e = email.trim().toLowerCase()
+    if (!appUsers.has(e)) appUsers.set(e, db.select({ id: users.id }).from(users).where(and(eq(users.email, e), tenant ? sameOrg(users.orgId) : undefined)).get()?.id ?? null)
+    return appUsers.get(e)!
+  }
+  function ownerOf(raw: Json): { id: number } | { miss: { source: string; email?: string; reason: string } } {
+    const { users: map, usersFrom, ...spec } = ownerSpec
+    const v = valueOf(raw, spec, ownerKey!)
+    if (v === undefined || v === null || v === '') return { miss: { source: '(empty)', reason: `no value at "${spec.path}"` } }
+    const key = String(v)
+    const email = map === 'email' ? key : isObjectLike(map) && key in map ? map[key] : sourceEmails?.get(key)
+    if (!email) return { miss: { source: key, reason: isObjectLike(map) && !sourceEmails ? 'not in "users"' : 'no e-mail for this user in the source' } }
+    const id = appUser(email)
+    return id ? { id } : { miss: { source: key, email, reason: 'no user with this e-mail in the app: add the user, then import again' } }
+  }
+  function noteMiss(m: { source: string; email?: string; reason: string }) {
+    const seen = owners.unmapped.find((x: Json) => x.source === m.source)
+    if (seen) seen.rows++
+    else if (owners.unmapped.length < MAX_REJECTS) owners.unmapped.push({ ...m, rows: 1 })
+  }
+  // Without a mapping a child row belongs to the owner of the row it links to, as in the app (crmrails.json ownerFrom).
+  const appConfig = existsSync(join(root, 'crmrails.json')) ? JSON.parse(readFileSync(join(root, 'crmrails.json'), 'utf8')) : {}
+  const ownerFromKey: string | null = !ownerSpec && ownerKey === 'ownerId' ? (appConfig.entities?.[opts.entity]?.ownerFrom ?? null) : null
+  const linkOwners = new Map<string, number | null>()
+  function linkedOwner(id: number): number | null {
+    const spec: Json = ent.fields?.[ownerFromKey!]
+    if (!isObjectLike(spec) || !spec.ref) return null
+    const k = `${spec.ref}\u0000${id}`
+    if (!linkOwners.has(k)) {
+      const { table: t, cols: c } = tableOf(spec.ref)
+      linkOwners.set(k, c.ownerId ? (db.select({ o: t.ownerId }).from(t).where(eq(t.id, id)).get()?.o ?? null) : null)
+    }
+    return linkOwners.get(k)!
+  }
+  // "opening": one row per item of a stock or debt snapshot, stored as opening:<id>; a second run replaces it.
+  const opening = ent.opening === true
+  const seenOpening = new Set<string>()
 
   const refCache = new Map<string, number | null>()
   function refId(spec: Json, value: Json, field: string): number | null {
@@ -571,23 +792,44 @@ async function main() {
   const dryCreated = new Set<string>()
 
   /** One source row → created | updated | unchanged; throws with the reason to reject it. */
-  function upsert(raw: Json): { result: keyof Counts; ext: string } {
-    const extRaw = get(raw, idPath!)
+  type Owner = { by: 'mapped' | 'fallback' | 'fromLink'; miss?: { source: string; email?: string; reason: string } } | null
+  function upsert(raw: Json): { result: keyof Counts; ext: string; owner: Owner } {
+    // "id" is a path, or a template when one id is not unique ("{item}/{store}").
+    const extRaw = idPath!.includes('{') ? valueOf(raw, { template: idPath! }, 'id') : get(raw, idPath!)
     if (extRaw === undefined || extRaw === null || extRaw === '') throw Object.assign(new Error(`no id at "${idPath}"`), { ext: null })
-    const ext = String(extRaw)
+    const ext = (opening ? 'opening:' : '') + String(extRaw)
     try {
+      if (opening && seenOpening.has(ext)) throw new Error(`a second opening row for ${extRaw} in this snapshot; make "id" unique per row, e.g. "{item.id}/{store.id}"`)
       const values: Record<string, Json> = {}
       for (const [key, spec] of Object.entries(fields!)) {
+        if (key === ownerKey && ownerSpec) continue
         const v = valueOf(raw, spec, key)
         values[key] = typeof spec === 'object' && spec.ref ? refId(spec, v, key) : coerce(key, v)
       }
+      let owner: Owner = null
+      let rowOwner = ownerId
+      if (ownerSpec) {
+        const o = ownerOf(raw)
+        if ('id' in o) {
+          rowOwner = o.id
+          owner = { by: 'mapped' }
+        } else owner = { by: 'fallback', miss: o.miss }
+      } else if (ownerFromKey && typeof values[ownerFromKey] === 'number') {
+        const o = linkedOwner(values[ownerFromKey])
+        if (o !== null) {
+          rowOwner = o
+          owner = { by: 'fromLink' }
+        }
+      }
       const existing = db.select().from(table).where(and(eq(cols.externalSource, source), eq(cols.externalId, ext), inOrg(table))).get()
       if (existing) {
-        const changes = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== undefined && !same(existing[k], v)))
-        if (!Object.keys(changes).length) return { result: 'unchanged', ext }
+        const changes: Record<string, Json> = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== undefined && !same(existing[k], v)))
+        // A mapped owner follows the source; a fallback never takes a row from the owner it has.
+        if (ownerKey && (owner?.by === 'mapped' || (owner?.by === 'fromLink' && ownerFromKey! in changes)) && existing[ownerKey] !== rowOwner) changes[ownerKey] = rowOwner
+        if (!Object.keys(changes).length) return { result: 'unchanged', ext, owner }
         for (const [k, v] of Object.entries(changes)) if (v === null && cols[k].notNull) throw new Error(`${k} is required but empty in the source`)
         db.update(table).set(changes).where(eq(cols.id, existing.id)).run()
-        return { result: 'updated', ext }
+        return { result: 'updated', ext, owner }
       }
       for (const [key, col] of Object.entries<Json>(cols)) {
         if (!col.notNull || col.hasDefault || col.primary || key === ownerKey || key === 'orgId' || key === 'externalSource' || key === 'externalId') continue
@@ -596,12 +838,12 @@ async function main() {
       const row: Record<string, Json> = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined))
       row.externalSource = source
       row.externalId = ext
-      if (ownerKey) row[ownerKey] = ownerId
+      if (ownerKey) row[ownerKey] = rowOwner
       if (orgId !== null) row.orgId = orgId
       db.insert(table).values(row).run()
-      if (opts.dryRun && dryCreated.has(ext)) return { result: 'updated', ext }
+      if (opts.dryRun && dryCreated.has(ext)) return { result: 'updated', ext, owner }
       if (opts.dryRun) dryCreated.add(ext)
-      return { result: 'created', ext }
+      return { result: 'created', ext, owner }
     } catch (e) {
       throw Object.assign(e as Error, { ext })
     }
@@ -625,7 +867,11 @@ async function main() {
         page.rows.forEach((raw, i) => {
           sqlite.exec('SAVEPOINT row')
           try {
-            counts[upsert(raw).result]++
+            const r = upsert(raw)
+            counts[r.result]++
+            if (opening) seenOpening.add(r.ext)
+            if (r.owner) owners[r.owner.by]++
+            if (r.owner?.miss) noteMiss(r.owner.miss)
             sqlite.exec('RELEASE row')
           } catch (e) {
             sqlite.exec('ROLLBACK TO row')
@@ -647,22 +893,37 @@ async function main() {
         if (counts.created + counts.updated > before.created + before.updated) written = true
         if (page.next) {
           mkdirSync(dirname(opts.statePath), { recursive: true })
-          writeFileSync(opts.statePath, JSON.stringify({ ...opts.stateBase, next: page.next, label: labelOfNext(page), counts, pages: stats.pages, rejects }, null, 2))
+          writeFileSync(opts.statePath, JSON.stringify({ ...opts.stateBase, next: page.next, label: labelOfNext(page), counts, pages: stats.pages, rejects, owners }, null, 2))
         }
       }
       console.error(`${opts.entity}: ${page.label}: ${page.rows.length} rows (${opts.dryRun ? 'would create' : 'created'} ${counts.created}, ${opts.dryRun ? 'would update' : 'updated'} ${counts.updated}, unchanged ${counts.unchanged}, rejected ${counts.rejected} so far)`)
     }
   } catch (e) {
     if (!(e instanceof Fatal) && !(e instanceof TypeError) && !(e instanceof SyntaxError)) throw e
-    return finish({ ok: false, error: (e as Error).message, stoppedAt: current }, counts, rejects, from, source, resumedFrom, ignored)
+    return finish({ ok: false, error: (e as Error).message, stoppedAt: current }, counts, rejects, from, source, resumedFrom, ignored, extra())
   }
   if (!opts.dryRun) rmSync(opts.statePath, { force: true })
-  return finish({ ok: true }, counts, rejects, from, source, resumedFrom, ignored)
+  return finish({ ok: true }, counts, rejects, from, source, resumedFrom, ignored, extra())
+
+  /** What the report says about owners and opening rows. */
+  function extra(): Record<string, unknown> {
+    const out: Record<string, unknown> = {}
+    if (ownerSpec) {
+      const fallbackTo = ownerId === null ? null : db.select({ email: users.email }).from(users).where(eq(users.id, ownerId)).get()?.email
+      out.owners = { mapped: owners.mapped, fallback: owners.fallback, ...(owners.fallback ? { fallbackTo } : {}), unmapped: owners.unmapped }
+    } else if (owners.fromLink) out.owners = { fromLink: owners.fromLink }
+    if (opening) out.opening = true
+    return out
+  }
 }
 
 /** What the next page is called, for "continues from …". */
 function labelOfNext(page: Page): string {
   const n = page.next!
+  if ('parent' in n) {
+    const each = `${opts.config.entities[opts.entity].forEach} ${n.parent}`
+    return n.inner ? `${each}, ${labelOfNext({ ...page, next: n.inner as Position })}` : each
+  }
   if ('page' in n) return `page ${n.page}`
   if ('offset' in n) return `offset ${n.offset}`
   if ('cursor' in n) return `cursor ${n.cursor}`
@@ -671,9 +932,10 @@ function labelOfNext(page: Page): string {
   return 'the next page'
 }
 
-function finish(head: Record<string, unknown>, counts: Counts, rejects: Reject[], from: string, source: string, resumedFrom: string | null, ignored: string[]) {
+function finish(head: Record<string, unknown>, counts: Counts, rejects: Reject[], from: string, source: string, resumedFrom: string | null, ignored: string[], extra: Record<string, unknown> = {}) {
   const out = {
     ...head,
+    ...extra,
     dryRun: opts.dryRun,
     entity: opts.entity,
     source,
@@ -682,6 +944,7 @@ function finish(head: Record<string, unknown>, counts: Counts, rejects: Reject[]
     ...stats,
     resumedFrom,
     written,
+    ...(envUpdated.length ? { envUpdated } : {}),
     ...(ignored.length ? { ignoredColumns: ignored } : {}),
     rejects,
   }
@@ -690,5 +953,5 @@ function finish(head: Record<string, unknown>, counts: Counts, rejects: Reject[]
 
 main().catch((e) => {
   const fatal = e instanceof Fatal
-  console.log(MARK + JSON.stringify({ ok: false, error: fatal ? e.message : `${e?.stack ?? e}`, dryRun: opts.dryRun, entity: opts.entity, written, rejects: [] }))
+  console.log(MARK + JSON.stringify({ ok: false, error: fatal ? e.message : `${e?.stack ?? e}`, dryRun: opts.dryRun, entity: opts.entity, written, ...(envUpdated.length ? { envUpdated } : {}), rejects: [] }))
 })

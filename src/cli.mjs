@@ -35,8 +35,9 @@ Usage:
   crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]
                                      working hours, free slots, no double booking (409), APP_TZ; staff schedule + public booking page
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
-  crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>]
+  crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>] [--save-tokens]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
+  crmrails import --init <service>   copy an example config (amocrm, bitrix24, moysklad, pyrus, yclients) to imports/
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
   crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
   crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's
