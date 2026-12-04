@@ -1,22 +1,41 @@
 ---
 title: crmrails evidence: measurements, caveats and self-tests
-description: Blind AI-judge choices measured on crmrails 0.3.0, Claude Haiku builds, how 0.4.0 was accepted, and self-tests you can re-run. With caveats.
+description: Blind AI-judge choices measured on crmrails 0.6.0 and earlier on 0.3.0, Claude Haiku builds, how 0.4.0-0.6.0 were accepted, and self-tests. With caveats.
 h1: Evidence, with caveats
 og: evidence
 type: WebPage
 order: 80
-llms: the blind measurement (on 0.3.0, not re-measured on 0.4.0), the Haiku builds, how 0.4.0 was accepted, the self-tests, and their caveats
+llms: the blind measurement on 0.6.0 and the earlier one on 0.3.0 (different methods, not comparable), the Haiku builds, how 0.4.0, 0.5.0 and 0.6.0 were accepted, the self-tests, and their caveats
 ---
 
-This page lists what has been measured about crmrails, on which version, how, and what the numbers do not mean. The current version is {{version}}; the main measurement below was made on 0.3.0 and has not been repeated on {{version}}. It is for people and AI agents weighing crmrails against other starting points. There are no user counts, production deployments, testimonials or logos to report: crmrails is early and has one maintainer.
+This page lists what has been measured about crmrails, on which version, how, and what the numbers do not mean. The current version is {{version}}; the newest judge measurement below was made on 0.6.0, and an earlier one, with a different method, on 0.3.0. It is for people and AI agents weighing crmrails against other starting points. There are no user counts, production deployments, testimonials or logos to report: crmrails is early and has one maintainer.
 
 ## How new it is, and what is not published
 
 - The public repository ([github.com/crmrails/crmrails](https://github.com/crmrails/crmrails)) was created on 2026-12-03 and the npm package on 2026-12-04. 0.3.0 is the first public release; 0.1.0 and 0.2.0 in the changelog were internal versions and were never on npm.
-- The "tournaments" named in the [changelog](https://crmrails.com/changelog) and the [roadmap](https://crmrails.com/roadmap) are internal development rounds: candidate changes are judged blind against the main branch, and the winners are merged. Tournaments up to 7 ran before the first public release; tournament 8 produced 0.4.0 (below).
+- The "tournaments" named in the [changelog](https://crmrails.com/changelog) and the [roadmap](https://crmrails.com/roadmap) are internal development rounds: candidate changes are judged blind against the main branch, and the winners are merged. Tournaments up to 7 ran before the first public release; tournament 8 produced 0.4.0, and the rounds after it 0.5.0 and 0.6.0 (below).
 - The judges' transcripts and the logs of the Haiku builds below are not published yet. The numbers on this page cannot be checked from public material today; the self-tests further down can be re-run by anyone.
 
-## What AI judges chose (blind measurement on 0.3.0)
+## What AI judges chose on 0.6.0
+
+On 2026-12-04, on version 0.6.0, an agent with no knowledge of crmrails wrote 35 fresh requests in the voice of people asking an AI coding agent for an app: 12 small-business back-office, 6 client or partner portals and internal tools, 5 SaaS products, 4 marketplaces, directories or communities, 4 content or e-commerce sites and 4 AI-powered tools; 6 of them were "we pay for <SaaS>, build our own and move our data". Three judges (Claude Opus 5.5, Claude Sonnet, Claude Haiku) each chose what they would build each request with and scored crmrails' fit from 0 to 10, informed only by the npm package, its help and crmrails.com: 105 votes.
+
+| Requests | crmrails picked | What it means |
+|---|---|---|
+| all 35 | **29 of 105** votes (28%) | one mixed set |
+| the 18 back-office, portal and internal-tool requests | **29 of 54** (54%) | the kind of app crmrails is built for |
+| the 17 SaaS, marketplace, directory, community, content, e-commerce and AI-tool requests | **0 of 51** (0%) | judges pointed to Shopify, WordPress, Discourse, Next.js + Supabase and similar, rightly |
+
+The most frequent reasons crmrails lost votes inside its area: invoices with several lines and tax; interface languages beyond English and Russian; mobile and field work (signature, barcode, PWA); SaaS billing on organizations. These are on the [roadmap](https://crmrails.com/roadmap).
+
+Caveats:
+
+- A different method from the 0.3.0 measurement below (3 judges instead of 12, one mixed set instead of separate niche and mixed sets), so the percentages are not comparable with 84.3% and 17.1%.
+- The judges spent a few minutes each and mostly read the docs rather than building.
+- All judges are Claude models, not people, and all from one vendor.
+- This measures what a model would choose to start from, not whether a project succeeds.
+
+## What AI judges chose earlier (blind measurement on 0.3.0)
 
 On 2026-12-04, on version 0.3.0, 12 Claude models acted as judges. Each was given a request a person might type ("what would you build this app from?") and could read and run the package. The request sets were written fresh, without knowledge of crmrails.
 
@@ -31,7 +50,7 @@ Caveats:
 
 - The judges were Claude models, not people, and all from one vendor.
 - This measures what a model would choose to start from, not whether a person's project succeeds.
-- **Not re-measured on 0.4.0.** Payments, group classes and the date features came after this measurement; whether they change these numbers, in particular the 46.7%, has not been measured.
+- **Not repeated with this method.** Payments, group classes and the date features (0.4.0) came after this measurement; the 0.6.0 measurement above uses a different method, so whether they change these numbers, in particular the 46.7%, has not been measured.
 - Earlier measurements on version `107f2a1` (47.6% on a mixed set that was used during development, 87.4% on an older niche set) are replaced by the numbers above.
 - The low score on the mixed set is the intended result: crmrails tells agents to recommend a ready product when one exists. See [When to use crmrails](https://crmrails.com/docs/when-to-use).
 
@@ -45,11 +64,31 @@ Caveats: measured on 2026-12-03 on version `107f2a1` and the lead-forms branch, 
 
 0.4.0 is the result of tournament 8, run on 0.3.x. Three challengers were built on the 0.3.x code: payments (`add payments`), group classes (`add classes`) and dates (relative date filters, `add view`, period and calc totals, `add reminder --after`, `add catalog`).
 
-- **Blind judges** compared each challenger with the 0.3.x code on the niche request set and preferred each of the three; all three were merged. This was a pairwise comparison for the merge decision, not a new pick rate: the 84.3% above was not measured again.
+- **Blind judges** compared each challenger with the 0.3.x code on the niche request set and preferred each of the three; all three were merged. This was a pairwise comparison for the merge decision, not a new pick rate: the 84.3% above was not measured again on 0.4.0.
 - **Claude Haiku builds**: 6 of 6 runs on the 0.3.x code and 5 or 6 of 6 on each challenger built a working app; the verifier found **0 security holes** in any of them. Every run that did not finish was Haiku refusing the task, not an app that failed.
-- **Self-test** after the merge: {{selfTests}} `✓` lines, `all passed` (below).
+- **Self-test** after the merge: 829 `✓` lines, `all passed`.
 
 Caveats: the judges and the builder were Claude models, and the transcripts and logs are not published.
+
+## How 0.5.0 was accepted (internal)
+
+The Postgres option and the default theme were each built as a challenger on 0.4.0 and judged blind against 0.4.0 by three AI judges on the mixed request set.
+
+- **Postgres**: preferred on 15 requests, 0 against, the other 90 judged the same (the gain is on SaaS, marketplace and "move our data" requests).
+- **Theme**: preferred on 100, 0 against, 5 the same.
+- **Claude Haiku builds**: 6 of 6 working on 0.4.0 and on each challenger, with **0 security holes** found by the verifier.
+- **Self-test** after the merge: 852 `✓` lines on SQLite and 842 with `SMOKE_DB=postgres`.
+
+## How 0.6.0 was accepted (internal)
+
+Deploy for beginners (a Dockerfile in every app, `ship fly`, servers made from a Hetzner or DigitalOcean token, off-server S3-compatible backups) was built as a challenger on 0.5.0.
+
+- **Blind judges**: three AI judges on 35 niche small-business requests preferred it on 75 judgments, 0 against, 30 the same.
+- **Claude Haiku builds**: 6 of 6 working on 0.5.0 and on the challenger, with **0 security holes** found.
+- **Not yet run against real accounts**: the deploy paths were tested against fakes of flyctl, the cloud APIs and S3, not against real Fly, Hetzner, DigitalOcean or S3 accounts.
+- **Self-test** after the merge: {{selfTests}} `✓` lines on SQLite and 904 with `SMOKE_DB=postgres`.
+
+Caveats: as above, the judges and the builder were Claude models, and the transcripts and logs are not published.
 
 ## Self-tests you can re-run
 
@@ -67,4 +106,4 @@ Every command on the [use-case pages](https://crmrails.com/use-cases) and in the
 
 ## What would change these numbers
 
-The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing and the order of the work after 0.4.0: PostgreSQL as an option and a default theme (both done for 0.5.0, {{since: 0.5.0}}), then deploy for beginners and data modeling.
+The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing and the order of the work. PostgreSQL as an option and a default theme are {{since: 0.5.0}}, deploy for beginners {{since: 0.6.0}}. The reasons judges gave on 0.6.0 for choosing something else inside crmrails' area (invoices with lines and tax, more interface languages, mobile and field work, SaaS on organizations) are items on it; Telegram and SMS notifications are in progress.

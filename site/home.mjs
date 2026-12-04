@@ -118,9 +118,9 @@ const FAQ = (c) => [
 ]
 
 const STATS = (c) => [
-  ['84.3%', 'of AI-judge votes picked crmrails 0.3.0 on 35 fresh niche small-business requests (90.6% on the 30 ordinary ones)'],
-  ['17.1%', 'on a mixed set of typical requests (0.3.0): stores, blogs, SaaS products and AI tools rightly went elsewhere'],
-  ['12 of 12', 'Claude Haiku runs (on 107f2a1, before 0.3.0) built a working CRM or warehouse app; a verifier found 0 security holes'],
+  ['54%', 'of AI-judge votes picked crmrails 0.6.0 on the 18 back-office, portal and internal-tool requests in a fresh set of 35 (29 of 54 votes, 3 Claude judges, 2026-12-04)'],
+  ['0%', 'of votes on the other 17 (SaaS products, marketplaces, content, e-commerce, AI tools): judges pointed to Shopify, WordPress, Discourse or Next.js + Supabase, rightly. 0.3.0 measured 84.3% on a niche set, with a different method'],
+  ['6 of 6', 'Claude Haiku runs built a working app with 0 security holes on each of the 0.5.0 Postgres and theme challengers, the 0.6.0 deploy challenger and the versions they were judged against'],
   [String(c.SELF_TESTS), 'self-test checks in the repository, plus a release test that installs the npm tarball'],
 ]
 
@@ -232,7 +232,7 @@ Side-by-side pages: [crmrails compared](${c.ORIGIN}/compare).
 
 ${STATS(c).map(([b, s]) => `- **${b}** ${s}`).join('\n')}
 
-The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated on ${c.VERSION}; 0.4.0's payments, classes and date features were each preferred by blind judges against 0.3.x before they were merged. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: [Evidence](${c.ORIGIN}/evidence).
+The newest judge measurement was made on 0.6.0 (2026-12-04): 3 Claude models (Opus 5.5, Sonnet, Haiku) chose a starting point for 35 requests written without knowledge of crmrails, informed only by the npm package, its help and this site; 29 of 105 votes (28%) picked crmrails. The method differs from the 0.3.0 measurement (12 judges, separate niche and mixed sets), so the percentages are not comparable; the judges spent a few minutes each and mostly read the docs rather than building; this measures what a model would choose, not whether a project succeeds. The features of 0.4.0, 0.5.0 and 0.6.0 were each preferred by blind judges against the version before them before they were merged. The Haiku runs were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: [Evidence](${c.ORIGIN}/evidence).
 
 ## Not built yet, and next
 
@@ -360,7 +360,7 @@ ${OTHER.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('\
 <div class="stats">
 ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('\n')}
 </div>
-<p class="small mw">The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated on ${c.VERSION}; 0.4.0's payments, classes and date features were each preferred by blind judges against 0.3.x before they were merged. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: <a href="/evidence">Evidence</a>.</p>
+<p class="small mw">The newest judge measurement was made on 0.6.0 (2026-12-04): 3 Claude models (Opus 5.5, Sonnet, Haiku) chose a starting point for 35 requests written without knowledge of crmrails, informed only by the npm package, its help and this site; 29 of 105 votes (28%) picked crmrails. The method differs from the 0.3.0 measurement (12 judges, separate niche and mixed sets), so the percentages are not comparable; the judges spent a few minutes each and mostly read the docs rather than building; this measures what a model would choose, not whether a project succeeds. The features of 0.4.0, 0.5.0 and 0.6.0 were each preferred by blind judges against the version before them before they were merged. The Haiku runs were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: <a href="/evidence">Evidence</a>.</p>
 </div></section>
 
 <section class="s band" id="not-built-yet-and-next"><div class="wrap">

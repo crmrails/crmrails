@@ -1,6 +1,6 @@
 ---
 title: Upgrading crmrails: what changes in an existing app
-description: Upgrading crmrails changes the CLI, generators and check, not your generated code. From 0.3.0 to 0.4.0, and how to read Changed notes.
+description: Upgrading crmrails changes the CLI, generators and check, not your generated code. From 0.3.0 up to 0.6.0, and how to read Changed notes.
 h1: Upgrading
 order: 12
 llms: what an upgrade changes and how to read **Changed:** notes
@@ -51,7 +51,18 @@ What to expect in an app made with 0.3.0:
 - **A stricter check.** The 0.4.0 probe plants rows dated in the past and the future (so a hand-written "overdue" route without the owner filter is caught) and treats a staff GET that hands manager B a row with manager A's `ownerId` as a leak even when the table has no text column. A hand-written route that passed 0.3.0 can fail now: that is a real leak, fix it like any error.
 - The app's `AGENTS.md` is not rewritten by an upgrade. A new app made with 0.4.0 has a line for `add view` and `add classes` and points to the `payments` and `public` (catalogs) recipes; in an older app, point the agent at `bunx crmrails help payments` (and `classes`, `lists`, `public`) or copy the lines over.
 
-## The default theme (0.5.0)
+## From 0.4.0 to 0.5.0
+
+```bash
+bun add -d crmrails@0.5.0
+bunx crmrails --version      # 0.5.0
+bunx crmrails check
+bunx crmrails try
+```
+
+The 0.5.0 section of the changelog has **no Changed: lines**. Two things touch an existing app: the default theme arrives with the next generator run or `bunx crmrails theme`, and moving to Postgres is optional.
+
+### The default theme
 
 Release 0.5.0 ({{since: 0.5.0}}) changes the look of every page and, unlike earlier upgrades, touches files in `app/ui/` of an existing app. Nothing happens until you run a generator or `bunx crmrails theme`; then crmrails:
 
@@ -62,9 +73,25 @@ Release 0.5.0 ({{since: 0.5.0}}) changes the look of every page and, unlike earl
 
 Pages generated before keep their markup; their class names (`card`, `btn`, `kanban`, `calendar-day`…) are styled in the new look. Run `bunx crmrails snapshot` first if you want an easy way back, then `check` and `try` as usual. Recipe: [Theme](https://crmrails.com/docs/recipes/theme); the options: [Theming](https://crmrails.com/docs/theming).
 
-## Moving to Postgres (0.5.0)
+### Moving to Postgres (optional)
 
 An app made with SQLite stays on SQLite after an upgrade; nothing about its database changes. To move it, `bunx crmrails db --to postgres [--url postgres://…]` (0.5.0) rewrites the code for Postgres and copies every row in one transaction; `data.db` is left as it was, and `bunx crmrails undo --code` puts the SQLite code back. Apps with frozen packs stay on SQLite. Then `check`, `try`, and on the server `DATABASE_URL` in `.env.production` before `ship`. Recipe: [Database](https://crmrails.com/docs/recipes/database).
+
+## From 0.5.0 to 0.6.0
+
+```bash
+bun add -d crmrails@0.6.0
+bunx crmrails --version      # 0.6.0
+bunx crmrails check
+bunx crmrails try
+```
+
+The 0.6.0 section of the changelog has **no Changed: lines**. What to expect in an app made with 0.5.0:
+
+- **Deploy files.** The `Dockerfile`, `.dockerignore`, `deploy/start.ts`, `deploy/health.ts`, `deploy/restore.ts` and `deploy/s3.ts` are added with the next `add` or `ship`. An untouched `deploy/backup.ts` is replaced; an edited one is left alone.
+- **A stricter check.** A new guard (`check: "docker"`) checks the Dockerfile, `.dockerignore` and `fly.toml`, and `check` now probes joins: a staff GET route that shows manager A's fields through a row linked to manager B fails, as a `leftJoin` without `visibleTo` did not before. A hand-written route that passed 0.5.0 can fail now: that is a real leak, fix it like any error.
+- **Apps made with the frozen CRM pack** (`--with crm`) keep their copy of the pack, whose contacts list, export and card and deals list joined companies and contacts without the owner filter. Add `visibleTo(c.get('user'), companies.ownerId)` to those joins by hand, or let `check` point at them.
+- **Optional:** `bunx crmrails ship fly` (Fly.io, no server of your own), `ship init --provider hetzner|digitalocean`, and off-server backups with the `BACKUP_S3_*` lines in `.env.production`. These were tested against fakes, not yet against the real services. Recipe: `bunx crmrails help deploy`; [Deploy](https://crmrails.com/docs/deploy).
 
 ## Older versions
 

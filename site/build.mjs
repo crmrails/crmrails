@@ -501,7 +501,7 @@ page({
   url: '/roadmap',
   order: 91,
   title: 'crmrails roadmap: what is missing and what comes next',
-  description: 'What AI judges named as missing from crmrails, what is done (PostgreSQL and a default theme in 0.5.0), and what comes next: deploy, data modeling.',
+  description: 'What AI judges named as missing from crmrails, what is done (Postgres and a theme in 0.5.0, deploy in 0.6.0), and what comes next: notifications, invoices.',
   h1: 'Roadmap',
   crumbs: [['Home', '/'], ['Roadmap', '/roadmap']],
   source: 'BACKLOG.md',

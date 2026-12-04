@@ -59,7 +59,7 @@ Pages are built from the blocks in `app/ui/kit.tsx` (more in `app/ui/blocks.tsx`
 
 ## Upgrading an app made with 0.4.0
 
-Nothing changes until you run a generator or `bunx crmrails theme` in the app with 0.5.0 installed. Then crmrails adds the stylesheet and the blocks, replaces template files the app never edited, takes the stock rules out of `app/ui/styles.css` (your own rules stay), and keeps the components you edited in `kit.tsx`. Pages generated before keep their markup; their class names are styled in the new look. Take a snapshot first (`bunx crmrails snapshot`), then run `check` and `try`. Details: [Upgrading](https://crmrails.com/docs/upgrading#the-default-theme-0-5-0).
+Nothing changes until you run a generator or `bunx crmrails theme` in the app with 0.5.0 installed. Then crmrails adds the stylesheet and the blocks, replaces template files the app never edited, takes the stock rules out of `app/ui/styles.css` (your own rules stay), and keeps the components you edited in `kit.tsx`. Pages generated before keep their markup; their class names are styled in the new look. Take a snapshot first (`bunx crmrails snapshot`), then run `check` and `try`. Details: [Upgrading](https://crmrails.com/docs/upgrading#the-default-theme).
 
 ## Not built
 
