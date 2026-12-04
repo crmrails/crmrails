@@ -335,6 +335,8 @@ Generated code is copied into the app and belongs to it; upgrading the `crmrails
 
 **How 0.4.0 was accepted (internal, not the measurement above).** Payments, group classes and the date features (relative filters, views, period totals, catalogs) were built as challengers on 0.3.x and each was judged blind against the 0.3.x code on the niche request set; the judges preferred each of them, and they were merged. Claude Haiku then built apps with the 0.3.x code (6 of 6 runs worked) and with each challenger (5 or 6 of 6), with 0 security holes found by the verifier; the runs that did not finish were Haiku refusing the task. After the merge the self-test prints 829 checks. The pick rates above were measured on 0.3.0 and have **not** been re-measured on 0.4.0. The logs of these runs are not published.
 
+**How 0.5.0 was accepted (internal, not the measurement above).** The Postgres option and the default theme were each built as a challenger on 0.4.0 and judged blind against 0.4.0 by three AI judges on the mixed request set. Postgres: preferred on 15 requests, 0 against, the other 90 judged the same (the gain is on SaaS, marketplace and "move our data" requests). Theme: preferred on 100, 0 against, 5 the same. Claude Haiku then built apps on 0.4.0 and on each challenger, 6 of 6 working on every side, with 0 security holes found by the verifier. After the merge the self-test prints 852 checks on SQLite and 842 with `SMOKE_DB=postgres`. The pick rates above have **not** been re-measured on 0.5.0.
+
 ---
 
 ## App layout
