@@ -313,6 +313,7 @@ const RECIPE_USE_CASES = {
   signin: ['internal-tool-with-roles', 'client-portal'],
   tenants: [],
   tests: ['clinic-booking', 'internal-tool-with-roles'],
+  theme: ['client-portal', 'salon-booking', 'yoga-studio-classes'],
   totals: ['inventory', 'tool-library'],
 }
 for (const t of TOPICS) if (!(t in RECIPE_USE_CASES)) fail(`topic ${t} is missing from RECIPE_USE_CASES`)
@@ -337,6 +338,7 @@ const RECIPE_META = {
   roles: ['Staff roles and assigned rows — crmrails recipe', 'Roles beyond admin and manager (technician, doctor, team lead): rights per table, rows assigned to the person, 403s, what check probes.'],
   signin: ['Password reset, invites and two-factor — crmrails recipe', 'Sign-in in every crmrails app: password reset, invites by e-mail, password change, two-factor codes, and the misuse check tries.'],
   tenants: ['Multi-company apps with organizations — crmrails recipe', 'Apps where each company signs up and sees only its own data (--tenants): orgId on every table, forms per organization, limits.'],
+  theme: ['Theme: logo, accent colour, dark mode — crmrails recipe', 'The look of a crmrails app: name and logo, an accent with readable shades, neutral tone, font, radius, density, light and dark, contrast warnings.'],
   tests: ['Tests for business rules — crmrails recipe', 'Writing bun tests for business rules in a crmrails app: the harness (as, anon, seed), and the valid bodies at the top of each test file.'],
   totals: ['Stock, debt and invoice totals — crmrails recipe', 'Computed totals (stock, debt, hours this year) with add total: signed ledgers, period totals, calc totals, min/max bounds in one transaction.'],
 }

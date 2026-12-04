@@ -1,7 +1,7 @@
 // The signed-in person's own account (/account, from the name at the bottom of the menu): password and two-factor sign-in.
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
-import { Badge, Button, Card, ErrorText, Field, Input, useAction, useQuery } from '../kit'
+import { Badge, Button, Card, ErrorText, Field, Input, PageHeader, useAction, useQuery } from '../kit'
 import { useUser } from '../App'
 import { t } from '../../i18n'
 
@@ -9,8 +9,9 @@ export function Account() {
   const user = useUser()
   const account = useQuery(() => call(client.api.account.$get()))
   return (
-    <div className="stack">
-      <Card title={t('My account')}>
+    <div className="cr-stack">
+      <PageHeader title={t('My account')} />
+      <Card title={t('Profile')}>
         <p>
           {user.name} · {user.email} · {t(user.role)}
         </p>
@@ -41,7 +42,7 @@ function ChangePassword() {
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })
   return (
     <Card title={t('Password')}>
-      <form onSubmit={submit} className="grid">
+      <form onSubmit={submit} className="cr-form-grid">
         <Field label={t('Current password')}>
           <Input type="password" value={form.current} onChange={set('current')} autoComplete="current-password" required />
         </Field>
@@ -54,7 +55,7 @@ function ChangePassword() {
         <Button disabled={action.busy}>{t('Change the password')}</Button>
       </form>
       <ErrorText error={mismatch ? t('The passwords do not match') : action.error} />
-      {saved && <p className="muted">{t('The password is changed. You were signed out on your other devices.')}</p>}
+      {saved && <p className="cr-muted">{t('The password is changed. You were signed out on your other devices.')}</p>}
     </Card>
   )
 }
@@ -84,15 +85,15 @@ function TwoFactor({ on, codesLeft, onChange }: { on: boolean; codesLeft: number
   }
   return (
     <Card title={t('Two-factor sign-in')} actions={<Badge tone={on ? 'good' : 'neutral'}>{on ? t('on') : t('off')}</Badge>}>
-      <div className="stack">
-        <p className="muted">{t('After the password, sign-in asks for a code from an authenticator app on your phone (Google Authenticator, 1Password, Aegis and others).')}</p>
+      <div className="cr-stack">
+        <p className="cr-muted">{t('After the password, sign-in asks for a code from an authenticator app on your phone (Google Authenticator, 1Password, Aegis and others).')}</p>
         {codes && (
-          <div className="stack">
+          <div className="cr-stack">
             <p>{t('Recovery codes: each one signs you in once if the phone is lost. Save them now; they are not shown again.')}</p>
             <code>{codes.join('  ')}</code>
           </div>
         )}
-        {on && !codes && <p className="muted">{t('Recovery codes left: {n}', { n: codesLeft })}</p>}
+        {on && !codes && <p className="cr-muted">{t('Recovery codes left: {n}', { n: codesLeft })}</p>}
         {!on && !setup && (
           <div>
             <Button onClick={() => start.run()} disabled={start.busy}>
@@ -102,7 +103,7 @@ function TwoFactor({ on, codesLeft, onChange }: { on: boolean; codesLeft: number
           </div>
         )}
         {!on && setup && (
-          <form onSubmit={submit(enable.run)} className="stack">
+          <form onSubmit={submit(enable.run)} className="cr-stack">
             <p>{t('In the authenticator app, add an account with this key, then enter the code it shows.')}</p>
             <code>{setup.secret}</code>
             <a href={setup.uri}>{t('Open in an authenticator app on this device')}</a>
@@ -114,7 +115,7 @@ function TwoFactor({ on, codesLeft, onChange }: { on: boolean; codesLeft: number
           </form>
         )}
         {on && (
-          <form onSubmit={submit(disable.run)} className="row">
+          <form onSubmit={submit(disable.run)} className="cr-row">
             <Input type="password" value={current} onChange={(e) => setCurrent(e.target.value)} placeholder={t('Current password')} autoComplete="current-password" required />
             <Button variant="danger" disabled={disable.busy}>
               {t('Turn off')}

@@ -1,12 +1,15 @@
-import { Card } from '../kit'
+import { Card, EmptyState, PageHeader } from '../kit'
 import { useUser } from '../App'
 import { t } from '../../i18n'
 
 export function Home() {
   const user = useUser()
   return (
-    <Card title={t('Hello, {name}', { name: user.name })}>
-      <p className="muted">{t('Pick a section on the left.')}</p>
-    </Card>
+    <>
+      <PageHeader title={t('Hello, {name}', { name: user.name })} />
+      <Card>
+        <EmptyState icon="house" title={t('Pick a section on the left.')} />
+      </Card>
+    </>
   )
 }

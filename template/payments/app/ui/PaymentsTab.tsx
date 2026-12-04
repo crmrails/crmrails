@@ -33,20 +33,20 @@ export function PaymentsTab({ table, id, subscription = false }: { table: string
   })
   const online = !!setup.data?.online
   return (
-    <div className="stack">
+    <div className="cr-stack">
       <ErrorText error={list.error ?? charge.error ?? pay.error ?? subscribe.error ?? share.error ?? markPaid.error ?? markRefunded.error} />
       <Table
         rows={list.data?.rows}
         empty={t('No payments yet')}
         columns={[
           { key: 'period', title: t('For'), render: (p) => p.period || '#' + p.id },
-          { key: 'amount', title: t('Amount'), render: (p) => money(p.amountCents, p.currency) },
+          { key: 'amount', title: t('Amount'), render: (p) => money(p.amountCents, p.currency), numeric: true },
           {
             key: 'status',
             title: t('Status'),
             render: (p) => (
               <>
-                <Badge tone={statusTone(p.status)}>{t(p.status)}</Badge> {p.problem && <span className="error">{p.problem}</span>}
+                <Badge tone={statusTone(p.status)}>{t(p.status)}</Badge> {p.problem && <span className="cr-error">{p.problem}</span>}
               </>
             ),
           },
@@ -56,25 +56,25 @@ export function PaymentsTab({ table, id, subscription = false }: { table: string
             title: '',
             render: (p) =>
               isOpen(p.status) ? (
-                <div className="row">
-                  {online && <Button onClick={() => pay.run(p.id)}>{t('Pay online')}</Button>}
-                  <Button variant="ghost" onClick={() => share.run(p.id)}>
+                <div className="cr-row">
+                  {online && <Button size="sm" icon="credit-card" onClick={() => pay.run(p.id)}>{t('Pay online')}</Button>}
+                  <Button variant="secondary" size="sm" onClick={() => share.run(p.id)}>
                     {t('Pay link')}
                   </Button>
-                  <Button variant="ghost" onClick={() => markPaid.run(p.id)}>
+                  <Button variant="secondary" size="sm" onClick={() => markPaid.run(p.id)}>
                     {t('Mark paid')}
                   </Button>
                 </div>
               ) : p.status === 'paid' && p.provider === 'manual' ? (
-                <Button variant="ghost" onClick={() => markRefunded.run(p.id)}>
+                <Button variant="secondary" size="sm" onClick={() => markRefunded.run(p.id)}>
                   {t('Mark refunded')}
                 </Button>
               ) : null,
           },
         ]}
       />
-      <div className="row">
-        <Button variant="ghost" onClick={() => charge.run()}>
+      <div className="cr-row">
+        <Button variant="secondary" icon="plus" onClick={() => charge.run()}>
           {subscription ? t('Charge this month') : t('New charge')}
         </Button>
         {subscription && setup.data?.subscriptions && <Button onClick={() => subscribe.run()}>{t('Card subscription')}</Button>}

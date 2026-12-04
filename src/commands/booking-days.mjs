@@ -365,10 +365,10 @@ export function ${N.BP}() {
   const offered = (${rList}).filter((p) => !free.data || free.data.free.includes(p.id))
 
   return (
-    <div className="stack">
+    <div className="cr-stack">
       <Card title={t('Bookings')} actions={<Input type="date" value={d?.from ?? from} onChange={(e) => setFrom(e.target.value)} />}>
         <ErrorText error={list.error ?? cancel.error} />
-        {d && <p className="muted">{t('{from} to {to}', { from: d.from, to: d.to })}</p>}
+        {d && <p className="cr-muted">{t('{from} to {to}', { from: d.from, to: d.to })}</p>}
         <Table
           rows={d?.${B}}
           empty={t('No bookings in these days')}
@@ -382,7 +382,7 @@ export function ${N.BP}() {
               title: '',
               render: (r: Row) =>
                 r.status !== 'cancelled' && (
-                  <Button type="button" variant="ghost" onClick={() => cancel.run(r.id)}>
+                  <Button type="button" variant="secondary" onClick={() => cancel.run(r.id)}>
                     {t('Cancel')}
                   </Button>
                 ),
@@ -391,7 +391,7 @@ export function ${N.BP}() {
         />
       </Card>
       <Card title={t('New booking')}>
-        <form onSubmit={submit} className="grid">
+        <form onSubmit={submit} className="cr-form-grid">
           <Field label={t('From')}>
             <Input type="date" value={form.from} onChange={set('from')} required />
           </Field>
@@ -417,7 +417,7 @@ export function ${N.BP}() {
           <Button disabled={add.busy}>{t('Book')}</Button>
         </form>
         {link && (
-          <p className="muted">
+          <p className="cr-muted">
             {t('The client can cancel or move it with this link:')} <a href={link}>{link}</a>
           </p>
         )}
@@ -444,7 +444,7 @@ function DaysOff({ ${R.table} }: { ${R.table}: { id: number; name: string | null
   })
   return (
     <Card title={t('Days off')}>
-      <div className="stack">
+      <div className="cr-stack">
         <Select value={id} onChange={(e) => setId(e.target.value)} options={[{ value: '', label: '—' }, ...${R.table}.map((p) => ({ value: p.id, label: String(p.name ?? '#' + p.id) }))]} />
         {id && (
 ${daysOffUi()}
@@ -499,7 +499,7 @@ export function ${N.Comp}() {
           {t('Keep this link to cancel or move your booking:')} <a href={booked.link}>{booked.link}</a>
         </p>
         <Button
-          variant="ghost"
+          variant="secondary"
           onClick={() => {
             setBooked(null)
             setForm(empty)
@@ -515,7 +515,7 @@ export function ${N.Comp}() {
   const offered = (o?.${R.table} ?? []).filter((p) => free.data?.free.includes(p.id))
   return (
     <Card title={${tr(title)}}>
-      <form onSubmit={submit} className="stack">
+      <form onSubmit={submit} className="cr-stack">
         <ErrorText error={options.error ?? free.error} />
         <Field label={t('From')}>
           <Input type="date" min={o?.today} max={o?.last} value={pick.from} onChange={choose('from')} required />
@@ -528,7 +528,7 @@ export function ${N.Comp}() {
             <Select value={pick.${rk}} onChange={choose('${rk}')} options={[{ value: '', label: t('Anyone free') }, ...offered.map((p) => ({ value: p.id, label: String(p.name ?? '#' + p.id) }))]} />
           </Field>
         )}
-        {ready && <p className="muted">{offered.length ? t('Free on these days: {n}', { n: offered.length }) : t('Nothing is free on these days')}</p>}
+        {ready && <p className="cr-muted">{offered.length ? t('Free on these days: {n}', { n: offered.length }) : t('Nothing is free on these days')}</p>}
         <Field label={t('Your name')}>
           <Input value={form.name} onChange={set('name')} required />
         </Field>
@@ -583,14 +583,14 @@ export function ${N.Visit}() {
     return (
       <Card title={t('Your booking')}>
         <ErrorText error={visit.error} />
-        {visit.loading && <p className="muted">{t('Loading…')}</p>}
+        {visit.loading && <p className="cr-muted">{t('Loading…')}</p>}
       </Card>
     )
   }
   const open = v.status !== 'cancelled' && new Date(v.startsAt) > new Date()
   return (
     <Card title={t('Your booking')}>
-      <div className="stack">
+      <div className="cr-stack">
         <DetailList
           items={[
             { label: t('Day'), value: t('{from} to {to}', { from: v.from, to: v.to }) },
@@ -604,7 +604,7 @@ export function ${N.Visit}() {
               {t('Cancel the booking')}
             </Button>
             <Field label={t('Move to other days')}>
-              <div className="row">
+              <div className="cr-row">
                 <Input type="date" min={o?.today} max={o?.last} value={days.from} onChange={(e) => setDays({ ...days, from: e.target.value })} />
                 <Input type="date" min={days.from || o?.today} max={o?.last} value={days.to} onChange={(e) => setDays({ ...days, to: e.target.value })} />
               </div>

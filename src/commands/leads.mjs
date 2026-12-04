@@ -6,6 +6,7 @@
 //   crmrails add hook <source> --to <entity> — an incoming webhook (Typeform, Webflow, Google Forms, any JSON or form POST):
 //                             a secret in the URL from .env, rate limit, a repeated delivery stored once, a log for admins;
 //                             fields mapped by imports/<source>.json, the format and code of crmrails import.
+import { DEFAULT_ACCENT, accentFamily } from '../lib/theme.mjs'
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -183,7 +184,7 @@ export async function addEmbed(argv, { root = findRoot(), snapshot = true, quiet
     if (!/^export const ORIGINS = \[.*\]$/m.test(text)) throw new Error(`${apiRel} has no "export const ORIGINS = [...]" line to rewrite; put the sites there by hand`)
     writeFileSync(join(root, apiRel), text.replace(/^export const ORIGINS = \[.*\]$/m, originsLine))
   } else {
-    writeFileSync(join(root, apiRel), embedApi({ path, Comp, fields, entity, originsLine, singular: entity.singular }))
+    writeFileSync(join(root, apiRel), embedApi({ path, Comp, fields, entity, originsLine, singular: entity.singular, theme: config.theme }))
     writeFileSync(join(root, testRel), embedTest({ path, plural: form.entity, fields }))
     insertAtMarker(root, { file: 'app/api/index.ts', marker: 'imports', line: `import { ${camel(path)}Embed } from './embed-${path}'` })
     insertAtMarker(root, { file: 'app/api/index.ts', marker: 'routes', line: `.route('/embed/${path}', ${camel(path)}Embed)` })
@@ -213,7 +214,9 @@ function enumConst(singular, f) {
   return `${snake(singular)}_${snake(f.name)}`
 }
 
-function embedApi({ path, Comp, fields, entity, originsLine, singular }) {
+function embedApi({ path, Comp, fields, entity, originsLine, singular, theme }) {
+  // The app's accent (crmrails theme) at the time of add embed: the button colour on other sites.
+  const accent = accentFamily({ ...(theme ?? {}) }).light.accent ?? DEFAULT_ACCENT
   const enums = fields.filter((f) => f.type === 'enum').map((f) => enumConst(singular, f))
   const spec = fields.map((f) => {
     const values = f.type === 'enum' ? `, values: ${enumConst(singular, f)}.map((v) => ({ value: v, label: t(v) }))` : ''
@@ -252,7 +255,7 @@ function embedApi({ path, Comp, fields, entity, originsLine, singular }) {
   L.push(`  form.className = 'crmrails-form'`)
   L.push(`  F.forEach(function (f) {`)
   L.push(`    var label = document.createElement('label'), input`)
-  L.push(`    label.style.cssText = 'display:block;margin:0 0 12px'`)
+  L.push(`    label.style.cssText = 'display:block;margin:0 0 16px;font-size:13px;font-weight:500'`)
   L.push(`    label.appendChild(document.createTextNode(f.label + (f.required ? ' *' : '')))`)
   L.push(`    if (f.type === 'enum') {`)
   L.push(`      input = document.createElement('select')`)
@@ -269,7 +272,7 @@ function embedApi({ path, Comp, fields, entity, originsLine, singular }) {
   L.push(`    }`)
   L.push(`    input.name = f.key`)
   L.push(`    input.required = f.required`)
-  L.push(`    if (f.type !== 'bool') input.style.cssText = 'display:block;width:100%;box-sizing:border-box;padding:8px;margin-top:4px'`)
+  L.push(`    if (f.type !== 'bool') input.style.cssText = 'display:block;width:100%;box-sizing:border-box;height:40px;padding:0 12px;margin-top:6px;font:inherit;font-size:15px;border:1px solid #848b97;border-radius:6px;background:#fff;color:#14171c'`)
   L.push(`    label.appendChild(input)`)
   L.push(`    form.appendChild(label)`)
   L.push(`  })`)
@@ -283,6 +286,7 @@ function embedApi({ path, Comp, fields, entity, originsLine, singular }) {
   L.push(`  var button = document.createElement('button')`)
   L.push(`  button.type = 'submit'`)
   L.push(`  button.textContent = T.send`)
+  L.push(`  button.style.cssText = 'height:40px;padding:0 16px;font:inherit;font-size:15px;font-weight:500;border:0;border-radius:6px;background:${accent};color:#fff;cursor:pointer'`)
   L.push(`  form.appendChild(button)`)
   L.push(`  var message = document.createElement('p')`)
   L.push(`  form.appendChild(message)`)
@@ -325,7 +329,7 @@ function embedApi({ path, Comp, fields, entity, originsLine, singular }) {
   L.push(`  else document.body.appendChild(form)`)
   L.push(`})()\``)
   L.push('')
-  L.push(`const FRAME = \`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:system-ui,sans-serif;margin:16px}</style></head><body><script>\${SCRIPT}</script></body></html>\``)
+  L.push(`const FRAME = \`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:20px;color:#14171c;margin:16px}input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid ${accent};outline-offset:2px}</style></head><body><script>\${SCRIPT}</script></body></html>\``)
   L.push('')
   L.push(`/** Posts only from a listed site or from this app's own frame page; anything else (or no Origin) gets 403. */`)
   L.push(`const fromListedSite = createMiddleware(async (c, next) => {`)

@@ -183,11 +183,12 @@ function testFile(p) {
 
 /** A link to the print form among the buttons of the record page; false when the page is not in the generated shape. */
 function cardLink(text, p) {
-  const anchor = text.match(/\n( *)<Button variant="ghost" onClick=\{\(\) => setForm\(toForm\(r\)\)\}>/)
+  // The Edit button of a generated record page (variant="ghost" in apps made before the theme).
+  const anchor = text.match(/\n( *)<Button variant="(?:secondary|ghost)"(?: icon="pencil")? onClick=\{\(\) => setForm\(toForm\(r\)\)\}>/)
   if (!anchor) return null
   const pad = anchor[1]
   const a = [
-    `${pad}<a className="btn btn-ghost" href={\`/api/print/${p.table}/${p.template}/\${r.id}\`} target="_blank" rel="noreferrer">`,
+    `${pad}<a className="cr-btn" href={\`/api/print/${p.table}/${p.template}/\${r.id}\`} target="_blank" rel="noreferrer">`,
     `${pad}  {t('Print: {what}', { what: ${tr(p.title)} })}`,
     `${pad}</a>`,
   ].join('\n')

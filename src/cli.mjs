@@ -24,19 +24,25 @@ import { addJob, addReminder } from './commands/jobs.mjs'
 import { addBulk, addCalendar, addComments, addTasks, addViews } from './commands/crm.mjs'
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
+import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
+import { ensureTheme } from './lib/upgrade.mjs'
+import { findRoot } from './lib/project.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { codeState, convertChanged } from './lib/dialect.mjs'
-import { findRoot } from './lib/project.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM, warehouse, booking, helpdesk…)
 
 Usage:
-  crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--db postgres] [--no-install]
+  crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--db postgres] [--no-install] [theme options]
                                      empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators;
                                      --db postgres: Postgres instead of SQLite, crmrails help database;
                                      --tenants: organizations, each with its own users and data)
+  crmrails theme [--name Text] [--logo <file>] [--accent <hex>] [--neutral cool|warm|neutral] [--font <Google font>|system]
+                 [--radius sharp|default|round] [--density comfortable|compact] [--mode light|dark|auto]
+                                     the look of every page: name and logo, an accent with readable derived shades, light and
+                                     dark; app/ui/theme.css and crmrails.json "theme"; check warns on poor contrast (crmrails help theme)
   crmrails add tenants               organizations in an app that has no entities yet
   crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban]
                      [--flow a:b,c/b:c] [--owner-from <link>|creator] [--assign] [--calendar <date field>]
@@ -135,14 +141,18 @@ optionValue('--example')
 optionValue('--db')
 optionValue('--to')
 optionValue('--url')
+if (cmd === 'create') for (const o of THEME_OPTIONS) optionValue(o)
 const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
 // The daily tools of a CRM (src/commands/crm.mjs).
 const CRM = { tasks: addTasks, calendar: addCalendar, views: addViews, bulk: addBulk, comments: addComments }
 
 const commands = {
-  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants'), db: optionValue('--db') ?? 'sqlite' }),
-  add: () =>
+  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants'), db: optionValue('--db') ?? 'sqlite', theme: parseThemeArgs(rest, { strict: false }) }),
+  theme: () => theme(rest),
+  add: () => {
+    upgradeTheme()
+    return (
     args[0] === 'entity'
       ? addEntity(rest.slice(rest.indexOf('entity') + 1))
       : args[0] === 'form'
@@ -181,7 +191,9 @@ const commands = {
                         ? addCatalog(rest.slice(rest.indexOf('catalog') + 1))
                         : Object.hasOwn(CRM, args[0] ?? '')
                           ? CRM[args[0]](rest.slice(rest.indexOf(args[0]) + 1))
-                          : add(args[0], { frozen: flags.has('--frozen') }),
+                          : add(args[0], { frozen: flags.has('--frozen') })
+    )
+  },
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),
@@ -193,6 +205,21 @@ const commands = {
   help: () => help(args[0]),
   version: () => console.log(VERSION),
   '--version': () => console.log(VERSION),
+}
+
+/**
+ * Before any generator: an app made by an earlier crmrails gets the theme (stylesheet, blocks), so the pages the generator
+ * writes find what they use. Prints what changed.
+ */
+function upgradeTheme() {
+  let root
+  try {
+    root = findRoot()
+  } catch {
+    return
+  }
+  const changed = ensureTheme(root)
+  if (changed.length) console.log(`theme added to this app (crmrails ${VERSION}): ${changed.join('; ')}`)
 }
 
 /** crmrails help <topic>: a recipe printed when the agent needs it, instead of always sitting in AGENTS.md. */

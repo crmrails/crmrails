@@ -89,7 +89,7 @@ cd my-app && bun run dev                   # http://localhost:3000, first accoun
 - Validation: `body(zodSchema)`, `query(zodSchema)` from `app/api/_validate.ts`; errors: `throw new HTTPException(400, { message })`.
 - Pages: `app/ui/pages/<Name>.tsx`, registered in `app/ui/pages.ts`. `public: true` = open without sign-in. Record pages: path `'/x/:id'`, `useParams()` from `app/ui/App.tsx`, `link('/x/:id', { id })`. Generated record pages have a `// crmrails:<singular>-tabs` marker.
 - Calling the API from a page: `call(client.api.<area>.$get(...))` from `app/ui/api.ts` — typed from the server.
-- UI blocks: `Button`, `Input`, `Select`, `Field`, `Card`, `Table`, `Badge`, `DetailList`, `Tabs`, `link`, `useQuery`, `useAction`, `money`, `date`, `dateTime` from `app/ui/kit.tsx`.
+- UI blocks: `Button`, `Input`, `Select`, `Field`, `Card`, `Table`, `Badge`, `DetailList`, `Tabs`, `PageHeader`, `EmptyState`, `Alert`, `toast`, `Dialog`, `ConfirmButton`, `Icon`, `link`, `useQuery`, `useAction`, `money`, `date`, `dateTime` from `app/ui/kit.tsx`. The look is `app/ui/crmrails.css` (light and dark tokens); `crmrails theme --name --logo --accent --neutral --font --radius --density --mode` changes it and `check` warns on colours that fail WCAG AA. Recipe: `crmrails help theme`.
 - Tests: `app/test/<area>.test.ts` with `bun:test`; `as('manager')` / `as('admin')` / `anon()` / `seed(table, values)` from `app/test/harness.ts`, in-memory database.
 - E-mail `sendMail` (`app/api/_mail.ts`), files `saveUpload` / `sendStored` (`app/api/_files.ts`), assignment `pickAssignee` (`app/api/_assign.ts`); usage at the top of each file.
 - Server-rendered public pages: `app/site/*.ts`, wired in `server.ts` at `// crmrails:server-routes`.

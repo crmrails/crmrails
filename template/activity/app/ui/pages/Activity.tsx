@@ -1,5 +1,5 @@
 import { client, call } from '../api'
-import { Badge, Card, ErrorText, Table, dateTime, useQuery } from '../kit'
+import { Badge, ErrorText, PageHeader, Table, dateTime, useQuery } from '../kit'
 import { t } from '../../i18n'
 
 const TONE = { created: 'good', updated: 'info', deleted: 'bad' } as const
@@ -7,7 +7,8 @@ const TONE = { created: 'good', updated: 'info', deleted: 'bad' } as const
 export function Activity() {
   const log = useQuery(() => call(client.api.activity.$get({ query: {} })))
   return (
-    <Card title={t('Activity')}>
+    <div className="cr-stack">
+      <PageHeader title={t('Activity')} />
       <ErrorText error={log.error} />
       <Table
         rows={log.data}
@@ -19,6 +20,6 @@ export function Activity() {
           { key: 'summary', title: t('Details'), render: (a) => a.summary },
         ]}
       />
-    </Card>
+    </div>
   )
 }

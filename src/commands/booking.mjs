@@ -1140,16 +1140,16 @@ ${visitRoutes(N, move)}`
 export function daysOffUi() {
   return `        <div>
           <strong>{t('Days off')}</strong>
-          <div className="row">
+          <div className="cr-row">
             {off.map((d) => (
-              <Button key={d} type="button" variant="ghost" onClick={() => setOff(off.filter((x) => x !== d))}>
+              <Button key={d} type="button" variant="secondary" onClick={() => setOff(off.filter((x) => x !== d))}>
                 {d} ×
               </Button>
             ))}
             <Input type="date" value={newOff} onChange={(e) => setNewOff(e.target.value)} />
             <Button
               type="button"
-              variant="ghost"
+              variant="secondary"
               disabled={!newOff}
               onClick={() => {
                 setOff([...new Set([...off, newOff])].sort())
@@ -1172,51 +1172,45 @@ function schedulePage(N) {
   const cell = cap
     ? `  const cell = (row: Row, index: number, ${rk}: number) => {
     const value = row.cells[index]
-    if (value === null) return <span className="muted">—</span>
+    if (value === null) return <span className="cr-muted">—</span>
     const starting = value.flatMap((id) => {
       const a = byId.get(id)
       return a && a.startsAt === row.id ? [a] : []
     })
     return (
-      <div>
+      <div className="cr-col" style={{ gap: 'var(--space-1)', padding: '4px 0' }}>
         {starting.map((a) => (
-          <div key={a.id}>
+          <div key={a.id} className="cr-booked">
             <strong>
               {a.time}–{a.endTime}
             </strong>{' '}
-            {a.clientName} <span className="muted">{a.clientPhone}</span> <Badge>{t('{n} seats', { n: a.seats })}</Badge>${badge}
-            <Button type="button" variant="ghost" onClick={() => cancel.run(a.id)}>
+            {a.clientName} <span className="cr-muted">{a.clientPhone}</span> <Badge>{t('{n} seats', { n: a.seats })}</Badge>${badge}
+            <Button type="button" variant="ghost" size="sm" onClick={() => cancel.run(a.id)}>
               {t('Cancel')}
             </Button>
           </div>
         ))}
-        {value.length > starting.length && <span className="muted">│ </span>}
-        <Button type="button" variant="ghost" onClick={() => setForm({ ...form, ${rk}: String(${rk}), startsAt: row.id })}>
-          +
-        </Button>
+        {value.length > starting.length && <span className="cr-muted">│ </span>}
+        <Button type="button" variant="ghost" size="sm" icon="plus" aria-label={t('Book this time')} onClick={() => setForm({ ...form, ${rk}: String(${rk}), startsAt: row.id })} />
       </div>
     )
   }`
     : `  const cell = (row: Row, index: number, ${rk}: number) => {
     const value = row.cells[index]
-    if (value === null) return <span className="muted">—</span>
+    if (value === null) return <span className="cr-muted">—</span>
     if (value === 'free') {
-      return (
-        <Button type="button" variant="ghost" onClick={() => setForm({ ...form, ${rk}: String(${rk}), startsAt: row.id })}>
-          +
-        </Button>
-      )
+      return <Button type="button" variant="ghost" size="sm" icon="plus" aria-label={t('Book this time')} onClick={() => setForm({ ...form, ${rk}: String(${rk}), startsAt: row.id })} />
     }
     const a = byId.get(value)
-    if (!a || a.startsAt !== row.id) return <span className="muted">│</span>
+    if (!a || a.startsAt !== row.id) return <span className="cr-muted">│</span>
     return (
-      <div>
+      <div className="cr-booked">
         <strong>
           {a.time}–{a.endTime}
         </strong>{' '}
-        {a.clientName} <span className="muted">{a.clientPhone}</span>${badge}
-        {a.note && <div className="muted">{a.note}</div>}
-        <Button type="button" variant="ghost" onClick={() => cancel.run(a.id)}>
+        {a.clientName} <span className="cr-muted">{a.clientPhone}</span>${badge}
+        {a.note && <div className="cr-muted">{a.note}</div>}
+        <Button type="button" variant="ghost" size="sm" onClick={() => cancel.run(a.id)}>
           {t('Cancel')}
         </Button>
       </div>
@@ -1228,7 +1222,7 @@ function schedulePage(N) {
 import { useState, type FormEvent } from 'react'
 import { useUser } from '../App'
 import { client, call } from '../api'
-import { ${S || cap ? 'Badge, ' : ''}Button, Card, ErrorText, Field, Input, Select, Table, useAction, useQuery } from '../kit'
+import { ${S || cap ? 'Badge, ' : ''}Button, Card, ErrorText, Field, Icon, Input, PageHeader, Select, Table, useAction, useQuery } from '../kit'
 import { LOCALE, t } from '../../i18n'
 
 const empty = { ${emptyKeys.join(', ')} }
@@ -1275,31 +1269,32 @@ export function ${N.BP}() {
 ${cell}
 
   return (
-    <div className="stack">
-      <Card
+    <div className="cr-stack">
+      <PageHeader
         title={t('Schedule')}
+        description={d && t('Times in {tz}', { tz: d.tz })}
         actions={
           <>
-            <Button type="button" variant="ghost" onClick={() => setDate(plusDays(current, -1))}>
-              ←
+            <Button type="button" variant="secondary" aria-label={t('Previous day')} onClick={() => setDate(plusDays(current, -1))}>
+              <Icon name="chevron-left" />
             </Button>
-            <Input type="date" value={current} onChange={(e) => setDate(e.target.value)} />
-            <Button type="button" variant="ghost" onClick={() => setDate(plusDays(current, 1))}>
-              →
+            <Input type="date" value={current} onChange={(e) => setDate(e.target.value)} aria-label={t('Day')} style={{ width: 'auto' }} />
+            <Button type="button" variant="secondary" aria-label={t('Next day')} onClick={() => setDate(plusDays(current, 1))}>
+              <Icon name="chevron-right" />
             </Button>
           </>
         }
-      >
-        <ErrorText error={day.error ?? cancel.error} />
-        {d && <p className="muted">{t('Times in {tz}', { tz: d.tz })}</p>}
+      />
+      <ErrorText error={day.error ?? cancel.error} />
+      <div className="cr-sched-table">
         <Table
           rows={d?.rows}
           empty={t('Nobody works this day')}
           columns={[{ key: 'time', title: t('Time'), render: (r: Row) => r.time }, ...(${rList}).map((p, i) => ({ key: String(p.id), title: String(p.name ?? '#' + p.id), render: (r: Row) => cell(r, i, p.id) }))]}
         />
-      </Card>
+      </div>
       <Card title={t('New booking')}>
-        <form onSubmit={submit} className="grid">
+        <form onSubmit={submit} className="cr-form-grid">
           <Field label={${tr(R.title)}}>
             <Select value={form.${rk}} onChange={set('${rk}')} required options={[{ value: '', label: '—' }, ...(${rList}).map((p) => ({ value: p.id, label: String(p.name ?? '#' + p.id) }))]} />
           </Field>
@@ -1338,10 +1333,10 @@ ${
             <Input value={form.note} onChange={set('note')} />
           </Field>
           <ErrorText error={add.error} />
-          <Button disabled={add.busy}>{t('Book')}</Button>
+          <Button icon="plus" busy={add.busy}>{t('Book')}</Button>
         </form>
         {link && (
-          <p className="muted">
+          <p className="cr-muted">
             {t('The client can cancel or move it with this link:')} <a href={link}>{link}</a>
           </p>
         )}
@@ -1384,22 +1379,22 @@ ${
     : ''
 }  return (
     <Card title={admin ? t('Working hours') : t('My hours')}>
-      <div className="stack">
+      <div className="cr-stack">
         <Select value={id} onChange={(e) => setId(e.target.value)} options={[{ value: '', label: '—' }, ...${R.table}.map((p) => ({ value: p.id, label: String(p.name ?? '#' + p.id) }))]} />
-        {hours.data && !hours.data.own && <p className="muted">{t('The default week. Saving makes it its own.')}</p>}
+        {hours.data && !hours.data.own && <p className="cr-muted">{t('The default week. Saving makes it its own.')}</p>}
         {id &&
           rows.map((r, i) => (
-            <div className="row" key={i}>
+            <div className="cr-row" key={i}>
               <Select value={r.weekday} onChange={(e) => change(i, 'weekday', e.target.value)} options={WEEK.map((w) => ({ value: w, label: dayName(w) }))} />
               <Input type="time" value={r.opens} onChange={(e) => change(i, 'opens', e.target.value)} required />
               <Input type="time" value={r.closes} onChange={(e) => change(i, 'closes', e.target.value)} required />
-              <Button type="button" variant="ghost" onClick={() => setRows(rows.filter((_, j) => j !== i))}>
+              <Button type="button" variant="secondary" onClick={() => setRows(rows.filter((_, j) => j !== i))}>
                 ×
               </Button>
             </div>
           ))}
         {id && (
-          <Button type="button" variant="ghost" onClick={() => setRows([...rows, { weekday: 1, opens: '09:00', closes: '18:00' }])}>
+          <Button type="button" variant="secondary" onClick={() => setRows([...rows, { weekday: 1, opens: '09:00', closes: '18:00' }])}>
             {t('Add hours')}
           </Button>
         )}
@@ -1409,7 +1404,7 @@ ${daysOffUi()}
 ${
   S
     ? `        {id && admin && (
-          <div className="row">
+          <div className="cr-row">
             {${S.table}.map((s) => (
               <label key={s.id}>
                 <input type="checkbox" checked={does === null || does.includes(s.id)} onChange={() => toggle(s.id)} /> {String(s.name ?? '#' + s.id)}
@@ -1444,7 +1439,7 @@ function publicPage(N, title) {
 // Times are the business's local time (APP_TZ).
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
-import { Button, Card, ErrorText, Field, Input, Select, useAction, useQuery } from '../kit'
+import { Alert, Button, Card, ErrorText, Field, Input, Select, SlotPicker, useAction, useQuery } from '../kit'
 import { t } from '../../i18n'
 
 const empty = { name: '', phone: '', email: '', note: '', website: '' }
@@ -1473,13 +1468,14 @@ ${cap ? "  const [seats, setSeats] = useState('1')\n" : ''}  const [startsAt, se
 
   if (booked) {
     return (
+      <div className="cr-narrow">
       <Card title={t('You are booked')}>
-        <p>{t('{date} at {time}. See you!', { date: booked.date, time: booked.time })}</p>
-        <p>
+        <div className="cr-stack">
+        <Alert tone="good" title={t('{date} at {time}. See you!', { date: booked.date, time: booked.time })}>
           {t('Keep this link to cancel or move your booking:')} <a href={booked.link}>{booked.link}</a>
-        </p>
+        </Alert>
         <Button
-          variant="ghost"
+          variant="secondary"
           onClick={() => {
             setBooked(null)
             setStartsAt('')
@@ -1489,13 +1485,17 @@ ${cap ? "  const [seats, setSeats] = useState('1')\n" : ''}  const [startsAt, se
         >
           {t('Book another time')}
         </Button>
+        </div>
       </Card>
+      </div>
     )
   }
   const o = options.data
   return (
-    <Card title={${tr(title)}}>
-      <form onSubmit={submit} className="stack">
+    <div className="cr-narrow">
+    <h1 className="cr-display">{${tr(title)}}</h1>
+    <Card>
+      <form onSubmit={submit} className="cr-form">
         <ErrorText error={options.error} />
 ${
   S
@@ -1525,19 +1525,14 @@ ${
           <Input type="date" min={o?.today} max={o?.last} value={pick.date} onChange={choose('date')} required />
         </Field>
         {ready && (
-          <Field label={t('Time')}>
-            <div className="row">
-              {slots.data?.slots.length ? (
-                slots.data.slots.map((s) => (
-                  <Button key={s.startsAt} type="button" variant={s.startsAt === startsAt ? 'primary' : 'ghost'} onClick={() => setStartsAt(s.startsAt)}>
-                    {s.time}${cap ? `{' '}\n                    <span className="muted">{t('{n} left', { n: s.left })}</span>` : ''}
-                  </Button>
-                ))
-              ) : (
-                <span className="muted">{slots.loading ? t('Loading…') : t('No free time this day')}</span>
-              )}
-            </div>
-          </Field>
+          <div className="cr-field">
+            <span className="cr-label">{t('Time')}</span>
+            {slots.data?.slots.length ? (
+              <SlotPicker value={startsAt} onPick={setStartsAt} slots={slots.data.slots.map((s) => ({ value: s.startsAt, label: ${cap ? "`${s.time} · ${t('{n} left', { n: s.left })}`" : 's.time'} }))} />
+            ) : (
+              <span className="cr-muted">{slots.loading ? t('Loading…') : t('No free time this day')}</span>
+            )}
+          </div>
         )}
         <Field label={t('Your name')}>
           <Input value={form.name} onChange={set('name')} required />
@@ -1554,9 +1549,12 @@ ${
         {/* Honeypot: invisible to people; bots fill it and are ignored. */}
         <input name="website" value={form.website} onChange={set('website')} tabIndex={-1} autoComplete="off" style={{ position: 'absolute', left: '-9999px' }} aria-hidden="true" />
         <ErrorText error={send.error} />
-        <Button disabled={send.busy || !startsAt}>{t('Book')}</Button>
+        <Button size="lg" busy={send.busy} disabled={!startsAt}>
+          {t('Book')}
+        </Button>
       </form>
     </Card>
+    </div>
   )
 }
 `
@@ -1580,7 +1578,7 @@ function visitPage(N) {
 import { useState } from 'react'
 import { useParams } from '../App'
 import { client, call } from '../api'
-import { Button, Card, DetailList, ErrorText, Field, Input, useAction, useQuery } from '../kit'
+import { Button, Card, ConfirmButton, DetailList, ErrorText, Field, Input, Skeleton, SlotPicker, useAction, useQuery } from '../kit'
 import { t } from '../../i18n'
 
 export function ${N.Visit}() {
@@ -1606,14 +1604,15 @@ export function ${N.Visit}() {
     return (
       <Card title={t('Your booking')}>
         <ErrorText error={visit.error} />
-        {visit.loading && <p className="muted">{t('Loading…')}</p>}
+        {visit.loading && <Skeleton />}
       </Card>
     )
   }
   const open = v.status !== 'cancelled' && new Date(v.startsAt) > new Date()
   return (
+    <div className="cr-narrow">
     <Card title={t('Your booking')}>
-      <div className="stack">
+      <div className="cr-stack">
         <DetailList
           items={[
             ${items.join(',\n            ')},
@@ -1621,26 +1620,19 @@ export function ${N.Visit}() {
         />
         {open && (
           <>
-            <Button type="button" variant="danger" disabled={cancel.busy} onClick={() => cancel.run()}>
+            <ConfirmButton title={t('Cancel the booking?')} text={t('The time becomes free for others.')} confirm={t('Cancel the booking')} disabled={cancel.busy} onConfirm={() => cancel.run()}>
               {t('Cancel the booking')}
-            </Button>
+            </ConfirmButton>
             <Field label={t('Move to another day')}>
               <Input type="date" min={o?.today} max={o?.last} value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
-            {date && (
-              <div className="row">
-                {slots.data?.slots.length ? (
-                  slots.data.slots.map((s) => (
-                    <Button key={s.startsAt} type="button" variant={s.startsAt === startsAt ? 'primary' : 'ghost'} onClick={() => setStartsAt(s.startsAt)}>
-                      {s.time}
-                    </Button>
-                  ))
-                ) : (
-                  <span className="muted">{slots.loading ? t('Loading…') : t('No free time this day')}</span>
-                )}
-              </div>
-            )}
-            <Button type="button" disabled={move.busy || !startsAt} onClick={() => move.run()}>
+            {date &&
+              (slots.data?.slots.length ? (
+                <SlotPicker value={startsAt} onPick={setStartsAt} slots={slots.data.slots.map((s) => ({ value: s.startsAt, label: s.time }))} />
+              ) : (
+                <span className="cr-muted">{slots.loading ? t('Loading…') : t('No free time this day')}</span>
+              ))}
+            <Button type="button" busy={move.busy} disabled={!startsAt} onClick={() => move.run()}>
               {t('Move')}
             </Button>
           </>
@@ -1648,6 +1640,7 @@ export function ${N.Visit}() {
         <ErrorText error={cancel.error ?? move.error} />
       </div>
     </Card>
+    </div>
   )
 }
 `
@@ -1893,6 +1886,11 @@ test('a bot that fills the hidden field gets ok and books nothing; one address i
 // ---------------------------------------------------------------------------- Russian texts
 
 const RU = {
+  'Book this time': 'Записать на это время',
+  'Previous day': 'Предыдущий день',
+  'Next day': 'Следующий день',
+  'Cancel the booking?': 'Отменить запись?',
+  'The time becomes free for others.': 'Это время освободится для других.',
   Schedule: 'Расписание',
   'Times in {tz}': 'Время: {tz}',
   'Nobody works this day': 'В этот день никто не работает',

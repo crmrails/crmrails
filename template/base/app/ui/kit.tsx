@@ -1,7 +1,11 @@
-// UI building blocks. Use these instead of writing new styled components.
+// UI building blocks. Use these instead of writing new styled components; their look is app/ui/crmrails.css (cr- classes),
+// changed with `crmrails theme`. More blocks (PageHeader, EmptyState, Alert, toast, Dialog, Menu, Icon…) are in ./blocks.
 import { useCallback, useEffect, useState, type ComponentType, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type ButtonHTMLAttributes } from 'react'
 import type { Role } from '../db/auth'
 import { LANG, LOCALE, t } from '../i18n'
+import { EmptyState, Icon, Skeleton, type IconName, type Tone } from './blocks'
+
+export * from './blocks'
 
 /**
  * A page of the app.
@@ -9,8 +13,9 @@ import { LANG, LOCALE, t } from '../i18n'
  * public: true — open to anyone without signing in, shown without navigation (forms for clients, booking, landing).
  * portal: true — for customer accounts of the portal pack, shown inside the portal, never to staff.
  * role — only users with this role see it. hidden — reachable by link but not in the navigation.
+ * icon — its icon in the navigation (Icon names in ./icons); without one the shell picks one from the path.
  */
-export type Page = { path: string; title: string; component: ComponentType; role?: Role; hidden?: boolean; public?: boolean; portal?: boolean }
+export type Page = { path: string; title: string; component: ComponentType; role?: Role; hidden?: boolean; public?: boolean; portal?: boolean; icon?: IconName }
 
 /** '/contacts/:id' against '/contacts/5' → { id: '5' }; no match → null. Segments are compared one by one. */
 export function matchPath(pattern: string, path: string): Record<string, string> | null {
@@ -79,17 +84,27 @@ export function useAction<A extends unknown[]>(fn: (...args: A) => Promise<unkno
   return { run, error, busy }
 }
 
-export function Button({ variant = 'primary', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'ghost' | 'danger' }) {
-  return <button {...props} className={`btn btn-${variant} ${props.className ?? ''}`} />
+/**
+ * primary: the one main action of a screen; secondary: the others (Edit, Cancel, Export); ghost: quiet (in menus, toolbars);
+ * danger: destructive. busy shows a spinner; icon puts an Icon before the text.
+ */
+export function Button({ variant = 'primary', size = 'md', icon, busy, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger'; size?: 'sm' | 'md' | 'lg'; icon?: IconName; busy?: boolean }) {
+  const cls = ['cr-btn', variant === 'secondary' ? '' : `cr-btn--${variant}`, size === 'md' ? '' : `cr-btn--${size}`, props.className ?? ''].filter(Boolean).join(' ')
+  return (
+    <button {...props} className={cls} aria-busy={busy || undefined} disabled={props.disabled || busy}>
+      {busy ? <span className="cr-spinner" aria-hidden="true" /> : icon && <Icon name={icon} />}
+      {children}
+    </button>
+  )
 }
 
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`input ${props.className ?? ''}`} />
+  return <input {...props} className={`cr-input ${props.className ?? ''}`} />
 }
 
 export function Select({ options, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { options: { value: string | number; label: string }[] }) {
   return (
-    <select {...props} className={`input ${props.className ?? ''}`}>
+    <select {...props} className={`cr-select ${props.className ?? ''}`}>
       {options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}
@@ -99,77 +114,135 @@ export function Select({ options, ...props }: SelectHTMLAttributes<HTMLSelectEle
   )
 }
 
-export function Field({ label, children }: { label: string; children: ReactNode }) {
+/** A label above its input; help is one sentence under it, error replaces it in red. */
+export function Field({ label, children, help, error, required }: { label: string; children: ReactNode; help?: string; error?: string | null; required?: boolean }) {
   return (
-    <label className="field">
-      <span>{label}</span>
+    <label className="cr-field">
+      <span className="cr-label">
+        {label}
+        {required && <span className="cr-req">*</span>}
+      </span>
       {children}
+      {error ? (
+        <span className="cr-error">
+          <Icon name="circle-alert" />
+          {error}
+        </span>
+      ) : (
+        help && <span className="cr-help">{help}</span>
+      )}
     </label>
   )
 }
 
-export function Card({ title, actions, children }: { title?: string; actions?: ReactNode; children: ReactNode }) {
+/** A flat panel with a title row; flush: no padding around the content (a table fills it). */
+export function Card({ title, actions, children, flush = false }: { title?: string; actions?: ReactNode; children: ReactNode; flush?: boolean }) {
   return (
-    <section className="card">
+    <section className="cr-card">
       {(title || actions) && (
-        <header className="card-head">
-          {title && <h2>{title}</h2>}
-          <div className="row">{actions}</div>
+        <header className="cr-card__head">
+          {title && <h2 className="cr-h2">{title}</h2>}
+          <div className="cr-actions">{actions}</div>
         </header>
       )}
-      {children}
+      <div className={flush ? 'cr-card__body cr-card__body--flush' : 'cr-card__body'}>{children}</div>
     </section>
   )
 }
 
-export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'good' | 'bad' | 'info' }) {
-  return <span className={`badge badge-${tone}`}>{children}</span>
+/** A status pill: always a word, the colour only helps. A status field's value: tone={stageTone(value, VALUES)}. */
+export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: Tone }) {
+  return <span className={tone === 'neutral' || tone === 'gray' ? 'cr-badge' : `cr-badge cr-badge--${tone}`}>{children}</span>
 }
 
 export function ErrorText({ error }: { error: string | null | undefined }) {
-  return error ? <p className="error">{error}</p> : null
+  return error ? (
+    <p className="cr-error" role="alert">
+      <Icon name="circle-alert" />
+      {error}
+    </p>
+  ) : null
 }
 
-export type Column<T> = { key: string; title: string; render: (row: T) => ReactNode }
+/** A column of a Table; numeric: right-aligned with tabular figures (money, counts). */
+export type Column<T> = { key: string; title: string; render: (row: T) => ReactNode; numeric?: boolean }
 
-export function Table<T extends { id: number | string }>({ rows, columns, empty = t('Nothing here yet') }: { rows: T[] | undefined; columns: Column<T>[]; empty?: string }) {
-  if (!rows) return <p className="muted">{t('Loading…')}</p>
-  if (!rows.length) return <p className="muted">{empty}</p>
+/** Rows in a bordered box that scrolls sideways on small screens; while loading, grey bars; with no rows, `empty` and `emptyActions`. */
+export function Table<T extends { id: number | string }>({ rows, columns, empty = t('Nothing here yet'), emptyText, emptyActions }: { rows: T[] | undefined; columns: Column<T>[]; empty?: string; emptyText?: string; emptyActions?: ReactNode }) {
+  if (rows && !rows.length) {
+    return (
+      <div className="cr-table-wrap">
+        <EmptyState title={empty} actions={emptyActions}>
+          {emptyText}
+        </EmptyState>
+      </div>
+    )
+  }
   return (
-    <table className="table">
-      <thead>
-        <tr>
-          {columns.map((c) => (
-            <th key={c.key}>{c.title}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.id}>
+    <div className="cr-table-wrap">
+      <table className="cr-table">
+        <thead>
+          <tr>
             {columns.map((c) => (
-              <td key={c.key}>{c.render(r)}</td>
+              <th key={c.key} className={c.numeric ? 'cr-cell-num' : undefined} scope="col">
+                {c.title}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody aria-busy={!rows || undefined}>
+          {!rows
+            ? [0, 1, 2, 3, 4].map((i) => (
+                <tr key={i}>
+                  {columns.map((c, j) => (
+                    <td key={c.key}>
+                      <Skeleton width={j === 0 ? '70%' : '45%'} />
+                    </td>
+                  ))}
+                </tr>
+              ))
+            : rows.map((r) => (
+                <tr key={r.id}>
+                  {columns.map((c, j) => (
+                    <td key={c.key} className={c.numeric ? 'cr-cell-num' : j === 0 ? 'cr-cell-title' : undefined}>
+                      {c.render(r)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
 /** Page through a list: <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />; nothing when it all fits. */
 export function Pager({ offset, limit, total, onMove }: { offset: number; limit: number; total: number | undefined; onMove: (offset: number) => void }) {
   if (!total || (offset === 0 && total <= limit)) return null
+  const pages = Math.ceil(total / limit)
+  const current = Math.floor(offset / limit)
+  // The first, the last, and two around the current page; gaps as an ellipsis.
+  const shown = [...new Set([0, current - 1, current, current + 1, pages - 1])].filter((p) => p >= 0 && p < pages).sort((a, b) => a - b)
   return (
-    <div className="row">
-      <span className="muted">{t('{from}–{to} of {total}', { from: Math.min(offset + 1, total), to: Math.min(offset + limit, total), total })}</span>
-      <Button type="button" variant="ghost" disabled={offset === 0} onClick={() => onMove(Math.max(0, offset - limit))}>
-        {t('Previous')}
-      </Button>
-      <Button type="button" variant="ghost" disabled={offset + limit >= total} onClick={() => onMove(offset + limit)}>
-        {t('Next')}
-      </Button>
-    </div>
+    <nav className="cr-pager" aria-label={t('Pages')}>
+      <span>{t('{from}–{to} of {total}', { from: Math.min(offset + 1, total), to: Math.min(offset + limit, total), total })}</span>
+      <div className="cr-pager__pages">
+        <button type="button" disabled={offset === 0} onClick={() => onMove(Math.max(0, offset - limit))} aria-label={t('Previous')}>
+          <Icon name="chevron-left" />
+        </button>
+        {shown.map((p, i) => (
+          <span key={p} style={{ display: 'contents' }}>
+            {i > 0 && p - shown[i - 1] > 1 && <span aria-hidden="true">…</span>}
+            <button type="button" aria-current={p === current ? 'page' : undefined} onClick={() => onMove(p * limit)}>
+              {p + 1}
+            </button>
+          </span>
+        ))}
+        <button type="button" disabled={offset + limit >= total} onClick={() => onMove(offset + limit)} aria-label={t('Next')}>
+          <Icon name="chevron-right" />
+        </button>
+      </div>
+    </nav>
   )
 }
 
@@ -185,34 +258,37 @@ export function whenOptions() {
   ]
 }
 
-/** Label/value pairs for a record page. */
+/** Label/value pairs for a record page; an empty value shows as a dash. */
 export function DetailList({ items }: { items: { label: string; value: ReactNode }[] }) {
   return (
-    <dl className="details">
+    <dl className="cr-dl">
       {items.map((i) => (
-        <div key={i.label}>
+        <div key={i.label} style={{ display: 'contents' }}>
           <dt>{i.label}</dt>
-          <dd>{i.value ?? '—'}</dd>
+          <dd>{i.value === null || i.value === undefined || i.value === '' ? <span className="cr-empty-val">—</span> : i.value}</dd>
         </div>
       ))}
     </dl>
   )
 }
 
-/** Tabs on a record page: <Tabs tabs={[{ key: 'deals', title: 'Deals', content: <DealsOf id={id} /> }]} /> */
-export function Tabs({ tabs }: { tabs: { key: string; title: string; content: ReactNode }[] }) {
+/** Tabs on a record page: <Tabs tabs={[{ key: 'deals', title: 'Deals', content: <DealsOf id={id} /> }]} />; count shows a number beside the title. */
+export function Tabs({ tabs }: { tabs: { key: string; title: string; content: ReactNode; count?: number }[] }) {
   const [active, setActive] = useState(tabs[0]?.key)
   const current = tabs.find((tab) => tab.key === active) ?? tabs[0]
   return (
-    <div className="stack">
-      <div className="tabs" role="tablist">
+    <div>
+      <div className="cr-tabs" role="tablist">
         {tabs.map((tab) => (
-          <button key={tab.key} type="button" role="tab" aria-selected={tab === current} className={tab === current ? 'tab active' : 'tab'} onClick={() => setActive(tab.key)}>
+          <button key={tab.key} type="button" role="tab" id={`tab-${tab.key}`} aria-selected={tab === current} className="cr-tab" onClick={() => setActive(tab.key)}>
             {tab.title}
+            {tab.count !== undefined && <span className="cr-count">{tab.count}</span>}
           </button>
         ))}
       </div>
-      {current?.content}
+      <div className="cr-tabpanel" role="tabpanel" aria-labelledby={current ? `tab-${current.key}` : undefined}>
+        {current?.content}
+      </div>
     </div>
   )
 }
@@ -251,15 +327,18 @@ export function fromLocalInput(value: string) {
 /** A stored file: an image shows as a small preview, anything else as a link with its name. href is the API route that checks access. */
 export function FileLink({ href, file, more = 0 }: { href: string; file: { name: string; mime: string }; more?: number }) {
   return (
-    <span className="row">
+    <span className="cr-row">
       {file.mime.startsWith('image/') ? (
         <a href={href} target="_blank" rel="noreferrer">
-          <img src={href} alt={file.name} style={{ maxWidth: 160, maxHeight: 120, display: 'block' }} />
+          <img className="cr-file-img" src={href} alt={file.name} />
         </a>
       ) : (
-        <a href={href}>{file.name}</a>
+        <a className="cr-file" href={href}>
+          <Icon name="file-text" />
+          {file.name}
+        </a>
       )}
-      {more > 0 && <span className="muted">+{more}</span>}
+      {more > 0 && <span className="cr-muted">+{more}</span>}
     </span>
   )
 }
@@ -267,27 +346,32 @@ export function FileLink({ href, file, more = 0 }: { href: string; file: { name:
 /** The files of one field on a record page: each file (images as a preview) with Remove, and a picker that uploads at once. */
 export function FileField({ files, href, accept, onUpload, onRemove, error }: { files: { name: string; mime: string }[]; href: (n: number) => string; accept?: string; onUpload?: (file: File) => void; onRemove?: (n: number) => void; error?: string | null }) {
   return (
-    <div className="stack">
+    <div className="cr-col">
       {files.map((file, n) => (
-        <div key={n} className="row">
+        <div key={n} className="cr-row">
           <FileLink href={href(n)} file={file} />
           {onRemove && (
-            <Button type="button" variant="ghost" onClick={() => onRemove(n)}>
+            <Button type="button" variant="ghost" size="sm" icon="trash-2" onClick={() => onRemove(n)}>
               {t('Remove')}
             </Button>
           )}
         </div>
       ))}
       {onUpload && (
-        <input
-          type="file"
-          accept={accept}
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.target.value = ''
-            if (file) onUpload(file)
-          }}
-        />
+        <label className="cr-btn cr-btn--sm" style={{ width: 'max-content' }}>
+          <Icon name="upload" />
+          {t('Upload a file')}
+          <input
+            type="file"
+            className="cr-sr"
+            accept={accept}
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) onUpload(file)
+            }}
+          />
+        </label>
       )}
       <ErrorText error={error} />
     </div>
@@ -296,7 +380,7 @@ export function FileField({ files, href, accept, onUpload, onRemove, error }: { 
 
 /**
  * A download link for a list's export, with the filters the list shows:
- * <a className="btn btn-ghost" href={exportLink('/api/cars/export', filterQuery, 'xlsx')}>{t('Excel')}</a>
+ * <a className="cr-btn" href={exportLink('/api/cars/export', filterQuery, 'xlsx')}>{t('Excel')}</a>
  */
 export function exportLink(path: string, query: Record<string, string | undefined>, format: 'csv' | 'xlsx') {
   const params = new URLSearchParams()
@@ -359,8 +443,8 @@ export function Chart<T extends { key: string; value: number }>({
   valueTitle: string
 }) {
   const [hover, setHover] = useState<number | null>(null)
-  if (!rows) return <p className="muted">{t('Loading…')}</p>
-  if (!rows.length) return <p className="muted">{t('Nothing here yet')}</p>
+  if (!rows) return <Skeleton width="100%" />
+  if (!rows.length) return <EmptyState icon="chart-column" title={t('Nothing here yet')} />
   const [W, H, L, R, T, B] = [640, 220, 72, 12, 10, 26]
   const values = rows.map((r) => r.value)
   const step = niceStep((Math.max(0, ...values) - Math.min(0, ...values) || 1) / 4)
@@ -384,30 +468,30 @@ export function Chart<T extends { key: string; value: number }>({
   }
   const h = hover === null ? null : rows[hover]
   const chart = (
-    <div className="chart" onMouseLeave={() => setHover(null)}>
+    <div className="cr-chart" onMouseLeave={() => setHover(null)}>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${valueTitle} / ${nameTitle}`}>
         {ticks.map((v) => (
           <g key={v}>
-            <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className={v === 0 ? 'chart-zero' : 'chart-grid'} />
-            <text x={L - 8} y={y(v)} dy="0.32em" textAnchor="end" className="chart-axis">
+            <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className={v === 0 ? 'zero' : 'grid'} />
+            <text x={L - 8} y={y(v)} dy="0.32em" textAnchor="end" className="axis-text">
               {format(v)}
             </text>
           </g>
         ))}
         {rows.map((r, i) =>
           i % every === 0 ? (
-            <text key={r.key} x={x(i)} y={H - 8} textAnchor="middle" className="chart-axis">
+            <text key={r.key} x={x(i)} y={H - 8} textAnchor="middle" className="axis-text">
               {short(name(r))}
             </text>
           ) : null,
         )}
         {kind === 'bar' ? (
-          rows.map((r, i) => <path key={r.key} d={bar(i, r.value)} className="chart-mark" opacity={hover === null || hover === i ? 1 : 0.55} />)
+          rows.map((r, i) => <path key={r.key} d={bar(i, r.value)} className="s1" opacity={hover === null || hover === i ? 1 : 0.55} />)
         ) : (
           <>
-            {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} className="chart-cross" />}
-            <path d={rows.map((r, i) => `${i ? 'L' : 'M'}${x(i)},${y(r.value)}`).join('')} className="chart-line" />
-            {rows.map((r, i) => (hover === i || rows.length === 1 ? <circle key={r.key} cx={x(i)} cy={y(r.value)} r={4} className="chart-point" /> : null))}
+            {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} className="cross" />}
+            <path d={rows.map((r, i) => `${i ? 'L' : 'M'}${x(i)},${y(r.value)}`).join('')} className="l1" />
+            {rows.map((r, i) => (hover === i || rows.length === 1 ? <circle key={r.key} cx={x(i)} cy={y(r.value)} r={4} className="pt" /> : null))}
           </>
         )}
         {/* Hit areas: the whole column, wider than the mark. */}
@@ -416,14 +500,14 @@ export function Chart<T extends { key: string; value: number }>({
         ))}
       </svg>
       {h && hover !== null && (
-        <div className="chart-tip" style={{ left: `${(x(hover) / W) * 100}%`, top: `${(Math.min(y(h.value), y(0)) / H) * 100}%` }}>
-          <div className="muted">{name(h)}</div>
+        <div className="cr-chart__tip" style={{ left: `${(x(hover) / W) * 100}%`, top: `${(Math.min(y(h.value), y(0)) / H) * 100}%` }}>
+          {name(h)}
           <strong>{format(h.value)}</strong>
         </div>
       )}
     </div>
   )
-  const table = <Table rows={rows.map((r) => ({ ...r, id: r.key || '—' }))} columns={[{ key: 'name', title: nameTitle, render: (r) => name(r) }, { key: 'value', title: valueTitle, render: (r) => format(r.value) }]} />
+  const table = <Table rows={rows.map((r) => ({ ...r, id: r.key || '—' }))} columns={[{ key: 'name', title: nameTitle, render: (r) => name(r) }, { key: 'value', title: valueTitle, render: (r) => format(r.value), numeric: true }]} />
   return (
     <Tabs
       tabs={[

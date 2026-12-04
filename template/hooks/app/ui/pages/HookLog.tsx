@@ -1,6 +1,6 @@
 // /#/hook-log (admins): what each incoming webhook got. A refused delivery shows why; its body helps fix imports/<source>.json.
 import { client, call } from '../api'
-import { Badge, Card, ErrorText, Table, dateTime, useQuery } from '../kit'
+import { Badge, ErrorText, PageHeader, Table, dateTime, useQuery } from '../kit'
 import { t } from '../../i18n'
 
 const TONE = { stored: 'good', duplicate: 'info', skipped: 'neutral', rejected: 'bad' } as const
@@ -8,7 +8,8 @@ const TONE = { stored: 'good', duplicate: 'info', skipped: 'neutral', rejected: 
 export function HookLog() {
   const log = useQuery(() => call(client.api['hook-log'].$get({ query: {} })))
   return (
-    <Card title={t('Webhook log')}>
+    <div className="cr-stack">
+      <PageHeader title={t('Webhook log')} />
       <ErrorText error={log.error} />
       <Table
         rows={log.data}
@@ -21,6 +22,6 @@ export function HookLog() {
           { key: 'error', title: t('Details'), render: (d) => d.error ?? <code>{d.payload.slice(0, 200)}</code> },
         ]}
       />
-    </Card>
+    </div>
   )
 }

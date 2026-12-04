@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|move runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|move|theme runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -19,7 +19,7 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'move', 'i18n']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'move', 'i18n', 'theme']
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 const app = join(work, 'app')
@@ -214,6 +214,7 @@ try {
   if (runs('classes')) await classesSection()
   if (runs('payments')) await paymentsSection()
   if (runs('move')) await moveSection()
+  if (runs('theme')) await themeSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -926,7 +927,7 @@ async function crmSection() {
     crmTry.status === 0 && ['team', 'companies', 'contacts', 'deals', 'tasks', 'activity', 'form /#/contact-us', 'pages'].every((n) => crmTry.stdout.includes(`✓ ${n}: `)) && crmTry.stdout.trim().endsWith('all passed') && !existsSync(join(capp, 'data.db')),
     `try passes on the crm example: every entity, the contact form, the pages; data.db untouched (${(crmTry.stdout + crmTry.stderr).trim()})`,
   )
-  ok(readFileSync(join(capp, 'app', 'ui', 'pages', 'Deals.tsx'), 'utf8').includes('className="kanban"') && readFileSync(join(capp, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes('<DealsOfContact contactId={r.id} />'), 'deals are a kanban; the contact page has a Deals tab')
+  ok(readFileSync(join(capp, 'app', 'ui', 'pages', 'Deals.tsx'), 'utf8').includes('className="cr-kanban"') && readFileSync(join(capp, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes('<DealsOfContact contactId={r.id} />'), 'deals are a kanban; the contact page has a Deals tab')
 
   // Leak probe on the generated CRM, and the flow test catching a move it should refuse.
   const dealsApi = join(capp, 'app', 'api', 'deals.ts')
@@ -4191,4 +4192,101 @@ async function paymentsSection() {
     await stopServer()
     stripeApi.close()
   }
+}
+
+// ---- crmrails theme: the knobs, the accent family, contrast warnings, dark tokens; pages still build; an older app upgraded ----
+async function themeSection() {
+  const { contrast, readThemeCss } = await import(pathToFileURL(join(ROOT, 'src', 'lib', 'theme.mjs')).href)
+  const base = join(work, 'theme')
+  mkdirSync(base, { recursive: true })
+  const tapp = join(base, 'app')
+  const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
+  const file = (rel) => join(tapp, rel)
+  const read = (rel) => readFileSync(file(rel), 'utf8')
+  const checkOf = () => {
+    const r = tcli('check')
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+
+  // create takes the theme options; a very light accent is darkened until white text on it reads (4.5:1).
+  const made = createSync(['app', '--name', 'Acme Repairs', '--accent', '#ffd400'], { cwd: base, encoding: 'utf8' })
+  const config = JSON.parse(read('crmrails.json'))
+  const css = readThemeCss(read('app/ui/theme.css'))
+  ok(
+    made.status === 0 && config.theme?.name === 'Acme Repairs' && config.theme?.accent === '#ffd400' && read('app/ui/brand.ts').includes('"Acme Repairs"') && read('app/ui/index.html').includes('<title>Acme Repairs</title>'),
+    `create --name --accent writes crmrails.json "theme", brand.ts and the page title (${made.stderr.trim()}${JSON.stringify(config.theme)})`,
+  )
+  const L = css.light
+  const D = css.dark
+  ok(
+    L.accent && L.accent !== '#ffd400' && contrast(L['on-accent'], L.accent) >= 4.5 && contrast(L['accent-text'], '#ffffff') >= 4.5 && contrast(L['accent-text'], L['accent-soft']) >= 4.5 && L['accent-hover'] && L['focus-ring'] === L.accent && D.accent && contrast(D.accent, '#14171b') >= 4.5 && contrast(D['on-accent'], D.accent) >= 4.5,
+    `the accent family is derived for light and dark: ${JSON.stringify({ light: L, dark: D })}`,
+  )
+  const fw = read('app/ui/crmrails.css')
+  ok(
+    ['[data-theme="dark"] {', '@media (prefers-color-scheme: dark)', '--surface: #14171b;', '--text: #e8ebf0;', '[data-neutral="warm"]', '[data-radius="round"]', '[data-density="compact"]', '.cr-btn--primary', '.cr-table', '.cr-kanban', '.cr-slot', '.cr-pubhead', '.kanban-card'].every((x) => fw.includes(x)) && read('app/ui/styles.css').includes("@import './crmrails.css'"),
+    'crmrails.css has the dark token set (explicit and auto), the knobs, the components and the earlier class names; styles.css imports it first',
+  )
+  const fresh = Date.now()
+  const green = checkOf()
+  const took = Date.now() - fresh
+  ok(green.ok && !green.warnings.some((w) => w.check === 'theme') && took < 6000, `a fresh themed app passes check with no contrast warning, in ${took} ms`)
+
+  // Every knob at once: attributes on <html>, the font link, the store; bad values are refused.
+  const logo = join(base, 'logo.svg')
+  writeFileSync(logo, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#e11d48"/></svg>')
+  const knobs = tcli('theme', '--mode', 'dark', '--neutral', 'warm', '--radius', 'round', '--density', 'compact', '--font', 'Inter', '--logo', logo)
+  const html = read('app/ui/index.html')
+  ok(
+    knobs.status === 0 && /<html[^>]*data-theme="dark" data-neutral="warm" data-radius="round" data-density="compact"/.test(html) && html.includes('family=Inter:wght@400;500;600') && read('app/ui/theme.css').includes('--font-sans: "Inter"') && read('app/ui/brand.ts').includes("import logo from './logo.svg'") && existsSync(file('app/ui/logo.svg')) && JSON.parse(read('crmrails.json')).theme.mode === 'dark' && knobs.stdout.includes('on-accent'),
+    `crmrails theme sets mode, neutral, radius, density, font and logo, and prints the accent shades (${knobs.stdout.split('\n')[0]}${knobs.stderr.trim()})`,
+  )
+  const bad = [tcli('theme', '--mode', 'dim'), tcli('theme', '--accent', 'blue'), tcli('theme', '--radius'), tcli('theme', '--colour', 'red')]
+  ok(bad.every((r) => r.status !== 0) && bad[0].stderr.includes('light, dark, auto') && bad[1].stderr.includes('hex colour'), `bad theme values are refused with what is allowed (${bad.map((r) => r.stderr.trim().split('\n').pop()).join(' | ')})`)
+  ok(tcli('help', 'theme').stdout.includes('crmrails theme --name') && tcli('help').stdout.includes('crmrails theme ['), 'crmrails help theme prints the recipe; crmrails help lists the command')
+
+  // A colour that fails WCAG AA, written by hand: a warning (not an error) naming the pair; the command derives a readable one.
+  const themeCss = file('app/ui/theme.css')
+  writeFileSync(themeCss, ':root {\n  --font-sans: system-ui, sans-serif;\n  --accent: #ffeb3b;\n  --on-accent: #ffffff;\n}\n')
+  const warned = checkOf()
+  const w = warned.warnings.filter((x) => x.check === 'theme')
+  ok(warned.ok && w.some((x) => x.message.includes('text on the accent') && x.message.includes('light mode') && x.file === 'app/ui/theme.css') && w.every((x) => x.fix.includes('crmrails theme --accent')), `a hand-written accent that fails contrast is a theme warning, check stays ok (${JSON.stringify(w.map((x) => x.message))})`)
+  tcli('theme', '--accent', '#ffeb3b')
+  ok(!checkOf().warnings.some((x) => x.check === 'theme'), 'crmrails theme --accent with the same colour derives readable shades: no warning')
+
+  // The pages still build with the theme: generated pages of every kind, then try bundles them.
+  const adds = [
+    tcli('add', 'entity', 'clients', 'name:text:required', 'phone:text'),
+    tcli('add', 'entity', 'deals', 'title:text:required', 'amount:money', 'stage:status:new,won,lost', 'closedOn:date', 'client:ref:clients', '--kanban', '--calendar', 'closedOn'),
+  ]
+  const deals = adds[1].status === 0 ? read('app/ui/pages/Deals.tsx') : ''
+  ok(adds.every((r) => r.status === 0) && deals.includes('<PageHeader') && deals.includes('className="cr-kanban"') && deals.includes('stageTone(') && read('app/ui/pages/DealCard.tsx').includes('<ConfirmButton'), `generated pages use the theme blocks (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const tried = tcli('try')
+  ok(tried.status === 0 && /✓ pages: the bundle of \d+ pages builds/.test(tried.stdout), `try builds the themed bundle (${tried.stdout.trim().split('\n').filter((l) => l.includes('pages') || l.includes('✗')).slice(0, 3).join(' | ')})`)
+
+  // An app made before the theme: its stock files as crmrails 0.4 wrote them, its own CSS rule and accent kept.
+  const oldBase = join(work, 'theme-old')
+  mkdirSync(oldBase, { recursive: true })
+  const oapp = join(oldBase, 'app')
+  const ocli = (...args) => spawnSync('node', [CLI, ...args], { cwd: oapp, encoding: 'utf8' })
+  ok(createSync(['app'], { cwd: oldBase, encoding: 'utf8' }).status === 0, 'create an app to turn into one made before the theme')
+  const legacy = join(ROOT, 'src', 'theme', 'legacy', 'base', 'app', 'ui')
+  for (const f of ['kit.tsx', 'App.tsx', 'main.tsx', 'index.html', 'styles.css']) writeFileSync(join(oapp, 'app', 'ui', f), readFileSync(join(legacy, f), 'utf8'))
+  for (const f of readdirSync(join(legacy, 'pages'))) writeFileSync(join(oapp, 'app', 'ui', 'pages', f), readFileSync(join(legacy, 'pages', f), 'utf8'))
+  for (const f of ['crmrails.css', 'theme.css', 'blocks.tsx', 'icons.tsx', 'brand.ts']) rmSync(join(oapp, 'app', 'ui', f))
+  const oldCss = join(oapp, 'app', 'ui', 'styles.css')
+  writeFileSync(oldCss, readFileSync(oldCss, 'utf8').replace('--accent: #2f6fed;', '--accent: #0f766e;') + '\n.mine { color: var(--accent-text); }\n')
+  const olderCheck = JSON.parse(ocli('check').stdout)
+  const upgraded = ocli('add', 'entity', 'notes', 'body:text:required', 'state:status:open,done', '--kanban')
+  const after = JSON.parse(ocli('check').stdout)
+  const kept = readFileSync(oldCss, 'utf8')
+  const bundle = spawnSync('bun', ['build', 'app/ui/index.html', '--outdir', join(oldBase, 'out')], { cwd: oapp, encoding: 'utf8' })
+  ok(
+    olderCheck.ok && upgraded.status === 0 && upgraded.stdout.includes('theme added to this app') && after.ok && bundle.status === 0 && kept.includes("@import './crmrails.css'") && kept.includes('.mine { color: var(--on-accent); }') && !kept.includes('--panel:') && readFileSync(join(oapp, 'app', 'ui', 'theme.css'), 'utf8').includes('--accent: #0f766e') && readFileSync(join(oapp, 'app', 'ui', 'kit.tsx'), 'utf8').includes("export * from './blocks'"),
+    `an app made before the theme gets it with its next add, keeps its own CSS rule and accent, and stays green and bundled (${upgraded.stdout.split('\n')[0].slice(0, 300)} ${JSON.stringify(after.errors?.slice(0, 3))} ${bundle.stderr.slice(0, 200)})`,
+  )
 }

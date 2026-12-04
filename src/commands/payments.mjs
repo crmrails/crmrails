@@ -274,7 +274,7 @@ export function ${K}Payments() {
   const online = !!setup.data?.online
   const d = list.data
   return (
-    <div className="stack">
+    <div className="cr-stack">
       <Card title={t('Payments')} actions={d && d.dueCents > 0 ? <strong>{t('Due: {amount}', { amount: money(d.dueCents) })}</strong> : null}>
         <ErrorText error={list.error ?? pay.error ?? payRow.error ?? subscribe.error} />
         <Table
@@ -290,12 +290,12 @@ export function ${K}Payments() {
               title: '',
               render: (p) =>
                 isOpen(p.status) && online ? (
-                  <div className="row">
+                  <div className="cr-row">
                     <Button disabled={pay.busy} onClick={() => pay.run(p.id)}>
                       {t('Pay')}
                     </Button>
                     {p.period && setup.data?.subscriptions && (
-                      <Button variant="ghost" onClick={() => subscribe.run(p.paidTable, p.paidId)}>
+                      <Button variant="secondary" onClick={() => subscribe.run(p.paidTable, p.paidId)}>
                         {t('Card subscription')}
                       </Button>
                     )}

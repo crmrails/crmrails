@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useState, type FormEvent } from 'react'
 import { client, call } from './api'
 import { pages } from './pages'
-import { Button, Card, ErrorText, Field, Input, findPage, useAction, useQuery } from './kit'
+import { Alert, AppShell, AuthCard, Button, ErrorText, Field, Input, Loading, PublicFrame, findPage, iconFor, useAction, useQuery } from './kit'
 import type { SessionUser } from '../api/_guard'
 import { t } from '../i18n'
 // crmrails:app-imports
@@ -38,9 +38,9 @@ export function App() {
     const Public = open.page.component
     return (
       <ParamsContext.Provider value={open.params}>
-        <div className="public">
+        <PublicFrame>
           <Public />
-        </div>
+        </PublicFrame>
       </ParamsContext.Provider>
     )
   }
@@ -57,7 +57,7 @@ function SignedIn() {
     return () => window.removeEventListener('crmrails:signed-out', me.reload)
   }, [me.reload])
 
-  if (!me.data) return <div className="center muted">{me.error ?? t('Loading…')}</div>
+  if (!me.data) return <Loading error={me.error} />
   if (!me.data.user) return <SignIn onDone={me.reload} />
   return (
     <UserContext.Provider value={me.data.user}>
@@ -76,35 +76,23 @@ function Shell({ user, organization, emailVerified, onSignOut }: { user: Session
     await call(client.api.auth.logout.$post())
     onSignOut()
   }
+  const nav = visible
+    .filter((p) => !p.hidden && !p.path.includes(':'))
+    // A record page ('/contacts/:id') highlights its list page ('/contacts').
+    .map((p) => ({ href: `#${p.path}`, label: p.title, icon: p.icon ?? iconFor(p.path), current: p === page || (p.path !== '/' && path.startsWith(p.path + '/')) }))
   return (
-    <div className="shell">
-      <nav className="nav">
-        <div className="brand">{organization?.name ?? t('CRM')}</div>
-        {visible
-          .filter((p) => !p.hidden && !p.path.includes(':'))
-          .map((p) => (
-            // A record page ('/contacts/:id') highlights its list page ('/contacts').
-            <a key={p.path} href={`#${p.path}`} className={p === page || (p.path !== '/' && path.startsWith(p.path + '/')) ? 'active' : ''}>
-              {p.title}
-            </a>
-          ))}
-        <div className="nav-foot">
-          <div className="muted">
-            <a href="#/account">{user.name}</a> · {t(user.role)}
-          </div>
-          {organization && <div className="muted">{t('Code for public links: {slug}', { slug: organization.slug })}</div>}
-          <Button variant="ghost" onClick={signOut}>
-            {t('Sign out')}
-          </Button>
-        </div>
-      </nav>
-      <main className="main">
-        {!emailVerified && <ConfirmEmail email={user.email} />}
-        <ParamsContext.Provider value={hit.params}>
-          <Current key={path} />
-        </ParamsContext.Provider>
-      </main>
-    </div>
+    <AppShell
+      nav={nav}
+      title={organization?.name}
+      user={{ name: user.name, email: user.email, role: t(user.role) }}
+      onSignOut={signOut}
+      sideFoot={organization && <span className="cr-caption" style={{ padding: '0 10px' }}>{t('Code for public links: {slug}', { slug: organization.slug })}</span>}
+      banner={!emailVerified && <ConfirmEmail email={user.email} />}
+    >
+      <ParamsContext.Provider value={hit.params}>
+        <Current key={path} />
+      </ParamsContext.Provider>
+    </AppShell>
   )
 }
 
@@ -116,17 +104,20 @@ function ConfirmEmail({ email }: { email: string }) {
     setSent(true)
   })
   return (
-    <div className="card row" style={{ marginBottom: 16 }}>
-      <span>{t('Confirm your e-mail: we sent a link to {email}.', { email })}</span>
-      {sent ? (
-        <span className="muted">{t('Sent again.')}</span>
-      ) : (
-        <Button variant="ghost" onClick={() => again.run()} disabled={again.busy}>
-          {t('Send the link again')}
-        </Button>
-      )}
+    <Alert
+      tone="warn"
+      title={t('Confirm your e-mail: we sent a link to {email}.', { email })}
+      action={
+        !sent && (
+          <Button variant="secondary" size="sm" onClick={() => again.run()} busy={again.busy}>
+            {t('Send the link again')}
+          </Button>
+        )
+      }
+    >
+      {sent && t('Sent again.')}
       <ErrorText error={again.error} />
-    </div>
+    </Alert>
   )
 }
 
@@ -150,9 +141,15 @@ function SignIn({ onDone }: { onDone: () => void }) {
   }
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })
   return (
-    <div className="center">
-      <Card title={signup ? t('Create an organization') : t('Sign in')}>
-        <form onSubmit={submit} className="stack">
+    <AuthCard
+      title={signup ? t('Create an organization') : t('Sign in')}
+      foot={
+        <Button type="button" variant="ghost" onClick={() => setSignup(!signup)}>
+          {signup ? t('I have an account') : t('Create an organization')}
+        </Button>
+      }
+    >
+        <form onSubmit={submit}>
           {signup && (
             <>
               <Field label={t('Organization')}>
@@ -175,13 +172,13 @@ function SignIn({ onDone }: { onDone: () => void }) {
             </Field>
           )}
           <ErrorText error={action.error} />
-          <Button disabled={action.busy}>{signup ? t('Create and sign in') : t('Sign in')}</Button>
-          <Button type="button" variant="ghost" onClick={() => setSignup(!signup)}>
-            {signup ? t('I have an account') : t('Create an organization')}
-          </Button>
-          {!signup && <a href="#/forgot">{t('Forgot your password?')}</a>}
+          <Button busy={action.busy}>{signup ? t('Create and sign in') : t('Sign in')}</Button>
+          {!signup && (
+            <a className="cr-auth__foot" href="#/forgot">
+              {t('Forgot your password?')}
+            </a>
+          )}
         </form>
-      </Card>
-    </div>
+    </AuthCard>
   )
 }

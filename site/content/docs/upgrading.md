@@ -51,6 +51,17 @@ What to expect in an app made with 0.3.0:
 - **A stricter check.** The 0.4.0 probe plants rows dated in the past and the future (so a hand-written "overdue" route without the owner filter is caught) and treats a staff GET that hands manager B a row with manager A's `ownerId` as a leak even when the table has no text column. A hand-written route that passed 0.3.0 can fail now: that is a real leak, fix it like any error.
 - The app's `AGENTS.md` is not rewritten by an upgrade. A new app made with 0.4.0 has a line for `add view` and `add classes` and points to the `payments` and `public` (catalogs) recipes; in an older app, point the agent at `bunx crmrails help payments` (and `classes`, `lists`, `public`) or copy the lines over.
 
+## The default theme (after 0.4.0)
+
+The next release changes the look of every page and, unlike earlier upgrades, touches files in `app/ui/` of an existing app. Nothing happens until you run a generator or `bunx crmrails theme`; then crmrails:
+
+- adds `app/ui/crmrails.css` (tokens and component styles), `theme.css`, `brand.ts`, `blocks.tsx` and `icons.tsx`, the Google Fonts link and the theme attributes in `index.html`;
+- replaces template files the app never edited (`App.tsx`, `kit.tsx`, `main.tsx`, the sign-in, team and account pages, the CRM calendar, timeline, bulk bar and saved views): they are compared byte for byte with what 0.4.0 wrote;
+- removes the stock rules from `app/ui/styles.css` and keeps the rules your app added (`var(--accent-text)` in them becomes `var(--on-accent)`, its old name); an accent you had set there becomes the theme's accent;
+- in an edited `kit.tsx`, replaces only the components you did not edit and adds the new blocks; an edited `Button` is kept and wrapped so new pages can pass `size`, `icon` and `busy`.
+
+Pages generated before keep their markup; their class names (`card`, `btn`, `kanban`, `calendar-day`…) are styled in the new look. Run `bunx crmrails snapshot` first if you want an easy way back, then `check` and `try` as usual. Recipe: [Theme](https://crmrails.com/docs/recipes/theme).
+
 ## Older versions
 
 Then read the [changelog](https://crmrails.com/changelog) from your old version up. Lines marked **Changed:** need action in existing apps; for example, in 0.3.0 the public booking API moved from `/api/book/<path>` to `/api/<path>` (`crmrails try` falls back to the old path for older apps), and the generated form test also checks the stored lead source and the e-mail.

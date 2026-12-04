@@ -1,7 +1,7 @@
 // The link from the sign-up e-mail (/verify/:token): confirms the address once, then goes on to the app.
 import { useEffect } from 'react'
 import { client, call } from '../api'
-import { Card, ErrorText, useAction } from '../kit'
+import { AuthCard, ErrorText, useAction } from '../kit'
 import { useParams } from '../App'
 import { t } from '../../i18n'
 
@@ -16,17 +16,15 @@ export function VerifyEmail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
   return (
-    <div className="center">
-      <Card title={t('Confirm your e-mail')}>
+    <AuthCard title={t('Confirm your e-mail')}>
         {verify.error ? (
-          <div className="stack">
+          <div className="cr-stack">
             <ErrorText error={verify.error} />
             <a href="#/">{t('Back to sign-in')}</a>
           </div>
         ) : (
-          <p className="muted">{t('Loading…')}</p>
+          <p className="cr-muted">{t('Loading…')}</p>
         )}
-      </Card>
-    </div>
+    </AuthCard>
   )
 }

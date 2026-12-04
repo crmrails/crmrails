@@ -3,8 +3,9 @@
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { insertAtMarker } from './packs.mjs'
-import { loadConfig } from './project.mjs'
-import { TEMPLATE_DIR } from './paths.mjs'
+import { listFiles, loadConfig, saveConfig } from './project.mjs'
+import { FRAMEWORK_ROOT, TEMPLATE_DIR } from './paths.mjs'
+import { frameworkCss, themeCss } from './theme.mjs'
 
 /** Copy template/base files (e.g. app/api/_export.ts) the app does not have. */
 export function ensureTemplateFiles(root, rels) {
@@ -25,20 +26,14 @@ function tail(rel, head) {
   return text.slice(at)
 }
 
-/** exportLink, periodPresets, periodLabel and Chart in app/ui/kit.tsx, and the chart and print styles in styles.css. */
+/** exportLink, periodPresets, periodLabel and Chart in app/ui/kit.tsx (their styles are in crmrails.css, which ensureTheme adds). */
 export function ensureKitParts(root) {
-  const changed = []
+  const changed = ensureTheme(root)
   const kit = join(root, 'app', 'ui', 'kit.tsx')
   const kitText = readFileSync(kit, 'utf8')
   if (!/export function exportLink\b/.test(kitText)) {
     writeFileSync(kit, kitText.trimEnd() + '\n' + tail('app/ui/kit.tsx', "\n/**\n * A download link for a list's export"))
     changed.push('app/ui/kit.tsx (exportLink, periodPresets, Chart)')
-  }
-  const css = join(root, 'app', 'ui', 'styles.css')
-  const cssText = readFileSync(css, 'utf8')
-  if (!cssText.includes('.chart-mark')) {
-    writeFileSync(css, cssText.trimEnd() + '\n' + tail('app/ui/styles.css', '\n/* Charts (Chart in kit.tsx)'))
-    changed.push('app/ui/styles.css (charts, printing)')
   }
   return changed
 }
@@ -60,4 +55,153 @@ export function ensureRussian(root, keys) {
     added.push(key)
   }
   return added
+}
+
+// ---- the theme (crmrails 0.5): apps made before it get the stylesheet, the blocks and the new markup of untouched files ----
+const LEGACY_DIR = join(FRAMEWORK_ROOT, 'src', 'theme', 'legacy')
+
+/** Template UI files as earlier crmrails wrote them: [{ app: 'app/ui/kit.tsx', legacy: text, now: template path }]. */
+function legacyFiles() {
+  return listFiles(LEGACY_DIR).filter((rel) => rel.includes('app')).map((rel) => {
+    const parts = rel.split(/[\\/]/)
+    const at = parts.indexOf('app')
+    return { app: parts.slice(at).join('/'), legacy: readFileSync(join(LEGACY_DIR, rel), 'utf8'), now: join(FRAMEWORK_ROOT, 'template', rel) }
+  })
+}
+
+/** The stock rules of the earlier app/ui/styles.css (base, charts, the crm pieces), each as its own block. */
+function legacyCssBlocks() {
+  const base = readFileSync(join(LEGACY_DIR, 'base', 'app', 'ui', 'styles.css'), 'utf8')
+  const at = base.indexOf('\n/* Charts (Chart in kit.tsx)')
+  const crm = existsSync(join(LEGACY_DIR, 'crm', 'styles.css')) ? readFileSync(join(LEGACY_DIR, 'crm', 'styles.css'), 'utf8') : ''
+  return [base.slice(0, at), base.slice(at), crm].map((b) => b.trim()).filter(Boolean)
+}
+
+/** Texts of the theme's blocks, shell and generated pages (their Russian is in template/base/app/locales/ru.ts). */
+export const THEME_RU = ['Navigation', 'Breadcrumb', 'Sections', 'Pages', 'Your account', 'Profile', 'Theme', 'Light', 'Dark', 'Auto', 'Show or hide the menu', 'Close the menu', 'Close', 'This cannot be undone.', 'Delete this record?', 'It cannot be restored.', 'Remove {name} from the team?', 'They can no longer sign in. Their rows stay.', 'Nothing matches these filters', 'Add the first one with the form below.', 'Clear filters', 'Select', 'Saved views', 'Upload a file', 'Times', 'Period', 'Saved', 'Details', 'Edit', 'Delete', 'Cancel', 'Search', 'My account', 'Sign out', 'Loading…', 'New record']
+
+const KIT_PARTS = ['Button', 'Input', 'Select', 'Field', 'Card', 'Badge', 'ErrorText', 'Table', 'Pager', 'DetailList', 'Tabs', 'FileLink', 'FileField', 'Chart']
+/** `export function Name…` up to its closing brace at the start of a line. */
+const partOf = (text, name) => text.match(new RegExp(`export function ${name}\\b[\\s\\S]*?\\n}\\n`))?.[0] ?? null
+
+/**
+ * An app made before the theme: app/ui/crmrails.css, theme.css, brand.ts, icons.tsx, blocks.tsx; index.html loads them;
+ * the stock rules of styles.css give way to the theme (rules the app added stay); kit.tsx exports the blocks and its untouched
+ * components take the new markup; untouched template pages (App.tsx, Team…) are replaced. Returns what changed.
+ */
+export function ensureTheme(root) {
+  const ui = join(root, 'app', 'ui')
+  const changed = []
+  if (!existsSync(join(ui, 'index.html')) || !existsSync(join(ui, 'kit.tsx'))) return changed
+  const fresh = !existsSync(join(ui, 'crmrails.css'))
+  for (const f of ['icons.tsx', 'blocks.tsx', 'brand.ts', 'theme.css']) {
+    if (existsSync(join(ui, f))) continue
+    copyFileSync(join(TEMPLATE_DIR, 'app', 'ui', f), join(ui, f))
+    changed.push(`app/ui/${f}`)
+  }
+  if (fresh) {
+    writeFileSync(join(ui, 'crmrails.css'), frameworkCss())
+    changed.push('app/ui/crmrails.css')
+  }
+
+  // index.html: the font links before styles.css (which imports the theme), the knob attributes on <html>.
+  const indexPath = join(ui, 'index.html')
+  let html = readFileSync(indexPath, 'utf8')
+  if (!html.includes('crmrails:fonts')) {
+    const tpl = readFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'index.html'), 'utf8')
+    const block = tpl.slice(tpl.indexOf('    <!-- crmrails:fonts -->'), tpl.indexOf('    <link rel="stylesheet" href="./styles.css" />'))
+    html = html.includes('<link rel="stylesheet" href="./styles.css" />') ? html.replace('    <link rel="stylesheet" href="./styles.css" />', block + '    <link rel="stylesheet" href="./styles.css" />') : html.replace('</head>', block + '  </head>')
+    if (!/<html[^>]*data-theme=/.test(html)) html = html.replace(/<html\b([^>]*)>/, '<html$1 data-theme="auto" data-neutral="cool" data-radius="default" data-density="comfortable">')
+    writeFileSync(indexPath, html)
+    changed.push('app/ui/index.html (fonts, theme attributes)')
+  }
+
+  // styles.css: the old stock rules and variables go (crmrails.css has them in the new look); the app's own rules stay.
+  const cssPath = join(ui, 'styles.css')
+  if (existsSync(cssPath)) {
+    const css = readFileSync(cssPath, 'utf8')
+    if (/--panel\s*:/.test(css) || css.includes('.calendar-day {')) {
+      let rest = css.replace(/\r\n/g, '\n')
+      for (const b of legacyCssBlocks()) rest = rest.replace(b, '')
+      let accent = null
+      rest = rest.replace(/:root\s*\{[^}]*--panel\s*:[^}]*\}\n?/, (m) => {
+        accent = m.match(/--accent\s*:\s*(#[0-9a-fA-F]{3,6})\s*;/)?.[1] ?? null
+        return ''
+      })
+      // Earlier styles called the text on the accent --accent-text; the theme calls it --on-accent.
+      rest = rest.replace(/var\(--accent-text\)/g, 'var(--on-accent)').trim()
+      const stub = readFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'styles.css'), 'utf8')
+      writeFileSync(cssPath, rest ? `${stub}\n/* Rules kept from the app's earlier styles.css */\n${rest}\n` : stub)
+      changed.push(rest ? "app/ui/styles.css (the stock rules moved to crmrails.css; the app's own rules kept)" : 'app/ui/styles.css (the stock rules moved to crmrails.css)')
+      if (accent && accent.toLowerCase() !== '#2f6fed') {
+        const config = loadConfig(root)
+        config.theme = { ...(config.theme ?? {}), accent: accent.toLowerCase() }
+        saveConfig(root, config)
+        writeFileSync(join(ui, 'theme.css'), themeCss(config.theme))
+        changed.push(`app/ui/theme.css (accent ${accent} from the earlier styles.css)`)
+      }
+    }
+    // styles.css is the one stylesheet index.html loads; it imports the theme first, so the app's rules come after it.
+    const now = readFileSync(cssPath, 'utf8')
+    if (!now.includes("@import './crmrails.css'")) {
+      writeFileSync(cssPath, `/* The theme first (crmrails help theme), then the app's own rules. */\n@import './crmrails.css';\n@import './theme.css';\n\n${now}`)
+      changed.push('app/ui/styles.css (imports the theme)')
+    }
+  }
+
+  // Untouched template files of an earlier crmrails take the new markup.
+  const config = loadConfig(root)
+  const replaced = []
+  for (const f of legacyFiles()) {
+    const path = join(root, f.app)
+    if (!existsSync(path) || !existsSync(f.now) || f.app.endsWith('.css') || f.app.endsWith('.html')) continue
+    if (f.now.includes(`${join('template', 'tenants')}`) !== !!config.tenants && f.app === 'app/ui/App.tsx') continue
+    if (readFileSync(path, 'utf8') !== f.legacy) continue
+    copyFileSync(f.now, path)
+    replaced.push(f.app)
+  }
+  if (replaced.length) changed.push(`${replaced.join(', ')} (untouched, so in the new markup)`)
+  const ru = ensureRussian(root, THEME_RU)
+  if (ru.length) changed.push(`app/locales/ru.ts (${ru.length} texts of the theme)`)
+
+  // kit.tsx edited by the app: its untouched components are replaced one by one; the rest is patched to compile.
+  const kitPath = join(ui, 'kit.tsx')
+  let kit = readFileSync(kitPath, 'utf8')
+  if (!kit.includes("from './blocks'")) {
+    const legacyKit = legacyFiles().find((f) => f.app === 'app/ui/kit.tsx')?.legacy ?? ''
+    const now = readFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'kit.tsx'), 'utf8')
+    const kept = []
+    for (const name of KIT_PARTS) {
+      const mine = partOf(kit, name)
+      const was = partOf(legacyKit, name)
+      const next = partOf(now, name)
+      if (!mine || !next) continue
+      if (mine === was) kit = kit.replace(mine, next)
+      else kept.push(name)
+    }
+    if (!kit.includes('export type Column<T> = { key: string; title: string; render: (row: T) => ReactNode; numeric?: boolean }')) kit = kit.replace('export type Column<T> = { key: string; title: string; render: (row: T) => ReactNode }', 'export type Column<T> = { key: string; title: string; render: (row: T) => ReactNode; numeric?: boolean }')
+    kit = kit.replace(/(export type Page = \{[^\n]*?portal\?: boolean)( \})/, '$1; icon?: IconName$2')
+    kit = kit.replace("variant?: 'primary' | 'ghost' | 'danger'", "variant?: 'primary' | 'secondary' | 'ghost' | 'danger'")
+    kit = kit.replace("tone?: 'neutral' | 'good' | 'bad' | 'info' }", 'tone?: Tone }')
+    kit = kit.replace(/(import \{[^\n]*\} from '\.\.\/i18n'\n)/, `$1import { EmptyState, Icon, Skeleton, type IconName, type Tone } from './blocks'\n\nexport * from './blocks'\n`)
+    if (!kit.includes("from './blocks'")) kit = `import { EmptyState, Icon, Skeleton, type IconName, type Tone } from './blocks'\nexport * from './blocks'\n` + kit
+    // An edited Button stays the app's own; the props new pages pass (size, icon, busy) are put on top of it.
+    if (kept.includes('Button') && /export function Button\(/.test(kit)) {
+      kit = kit.replace(/export function Button\(/, 'function AppButton(').trimEnd() + `
+
+/** The app's own Button (AppButton above) with the theme's size, icon and busy (added by crmrails theme). */
+export function Button({ size = 'md', icon, busy, children, ...props }: Parameters<typeof AppButton>[0] & { size?: 'sm' | 'md' | 'lg'; icon?: IconName; busy?: boolean }) {
+  return (
+    <AppButton {...props} aria-busy={busy || undefined} disabled={props.disabled || busy} className={[size === 'md' ? '' : \`cr-btn--\${size}\`, props.className ?? ''].join(' ').trim()}>
+      {busy ? <span className="cr-spinner" aria-hidden="true" /> : icon && <Icon name={icon} />}
+      {children}
+    </AppButton>
+  )
+}
+`
+    }
+    writeFileSync(kitPath, kit)
+    changed.push(`app/ui/kit.tsx (exports the theme blocks${kept.length ? `; ${kept.join(', ')} edited by the app, kept as they are` : ''})`)
+  }
+  return changed
 }

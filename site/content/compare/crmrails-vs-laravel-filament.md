@@ -12,7 +12,7 @@ This page compares crmrails {{version}} with [Laravel](https://laravel.com) and 
 | | crmrails {{version}} | Laravel + Filament |
 |---|---|---|
 | Stack | TypeScript: Bun, Hono, Drizzle, React 19, Zod | PHP: Laravel, with Filament's Livewire-based admin UI |
-| Admin UI | Generated list and record pages, search, filters, kanban, calendars, saved views, bulk edit, reports with charts; one fixed look | A full admin-panel builder: resources, forms, tables, actions, widgets, themes, a large plugin directory; far richer UI |
+| Admin UI | Generated list and record pages, search, filters, kanban, calendars, saved views, bulk edit, reports with charts; one default theme with knobs (name, logo, accent, font, radius, density, dark mode) | A full admin-panel builder: resources, forms, tables, actions, widgets, themes, a large plugin directory; far richer UI |
 | Access rules | Owner filter, roles and outside accounts generated; `crmrails check` calls every route as another manager, role, account and visitor and fails on a leak | Laravel policies and gates, applied by Filament to resources; you write tests (Pest or PHPUnit) to prove them; no built-in probe that calls every route as another user |
 | Booking | `add booking`: hours, free slots, no double booking, seats, public page | Not part of Filament or Laravel; build it or use a package |
 | Group classes | `add classes`: a weekly timetable with places, a waitlist, a public schedule with a cancel link, attendance, teachers who see only their classes | Not part of Filament or Laravel; build it or use a package |

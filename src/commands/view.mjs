@@ -157,14 +157,17 @@ function viewPage(ctx) {
   L.push(`  const [offset, setOffset] = useState(0)`)
   L.push(`  const rows = useQuery(() => call(client.api.${T}.views.${name}.$get({ query: { limit: String(PAGE), offset: String(offset) } })), [offset])`)
   L.push(`  return (`)
-  L.push(`    <Card`)
-  L.push(`      title={${listTitle} + ' · ' + ${tr(title)}}`)
-  L.push(`      actions={`)
-  L.push(`        <a className="btn btn-ghost" href={link('/${T}')}>`)
-  L.push(`          {t('List')}`)
-  L.push(`        </a>`)
-  L.push(`      }`)
-  L.push(`    >`)
+  L.push(`    <div className="cr-stack">`)
+  L.push(`      <PageHeader`)
+  L.push(`        title={${listTitle} + ' · ' + ${tr(title)}}`)
+  L.push(`        count={rows.data?.total}`)
+  L.push(`        actions={`)
+  L.push(`          <a className="cr-btn" href={link('/${T}')}>`)
+  L.push(`            <Icon name="list" />`)
+  L.push(`            {t('List')}`)
+  L.push(`          </a>`)
+  L.push(`        }`)
+  L.push(`      />`)
   L.push(`      <ErrorText error={rows.error} />`)
   L.push(`      <Table`)
   L.push(`        rows={rows.data?.rows}`)
@@ -173,7 +176,7 @@ function viewPage(ctx) {
   L.push(`        ]}`)
   L.push(`      />`)
   L.push(`      <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />`)
-  L.push(`    </Card>`)
+  L.push(`    </div>`)
   L.push(`  )`)
   L.push(`}`)
   const code = L.join('\n')
@@ -182,7 +185,7 @@ function viewPage(ctx) {
   H.push(`// the rows come from GET /api/${T}/views/${name} (app/api/${T}.ts), owner filter included.`)
   H.push(`import { useState } from 'react'`)
   H.push(`import { client, call } from '../api'`)
-  H.push(`import { ${used(code, ['Badge', 'Card', 'ErrorText', 'FileLink', 'Pager', 'Table', 'date', 'dateTime', 'link', 'money', 'useQuery'])} } from '../kit'`.replace(/,(?=\S)/g, ', '))
+  H.push(`import { ${used(code, ['Badge', 'Card', 'ErrorText', 'FileLink', 'Icon', 'PageHeader', 'Pager', 'Table', 'date', 'dateTime', 'link', 'money', 'stageTone', 'useQuery'])} } from '../kit'`.replace(/,(?=\S)/g, ', '))
   H.push(`import { t } from '../../i18n'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }
@@ -360,11 +363,13 @@ export async function addView(argv, { root = findRoot(), snapshot = true, quiet 
   // A link to it from the list page, next to the export links.
   let linked = false
   const listText = existsSync(join(root, rel.list)) ? readFileSync(join(root, rel.list), 'utf8') : null
-  const anchor = `            <a className="btn btn-ghost" href={exportLink('/api/${T}/export'`
-  if (listText?.includes(anchor)) {
+  // The export link of the list page as crmrails writes it now, or as earlier versions did.
+  const anchor = [`            <a className="cr-btn" href={exportLink('/api/${T}/export'`, `            <a className="btn btn-ghost" href={exportLink('/api/${T}/export'`].find((a) => listText?.includes(a))
+  if (anchor) {
     const at = listText.indexOf(anchor)
-    const block = [`            <a className="btn btn-ghost" href={link('/${T}/views/${name}')}>`, `              {${tr(title)}}`, `            </a>`].join('\n') + '\n'
-    writeFileSync(join(root, rel.list), ensureImport(listText.slice(0, at) + block + listText.slice(at), ['link'], '../kit'))
+    const themed = anchor.includes('cr-btn')
+    const block = [`            <a className="${themed ? 'cr-btn' : 'btn btn-ghost'}" href={link('/${T}/views/${name}')}>`, ...(themed ? [`              <Icon name="list-filter" />`] : []), `              {${tr(title)}}`, `            </a>`].join('\n') + '\n'
+    writeFileSync(join(root, rel.list), ensureImport(listText.slice(0, at) + block + listText.slice(at), themed ? ['Icon', 'link'] : ['link'], '../kit'))
     linked = true
   }
   if (config.lang === 'ru') {

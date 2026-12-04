@@ -9,7 +9,7 @@ npx crmrails create my-app      # or: bunx crmrails create my-app   (requires Bu
 cd my-app && bun run dev        # http://localhost:3000, the first account you create is the admin
 ```
 
-An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page and a UI kit. Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite or Postgres, React 19, Zod) and is yours to edit.
+An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page, a UI kit and a default theme (light and dark; `crmrails theme` sets the name, logo, accent, font, radius and density). Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite or Postgres, React 19, Zod) and is yours to edit.
 
 > **Status: v0.4, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
 >

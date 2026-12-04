@@ -8,6 +8,7 @@ import { unapprovedDataLoss, ALLOW_MARKER } from './db.mjs'
 import { SECRET_PATTERNS } from '../lib/secrets.mjs'
 import { importConfigProblems, lineOfKey } from '../import/config.mjs'
 import { TABLE_FN, dialectOf } from '../lib/dialect.mjs'
+import { themeWarnings } from '../lib/theme.mjs'
 
 const MAX_ERRORS = 25
 
@@ -494,7 +495,7 @@ export function runCheck(root) {
     ...migrations(root),
     ...migrationDrift(root),
   ]
-  const warnings = [...(probe?.warnings ?? []), ...translations(root, config)]
+  const warnings = [...(probe?.warnings ?? []), ...translations(root, config), ...themeWarnings(root, config)]
   if (!bun) warnings.push({ check: 'probe', message: 'bun is not installed: routes were not called, only a text check for requireUser/requireRole ran; tests did not run' })
   const result = {
     ok: errors.length === 0,

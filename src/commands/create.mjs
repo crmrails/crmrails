@@ -8,10 +8,11 @@ import { hasBun, run } from '../lib/run.mjs'
 import { generateMigration } from './db.mjs'
 import { writeTenantFiles } from './tenants.mjs'
 import { DIALECTS, convertChanged } from '../lib/dialect.mjs'
+import { applyTheme, nextTheme } from './theme.mjs'
 
 export const LANGS = ['en', 'ru']
 
-export async function create(dir, { install = true, lang = 'en', example = null, tenants = false, db = 'sqlite' } = {}) {
+export async function create(dir, { install = true, lang = 'en', example = null, tenants = false, db = 'sqlite', theme = {} } = {}) {
   if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--db postgres]')
   if (!DIALECTS.includes(db)) throw new Error(`--db ${db}: the app's database is sqlite (the default) or postgres (crmrails help database)`)
   if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')}`)
@@ -35,6 +36,8 @@ export async function create(dir, { install = true, lang = 'en', example = null,
   if (tenants) writeTenantFiles(root)
   saveConfig(root, { version: VERSION, lang, ...(db === 'postgres' ? { db } : {}), packs: [], entities: {}, ...(tenants ? { tenants: true } : {}) })
   convertChanged(root)
+  // The look: app/ui/crmrails.css from this crmrails, and the theme options given to create (crmrails theme later).
+  applyTheme(root, nextTheme(root, theme))
   renderAgents(root)
   const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''}${db === 'postgres' ? ', Postgres' : ''}): ${tenants ? 'organizations (sign-up creates one and its admin), roles, team' : 'sign-in, roles, team'}${example ? '' : '; no business tables yet'}`]
   // The example is built by the same generators an agent runs; their commands are listed in AGENTS.md.
