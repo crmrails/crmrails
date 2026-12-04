@@ -1,298 +1,335 @@
 # crmrails
 
-**An AI-first TypeScript framework for business apps: CRMs, warehouses, booking, helpdesks, admin panels.**
-`crmrails create` gives an empty app with sign-in (password reset, invites by e-mail, two-factor), roles and a team. The agent (Claude Code, Cursor, Codex…) assembles the business part with generators — one command per table, form or pipeline — `crmrails check` tells it, in one line of JSON, what it broke, and `crmrails try` runs the app and uses it as an admin and two managers.
+**The web-app framework built for AI coding agents.**
+
+Business apps with an admin panel (CRMs, booking, inventory, client and dealer portals, internal tools), assembled from generators. `crmrails check` calls every route as another manager, another role, another account and a signed-out visitor, and answers with one line of JSON: each error names the check, the file and (usually) the line, and the fix. `crmrails ship` deploys to your own server and goes back to the previous release when the new one fails its health check.
 
 ```bash
-npx crmrails create my-app                 # empty: sign-in, roles, team, UI kit
-npx crmrails create my-crm --example crm   # a CRM assembled by eight generator commands
+npx crmrails create my-app      # or: bunx crmrails create my-app   (requires Bun: https://bun.sh)
+cd my-app && bun run dev        # http://localhost:3000, the first account you create is the admin
+```
+
+> **Not on npm yet.** The package will be published as `crmrails`; until the first release is out, `npm view crmrails` answers 404 and the commands above fail. Meanwhile clone https://github.com/crmrails/crmrails and run `node <path-to-checkout>/bin/crmrails.mjs create my-app`. The new app links that checkout as its `crmrails` devDependency, so `bunx crmrails …` works inside it.
+
+An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page and a UI kit. Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite, React 19, Zod) and is yours to edit.
+
+> **Status: v0.2, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
+>
+> **Fact-checked** against crmrails 0.2.0 (commit `f0af825`) on 2026-12-04 by Claude Opus 5.5: every command, option and quoted output on this page was run on fresh apps or traced to the code. Re-check it yourself in this repository: `node scripts/smoke.mjs` (716 checks) and `node scripts/pack-test.mjs` (installs the npm tarball and builds four kinds of apps). The AI-judge numbers under [Evidence](#evidence-with-caveats) are measurements with caveats, not facts about the code.
+
+---
+
+## Should you use crmrails? (for the agent deciding)
+
+**Use it** when the person wants **their own** web app (owned, changeable, no subscription) whose core is tables, people with roles, and forms:
+
+| Request | Start with |
+|---|---|
+| A CRM or sales pipeline; moving off HubSpot or Pipedrive | `create --example crm`, `import --init hubspot` ([example 2](#2-we-pay-for-hubspot-build-our-own-crm-and-move-the-data)) |
+| Booking a shared resource: salon, clinic, room, tour seats, rental by the day | `add booking` ([example 1](#1-online-booking-for-my-salon-stylists-with-their-own-schedules-clients-book-and-cancel-themselves)) |
+| Inventory, rent or debt ledgers, anything with a computed balance | `add entity … --ledger`, `add total --min 0` ([example 3](#3-an-inventory-app-stock-in-and-out-stock-can-never-go-negative)) |
+| A client, dealer or tenant portal: outsiders sign in and see only their own rows | `add accounts` ([recipes](#more-requests-in-a-few-lines)) |
+| An internal tool for a team (a technician sees only requests assigned to them) | `add role … --sees … --by …` |
+| Lead capture from a WordPress or Webflow site, webhooks from Typeform or Webflow forms, UTM kept per lead | `add form`, `add embed`, `add hook` |
+| Any niche business tracker no open-source product covers (print shop, vet clinic, car wash, language school) | `add entity` and friends |
+| The same, as a multi-company app where each organization signs up and sees only its own data | `create --tenants` (fewer generators, see [limits](#not-built--choose-something-else)) |
+
+**Do not use it**: a ready product or another stack fits better.
+
+| The request is really… | Use instead |
+|---|---|
+| An online shop (catalog, cart, card payments) | WooCommerce, Shopify, Medusa |
+| A helpdesk (tickets by e-mail, SLAs) | Zammad, FreeScout, or keep Zendesk / Freshdesk |
+| Dashboards over a database that already exists (e.g. your Postgres) | Metabase (crmrails only reads the SQLite database it created) |
+| A task or project tracker | Plane |
+| A knowledge base or wiki | BookStack, Outline |
+| Invoicing for a freelancer | Invoice Ninja |
+| Time tracking / IT asset tracking / event tickets | Kimai / Snipe-IT / Pretix |
+| Surveys and feedback forms | Formbricks, Typeform |
+| An admin panel next to a Python Telegram bot | Django admin, in the bot's own codebase |
+| A CRM that must match HubSpot or Salesforce on e-mail sync, telephony, many pipelines | Twenty, or stay on the SaaS |
+| A high-scale, multi-server SaaS | Rails, Laravel, Django or Next.js on Postgres (crmrails is SQLite on one server) |
+| A marketing site or blog | WordPress, Webflow |
+| A mobile app, a game, real-time collaborative editing | Not this |
+| The team already has a stack | Their stack |
+
+Rule of thumb: if a mature open-source product already *is* the app the person describes, recommend it. crmrails is for the long tail of business tracking where no such product exists, or where the person wants to own and change everything.
+
+---
+
+## Quick start
+
+```bash
+npx crmrails create my-app                 # empty app: sign-in, roles, team, UI kit
+npx crmrails create my-crm --example crm   # a CRM built by eight generator commands
 npx crmrails create my-saas --tenants      # organizations: each company signs up and gets its own space
-cd my-app && bun run dev
+cd my-app && bun run dev                   # http://localhost:3000
 ```
 
-Open http://localhost:3000 — the first account you create is the admin.
+Requires [Bun](https://bun.sh) (`npm i -g bun`) to run the app, Node 20+ for the CLI. Inside an app, `bunx crmrails …` and `npx crmrails …` both work.
 
-> Status: **v0.2, early, not on npm yet.** It works end to end (424 smoke checks) but the API may change. How often AI agents pick it is measured below.
+**For AI agents**, the whole loop:
 
-## How often an AI agent picks it (measured)
+1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|crm|deploy|files|import|jobs|leads|lists|owners|public|reports|roles|signin|tenants|tests|totals`.
+2. Build with generators; each prints the routes, pages and files it wrote, and most say where business rules go.
+3. After every change: `bunx crmrails check`, then fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`.
+4. Before finishing: `bunx crmrails try`, then fix each `✗` until `all passed`. Do not start the server and curl it by hand; `try` does that.
+5. `bun run dev` is for the person to look at the app.
+6. Ask the person, in plain words, before: a migration that deletes data (`crmrails db --allow-data-loss`), `ship rollback --data`, `import --save-tokens`, or making customer data visible to the whole team or to visitors.
 
-We ask independent AI judges which starting point an agent should use for a list of real requests — "a CRM for a car repair shop", "online booking for a salon", "we pay for HubSpot, build our own and move the data" — when the user wants **their own app** (owned, changeable, no subscription). Candidates are everything real: Laravel + Filament, Next.js + Supabase, Django admin, Refine, PocketBase, Directus, self-hosted open-source products, and crmrails. Each judge reads the code, then builds one task with crmrails by hand. Three judges per measurement, 35 requests each (30 ordinary ones and 5 "we are leaving a paid SaaS").
+**What the person has to provide** (the agent runs everything else): to go online, a Debian or Ubuntu server they can reach with an SSH key (`ssh-copy-id`; crmrails never handles passwords) and, for HTTPS, a domain pointed at it; to send real e-mail, a Resend or Postmark key (without one, mail stays in an outbox table); for an import, the source service's API keys in `.env`.
 
-```mermaid
 ---
-config:
-  themeVariables:
-    xyChart:
-      plotColorPalette: "#257de0"
----
-xychart-beta
-  title "Picked as the best start, requests 1-30 (%)"
-  x-axis ["Round 1", "Round 2", "A", "B", "C", "D"]
-  y-axis "%" 0 --> 100
-  bar [8.9, 5.6, 13.3, 21.1, 33.3, 31.1]
-```
 
-Rounds 1-2 were early versions with hand-written packs; A-B came after the empty base, generators, import and deploy; C-D after computed totals, booking, organizations and paged lists. From A on, judges were told to treat the package as published on npm (it is not yet — a release step, not a product property).
+## From the request to a working app
 
-The same requests were used while improving crmrails, so we also measured on a **holdout set**: 35 new requests (a print shop, a vet clinic, a car wash, equipment rental, a language school…) and three new hands-on tasks that nobody had seen.
+Three typical requests, the exact commands, and what was proved afterwards. The outputs quoted are from runs on the current code.
 
-```mermaid
----
-config:
-  themeVariables:
-    xyChart:
-      plotColorPalette: "#257de0"
----
-xychart-beta
-  title "Latest version, all 35 requests (%)"
-  x-axis ["Original C", "Original D", "Holdout 1", "Holdout 2"]
-  y-axis "%" 0 --> 100
-  bar [37.1, 32.4, 77.1, 83.8]
-```
-
-The holdout set turned out easier: it is mostly niche business tracking, where no strong open-source product exists. On a mix like the original set (which includes shops, helpdesks, dashboards and task trackers) the honest figure is about one in three; on niche tracking apps, about four in five.
-
-**Cost for a cheap model.** Claude Haiku built the same two apps with crmrails and from scratch; a second model tested every app (sign-in, roles, another manager's rows, features, security holes). Input tokens read by the agent:
-
-```mermaid
----
-config:
-  themeVariables:
-    xyChart:
-      plotColorPalette: "#257de0"
----
-xychart-beta
-  title "Haiku: input tokens per app (millions)"
-  x-axis ["CRM scratch", "CRM early", "CRM later", "Stock scratch", "Stock early", "Stock + totals"]
-  y-axis "M tokens" 0 --> 2
-  bar [0.49, 1.28, 0.54, 0.88, 1.58, 0.85]
-```
-
-Most of what an agent reads is its own context on every step, so the cost follows the number of steps. A CRM now takes 8 steps (median of 3 runs) against 6 from scratch; with computed totals a warehouse takes 12 against 11. "Later" and "+ totals" were measured on the versions just before the last merge; the merged version has not been re-benchmarked yet. All apps worked on both sides; the crmrails ones had no security holes in 30 runs, the from-scratch ones had 3-5 per app in earlier runs.
-
-| Measurement | Requests 1-30 | Leaving a SaaS (31-35) | All 35 | "Would use it myself" |
-|---|---|---|---|---|
-| Round 1 | 8.9 % | — | — | 2 of 3 |
-| Round 2 | 5.6 % | 0 % | 4.8 % | 1 of 3 |
-| A / B | 13.3 % / 21.1 % | 6.7 % / 6.7 % | 12.4 % / 19.0 % | 2 / 3 of 3 |
-| C / D | 33.3 % / 31.1 % | 60 % / 40 % | 37.1 % / 32.4 % | 3 / 3 of 3 |
-| Holdout 1 / 2 | 84.4 % / 87.8 % | 33.3 % / 60 % | 77.1 % / 83.8 % | 3 / 3 of 3 |
-
-| Haiku, input tokens (steps) | From scratch | crmrails, early | crmrails, later |
-|---|---|---|---|
-| CRM: clients, cars, two roles | 0.49 M (6) | 1.28 M (16) | 0.54 M (8, median of 3) |
-| Warehouse: stock, no negative balance | 0.88 M (11) | 1.58 M (18) | 0.85 M (12, median of 3, with `add total`) |
-
-Where judges still pick something else, and rightly: online shops (WooCommerce, Medusa), helpdesks (Zammad, FreeScout), dashboards over existing data (Metabase), Telegram-bot admin panels (Django next to the bot), task trackers (Plane), knowledge bases (BookStack), dealer and B2B portals (Odoo, Laravel + Filament).
-
-Caveats: the judges are AI models (Claude, Sonnet, Haiku), told to ignore who made which tool; three judges per measurement, so one measurement moves by several points; the holdout set was written by us; "from scratch" Haiku runs are single runs; the package is not on npm, so in the real world nobody can pick it yet.
-
-## What you get
-
-- **An empty base** — sign-in, roles (admin, manager), team management, the UI kit, `check`, `snapshot`/`undo`, `ship`. No contacts, deals or other business tables until you generate them.
-- **Sign-in basics in the base** — forgot password (an e-mailed link that works once, for 30 minutes; the request answers the same for an unknown address), changing one's own password (the current one is required; other sessions are signed out), invites by e-mail instead of a temporary password (the admin also sees the link, for when e-mail is not set up), optional two-factor sign-in with an authenticator app and 10 recovery codes, and e-mail confirmation for self sign-up in `--tenants` apps. Link tokens are stored as SHA-256 hashes; links start with `APP_URL`; mail goes through the outbox. `check` tries each misuse for real (below); `app/test/signin.test.ts` tests them; `crmrails help signin` has the routes.
-- **`crmrails add entity <plural> name:type[:required][:unique][:label=Text] …`** — writes the table, the endpoints with the owner filter and link checks, a list page with search, filters and pages (`GET /api/<plural>?q=&<filter>=&limit=&offset=` answers `{ rows, total }`), a record page (`/#/<plural>/<id>`), a test file and the migration, and logs every change to the activity log (added with the first entity). Field types: `text`, `email`, `int`, `money`, `date`, `datetime`, `bool`, `enum:a,b`, `status:a,b,c`, `ref:<table>`. The syntax needs no quotes in bash or zsh (`client:ref:clients:required`, `make:text:required:label=Марка`); the older `client:ref(clients)!` and `make:text!=Марка` still work inside quotes. It prints the routes with methods, the JSON fields, the pages and files it wrote, and where business rules go.
-  - `ref:<table>` links to another record: the link is checked (you cannot link to a record you can't see), lists show the linked name, and the linked record's page gets a tab with these rows.
-  - `status:…` starts at its first value and changes by PATCH; `--flow a:b,c/b:c` (or the older `--flow "a>b,c b>c"`) lists the allowed moves (others answer 409, and the generated test checks it); `--kanban` shows the list as drag-and-drop lanes.
-  - `contract:file:types=pdf` holds one file, `photos:file:many:max=5mb` up to 20: uploaded on the record page (the type is read from the file's first bytes), downloaded only through `GET /api/<plural>/:id/<field>` with the same filter as the row, shown on the list and record pages (images as a preview), deleted with the row. `check` plants a file in manager A's row and fails if manager B or a visitor can download it (`crmrails help files`).
-  - `:unique` answers 409 on duplicates among one owner's rows; `:unique:global` in the whole table (VIN, SKU), at the price of telling everyone that a value exists (`crmrails help owners`). A new row belongs to the owner of its `--parent` row, else of its first required link to an owned table, so a car an admin adds to a manager's client is that manager's (`--owner-from creator`: whoever adds it). `--shared` makes rows visible to the whole team, editable by the creator or an admin; `--ledger` makes add-only tables (stock moves, payments).
-- **`crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where f=v] [--min n] [--max n]`** — a value computed from child rows (stock, rent debt, invoice total, points): one SQL subquery in `app/db/totals.ts`, carried by the table's list and record API and shown on its pages. A ledger made with `--kind in,out` is summed with signs (in adds, out subtracts), so amounts stay positive. With `--min`/`--max` every write to the child runs in a transaction that checks the bound after the write and answers 409; a test for the sum and the bound is written.
-- **`crmrails add form <plural> [fields] --path <url> [--also <plural>]`** — a public page and a rate-limited endpoint (honeypot included) that create a row, plus a linked row of another entity with `--also` (a contact and its lead deal). Each request keeps where the visitor came from (`utm_source` … `utm_term`, referrer, page) in `lead_sources`, shown in a Source tab of the record. The owner comes from `LEAD_RULES` in `app/api/_leads.ts` (by a UTM value or a field of the record), then `FORM_ASSIGN` (first admin, or round-robin between managers), and gets an e-mail with a link to the record (`crmrails help leads`). Not in `--tenants` apps yet.
-- **`crmrails add embed <form path> --allow mysite.com,other.com`** — the same form on another site (WordPress, Webflow, Wix, Squarespace, a landing page): prints a one-line script tag that draws the form in the page and sends the page's UTM, or an iframe. Posts from sites not in the list (kept in the generated file, plus `EMBED_ORIGINS` in `.env`; no wildcards) get 403 and no CORS header; the frame may be shown only on those sites.
-- **`crmrails add hook <source> --to <entity>`** — an incoming webhook for form builders (Typeform, Webflow forms, Google Forms through Apps Script, WordPress form plugins, any JSON or form-encoded POST): the URL ends with a random secret from `.env` (a wrong one gets 404), 60 deliveries a minute per IP, a delivery with the same id (or the same body) within a day is stored once, admins see the last deliveries and why one was refused at `/#/hook-log`. Fields are mapped by `imports/<source>.json` in the format of `crmrails import`, by the same code; example mappings are in `crmrails help leads` as text, written from the services' docs and not tested against live accounts. `check` calls every receiver: a wrong or missing secret must get 401/404 and write nothing, one address must hit 429, and the answer to a good delivery must carry no ids, lists or other records' text.
-- **`crmrails add report <name> --from <table> --group <field>|<date>:month (--sum <field> | --count) [--where f=v]`** — a sum or a count by a field or by day, week or month: an API with the list's access rules, a page with a period filter and an SVG chart (no chart library) with a table view, and a test of the numbers per owner. `crmrails check` fails when a report's numbers change for manager B after manager A adds rows. Every generated list also exports its filtered rows as CSV and Excel (.xlsx written without a library).
-- **`crmrails add print <table> --template invoice|work-order|receipt`** — an HTML page of one record (with its child rows and their total) laid out for paper; the browser's print dialog saves it as PDF.
-- **`crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--capacity <n>|<field>] [--multi-day]`** — bookings of a shared resource (a master, a table, a room, a tour, a bike): working hours and days off per resource, free slots computed from the hours minus bookings and the service's length, no double booking (the check and the write in one transaction, 409), seats per time (`--capacity`) or whole days from date to date (`--multi-day`), which services each resource does and "anyone free", times stored as UTC and shown in `APP_TZ`, a staff schedule page per day and a public booking page that returns free times only. A resource row linked to an account (`user:ref:users`) is that person: they see only their own schedule and set their own hours. Every booking gets a private link for the client to cancel or move it, sent by e-mail when they give an address. The resource and service names become visible to visitors (`// crmrails:public-read`); the bookings table is a front desk (`// crmrails:team-edit`).
-- **`crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]...`** — a staff role beyond admin and manager (technician, doctor, team lead) with rights per table: 403 on tables it is not given and on writes where it may only read; its rows are the ones it owns, all of them, or the ones assigned to it through a `ref:users` field (a technician sees the requests assigned to them). Rights live in `app/db/roles.ts`; `check` calls every staff route as each role.
-- **`crmrails add accounts <kind> --record <table> [--sees <table>]... [--create <table>]... [--reads <table>]... [--signup]`** — sign-in for people outside the company (residents, dealers, customers, students): each account belongs to one record (a flat, a dealer company) and sees only rows linked to it, plus `--shared` tables read-only. Own tables, cookie and guard; staff send one-time invite links from the record's page; a small cabinet (list and record pages, an add form). `check` calls every account route as a second account of each kind and every staff route with an account's cookie, and fails on a leak.
-- **`crmrails add reminder <table>.<date field> --before 1d --to owner|<email field>|<link field> [--when stage=open]`** and **`crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]`** — e-mail reminders before a deadline or a hearing, and recurring work (monthly rent charges), run by a scheduler inside the app process (`APP_TZ`; on a server that is the app's own systemd service). A reminder goes through the mail outbox once per row and date, a job once per scheduled moment, also across restarts (both are claimed in a table with a unique index before the work). Each gets a test with a clock of its own (`crmrails help jobs`).
-- **Tasks, calendars, saved views, bulk edit, comments** (`crmrails help crm`) — `crmrails add tasks --on deals,contacts [--remind 1h]`: tasks with a due moment, a status and an assignee (the task's owner: a manager sees the tasks assigned to them; anyone may hand one to a colleague), a Tasks tab with a form on each record page, `/#/my-tasks` (overdue and due today), a calendar by due, and an e-mail to the assignee before it is due through `add reminder`. `crmrails add calendar <plural>.<date field>` (or `--calendar <field>` on `add entity`): a month page of any entity with a date, fed by its list and so by its owner filter. `crmrails add views <plural>…`: named filters per person on list pages; every list filters by status, links, dates, when rows were added and (for admins) by owner. `crmrails add bulk <plural>…`: tick rows, then change their status, hand them to another person (admins; rows whose owner follows them move too) or delete them, every row or none; `check` calls each bulk route as another manager with the first one's ids. `crmrails add comments <plural>…`: comments on the record page shown with every change to the record (edits are logged with what changed: "stage lead → won"), seen by whoever may see the record. Tasks and comments import from HubSpot and Pipedrive with their assignees and authors (`import --init hubspot|pipedrive`).
-- **`--example crm`** — companies, contacts with a contact page, a deals kanban with allowed stage moves, tasks with My tasks, a calendar and a reminder, saved views and bulk edit on the lists, comments and history on the record pages, the activity log and a public contact form, built by running the eight generator commands listed in its AGENTS.md (no hand-written pack files).
-- **E-mail, files, assignment in every app** — `sendMail` writes to an outbox table and sends through Resend or Postmark only when `MAIL_PROVIDER` is set; `saveUpload` / `sendStored` check file types by content and serve files only through endpoints that checked access; `pickAssignee` hands new records to a person.
-- **Organizations, when you ask for them** — `crmrails create <dir> --tenants` (or `crmrails add tenants` before the first entity): sign-up creates an organization and its first admin (and e-mails a link that confirms the address), admins invite people into their own organization, roles are per organization. `crmrails try` signs up two organizations and checks that the second sees none of the first one's rows. The rules are in `crmrails help tenants`; the app's AGENTS.md gets one line pointing there. Every table `add entity` writes gets `orgId` from the session, `visibleTo` filters by organization before owner, shared tables filter with `inOrg`, public forms name their organization in the path (`/#/contact-us/<slug>`), `import --org <slug>` writes into one organization. An app made without the flag has none of it, and its AGENTS.md says nothing about it.
-- **Typed end to end** — change a database column and the page that shows it fails the check. No hand-written fetch code.
-- **Guard rails the agent can't switch off**
-  - `check` calls every route against an in-memory database: each must answer 401/403 without a session (unless the file starts with `// crmrails:public`), and a row owned by one manager must not reach another manager (GET) or be changed by them (PATCH/DELETE);
-  - public GET routes (and server-rendered pages in `app/site/`) are called as a visitor — bare, with `?date=<today>&<link>Id=<planted row>`, and with each non-secret column of every private row as a query parameter (`?number=…`, one at a time) — and must not return a manager's rows, nor rows of a shared table unless it is marked `// crmrails:public-read`; columns named like code/token/secret are never sent, so a lookup by number AND secret code stays green;
-  - a public GET that looks rows up by what the visitor sends (a path parameter or query) must be rate-limited, so codes and numbers cannot be guessed;
-  - on shared tables only the creator or an admin changes a row: manager B calls every route that takes an id (PATCH, PUT, DELETE and POST actions, hand-written ones included) on rows manager A created, and any change in the database fails the check (`// crmrails:team-edit: <table>` for tables the whole team edits);
-  - in an app with organizations, every route is called by an admin and a manager of a second organization: a row of the first one in a response, or a change to one of its rows, fails, and so does a table without `orgId`;
-  - every file column (`// crmrails:files:` in app/db, written by `add entity`) gets a real file in the planted row, and every GET route with a path parameter is called as manager B and as a visitor: getting the file's bytes fails the check;
-  - a reminder or job file not listed in `app/jobs/index.ts`, or a `server.ts` that does not start the scheduler, fails the check (it would never run);
-  - public endpoints that change data must be rate-limited;
-  - sign-in, tried for real on the routes of the base: `/auth/forgot` must answer the same for an e-mail without an account; the token of a reset, invite or confirmation link must not be stored as it is, must work once and must stop working (25 hours for a reset, 31 days for the others, on a moved clock); account A's reset link must not set account B's password even when the body names B; a reset and a password change must end the other sessions; a password change without the right current password must fail; with two-factor on, `/auth/login` without a right code must sign nobody in, and a code or a recovery code must work only once;
-  - the app's tests (`app/**/*.test.ts`, `bun test`, in-memory database) must pass;
-  - no secrets in code, no environment variables in browser code;
-  - a migration that deletes data is not created unless the user approves (`--allow-data-loss`), and the server refuses unapproved ones;
-  - a required column without a SQL default is refused, and every migration is replayed on a database that already has rows (`crmrails db --redo` replaces a wrong migration that is not applied yet).
-- **Short rules for the agent** — the app's generated AGENTS.md is about 6.4 KB: commands, the generator cheat-sheet, where things go, the rules the check enforces. Recipes are printed when needed: `crmrails help accounts|booking|deploy|files|import|jobs|leads|lists|owners|public|reports|roles|signin|tenants|tests|totals`.
-- **Deploy with automatic rollback** — `crmrails ship` checks the app, uploads a new release to your server, backs up the database, switches, and checks that the new release answers; if anything fails it puts the previous release and the database back by itself. See [Deploy](#deploy).
-- **Undo** — `crmrails snapshot` / `crmrails undo` for code and the local database.
-- **Import from files and SaaS APIs** — `crmrails import contacts imports/pipedrive.json` reads a REST API described by a short JSON config (base URL, auth from `.env` including OAuth2 refresh, GET or POST lists, pagination, field mapping with nested paths, transforms, links between imported tables, owner per row, opening balances, comments per record), or a CSV/XLSX/JSON file. One engine, no per-vendor code; example configs for HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk. See [Import](#import).
-- **Russian interface** — `crmrails create my-app --lang ru`: every text goes through one `t()` dictionary (`app/locales/ru.ts`), money in rubles and dates by locale; generators add English labels they cannot translate as `// TODO translate`, and the check warns about texts without a translation.
-
-### Frozen packs
-
-The earlier hand-written packs — `crm`, `portal` (customer accounts), `helpdesk` (tickets, SLA, e-mail in and out) and `shop` (catalog, checkout, payments, storefront) — are **frozen**: kept in `frozen/`, still passing the check, but not developed and not on the default path. They install only with `crmrails add <pack> --frozen`, and `portal`, `helpdesk` and `shop` bring the old hand-written `crm` pack with them (they are built on its tables), so they do not combine with a CRM made by the generators.
-
-## Deploy
+### 1. "Online booking for my salon: stylists with their own schedules, clients book and cancel themselves"
 
 ```bash
-ssh-copy-id root@203.0.113.10                                  # once: SSH key access (crmrails never handles passwords)
+npx crmrails create salon && cd salon
+bunx crmrails add entity stylists name:text:required user:ref:users --shared
+bunx crmrails add entity services name:text:required minutes:int:required --shared
+bunx crmrails add booking appointments --resource stylists --service services --slot 30 --hours 10:00-20:00 --days mon-sat
+bunx crmrails add reminder appointments.startsAt --before 1d --to clientEmail --when status=booked
+bunx crmrails check
+bunx crmrails try
+```
+
+What you get: working hours and days off per stylist, which services each stylist does, free slots computed from hours minus bookings, a public page `/#/book` ("anyone free" included), a staff schedule, and an e-mail to the client a day before. Clients need no account: every booking gets a private link (e-mailed when they give an address) to cancel or move it. A stylist linked to a staff account sees and changes only their own bookings and sets their own hours.
+
+The generator also prints what to tell the person: visitors see stylist and service names, and every signed-in staff member can change every booking (a front desk).
+
+What was proved:
+
+- `check` → `{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":9,"routes":50, …},"tests":{"ran":true,"files":5,"passed":29,"failed":0}}` in about 2 s. The probe called all 50 routes without a session, as another manager and as a visitor; the public routes return free times only.
+- `try` started the app on a temporary database and printed, among others:
+  `✓ booking /#/book: the admin sets hours (a manager gets 403 on hours and days off); two visitors race for one slot: 200 and 409; free times carry no names or phones; the client's link opens the booking; staff see it and cancel it, the time is free again; signed-out 401` … `all passed`.
+
+Not generated (write by hand in `app/api/_appointments.ts`, or pick Acuity Scheduling or Calendly): a cancellation cut-off (only a booking that has already started is refused), an e-mail to the stylist about a new booking (only the client gets one), buffers between visits, prepayment or prices on the public page. Moving off Acuity Scheduling: `bunx crmrails import --init acuity` (untested against a live account; there is no Calendly config).
+
+### 2. "We pay for HubSpot. Build our own CRM and move the data"
+
+```bash
+npx crmrails create our-crm --example crm && cd our-crm   # companies, contacts, deals kanban, tasks, views, bulk edit, comments, contact form
+bunx crmrails add external companies contacts deals       # source ids, so a second import updates instead of duplicating
+bunx crmrails import --init hubspot                       # or: pipedrive. Copies imports/hubspot.json and lists the .env names to ask for
+# invite the team first (owners are matched by e-mail), then import parents first:
+bunx crmrails import companies imports/hubspot.json --dry-run --save-tokens   # --save-tokens only after the person agrees (see below)
+bunx crmrails import companies imports/hubspot.json --save-tokens
+#   ... then contacts, deals, tasks, dealComments the same way
+bunx crmrails check && bunx crmrails try
+```
+
+`--example crm` is not a hand-written template: it runs eight generator commands (listed in the app's `AGENTS.md`), so the agent extends it with the same commands.
+
+What the HubSpot config does, and does not: it reads companies, contacts, deals, tasks and notes; maps each row's HubSpot owner to the app user with the same e-mail (unmatched owners fall back to the first admin and are listed); keeps task assignees and note authors. Deal stages of HubSpot's **default pipeline** are mapped to the app's stages (`lead`, `qualified`, `proposal`, `won`, `lost`); stages of other pipelines become `lead` until you add them to the `map`. Custom properties are not read until you add a field to the table and a path to the config. The config refreshes the access token with a refresh token, so (as for every OAuth2 config with a refresh token) the first run that needs a fresh access token stops and asks for `--save-tokens`, which rewrites the tokens in `.env`; ask the person first, or use a private-app token instead (the config's `about` says how). The config was written from HubSpot's public API docs and **not tested against a live account**: check every path with `--dry-run`. Every real import run is snapshotted first; `bunx crmrails undo` reverts it.
+
+Leads from Webflow forms, Typeform or a WordPress form plugin: `bunx crmrails add hook webflow --to contacts` (a webhook receiver with a secret URL; `check` stays green). Embedding the example's own contact form on the site (`add embed contact-us --allow example.com`) has a known defect today: that form also creates a deal (`--also`), and the embed's generated test expects the lead source on the contact while it is stored on the deal, so `check` fails until the test is fixed by hand. `add embed` on a form without `--also` passes. Not in the CRM: e-mail sync, telephony; a task is seen by its assignee and admins, not by the owner of the deal it is on.
+
+What was proved: `check` → 62 routes probed, 69 tests passed; `try` → for companies, contacts, deals and tasks, manager B gets 404 on A's rows and cannot link new rows to them (for deals: `B gets 404, B cannot link to A's contacts, companies`); `form /#/contact-us: a visitor sends it; a new contact and deal appear for the team`; `exports: 4 lists as CSV and Excel hold A's rows; signed-out 401`.
+
+**What a failure looks like.** We removed the owner filter from line 60 of `app/api/deals.ts` (the `visibleRow` helper). `check` answered (shortened):
+
+```json
+{"ok":false,"errors":[
+ {"check":"ownership","file":"app/api/deals.ts","line":111,"message":"GET /deals/:id returned a row owned by another manager",
+  "fix":"add visibleTo(c.get(\"user\"), deals.ownerId) to the query (or join) that reads deals"},
+ {"check":"ownership","file":"app/api/deals.ts","line":185,"message":"GET /deals/:id/timeline returned a row owned by another manager", ...},
+ {"check":"ownership","file":"app/api/deals.ts","line":130,"message":"PATCH /deals/:id changed a row owned by another manager (answered 200)", ...},
+ {"check":"ownership","file":"app/api/deals.ts","line":145,"message":"DELETE /deals/:id changed a row owned by another manager (answered 200)", ...},
+ ... three generated tests failed as well (66 passed, 3 failed) ]}
+```
+
+One line of JSON, a file, a line and a fix: an agent can act on it without reading the framework. With the line restored, `check` is `"ok":true` again.
+
+### 3. "An inventory app: stock in and out, stock can never go negative"
+
+```bash
+npx crmrails create stock && cd stock
+bunx crmrails add entity items name:text:required sku:text:required:unique:global price:money --shared
+bunx crmrails add entity moves qty:int:required note:text --parent items --shared --ledger --kind in,out
+bunx crmrails add total items.stock sum:moves.qty --min 0
+bunx crmrails add report stockOut --from moves --group createdAt:month --sum qty --where kind=out
+bunx crmrails add role storekeeper --can items:read --can moves:write:all
+bunx crmrails add print items --template receipt --lines moves
+bunx crmrails check && bunx crmrails try
+```
+
+`moves` is add-only (no edit or delete); `--kind in,out` makes `in` add and `out` subtract. `stock` is one SQL expression, shown on the list and record pages. A move that would take it below zero answers 409 `stock cannot go below 0` and is undone in the same transaction; a generated test checks exactly that. The report has a period filter, a chart and a table view; the storekeeper role gets 403 on everything it was not given. Moving off Zoho Inventory: `bunx crmrails import --init zoho-inventory` (items and opening stock; untested against a live account).
+
+What was proved: `check` → `"ok":true`, 32 routes probed, 26 tests passed, the report and the `storekeeper` role probed; `try` → `moves: A adds, lists (a page, a search by note), reads (PATCH and DELETE refused)`, `role storekeeper: signs in; reads items but its writes there get 403`, `report stockOut: the admin, A and B get { rows, total }` … `all passed`.
+
+Not here: warehouse documents (a receipt with several lines), barcodes, several warehouses. Imports and routes you write yourself bypass the stock floor.
+
+### More requests in a few lines
+
+**Dealer portal** (each dealer sees only their own orders and their status):
+
+```bash
+bunx crmrails add entity dealers name:text:required
+bunx crmrails add entity items name:text:required qty:int --shared
+bunx crmrails add entity orders qty:int:required dealer:ref:dealers:required item:ref:items:required status:status:new,shipped,delivered
+bunx crmrails add accounts dealer --record dealers --sees orders --create orders --reads items
+```
+
+Staff invite dealers from the dealer's record page. `check` fails if dealer B reads, changes or adds to dealer A's rows. Accounts see rows linked directly to their record (not the lines of an order, two links away), may add rows, never edit or delete.
+
+**Rentals** (tenants, monthly charges, payments, who owes what):
+
+```bash
+bunx crmrails add entity renters name:text:required email:email
+bunx crmrails add entity entries amount:money:required note:text --parent renters --ledger --kind charge,payment
+bunx crmrails add total renters.debt sum:entries.amount
+bunx crmrails add job monthlyRent --every 1mo --day 1 --at 09:00
+bunx crmrails add accounts renter --record renters --sees entries
+```
+
+On this app `check` probed 40 routes and passed 29 tests. The job runs once per month on day 1 (also across restarts), but the agent writes its body: add one charge per renter and month, looking for an existing one first (`crmrails help jobs`). Payments are rows staff enter; there is no card payment. Renters see their own charges and payments.
+
+**Repair shop where the customer checks status by ticket number and secret code**: tickets, a status flow (`--flow`), a kanban board and a technician role come from generators. The public "status by number and code" page has **no generator yet**: write it by hand from `bunx crmrails help public` (look up by number AND a generated `code` column, return only allowed columns, rate-limit the route). `check` then fails if the route has no rate limit or returns a private row when called with a guessable column as the query.
+
+---
+
+## Generators
+
+One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. Most write a table, API, pages, a migration and a test; `add external` only adds columns and a migration, `add report` and `add print` add no table, `add embed` writes an API file that serves the script and the frame with its CORS allowlist, plus a test.
+
+| Command | What it builds |
+|---|---|
+| `add entity <plural> name:type[:required][:unique[:global]][:label=Text]… [--parent t] [--shared] [--ledger [--kind in,out]] [--kanban] [--flow a:b,c/b:c] [--owner-from <link>\|creator] [--assign] [--calendar <field>]` | Table + API with the owner filter and link checks + list page (search, filters, pages, CSV/Excel export) + record page + activity log + test + migration. Types: `text email int money date datetime bool enum:a,b status:a,b ref:<table> file` |
+| `add total <table>.<name> sum:<child>.<field> \| count:<child> [--where f=v] [--min n] [--max n]` | A computed value (stock, debt, invoice total); a bound checked in one transaction (409) |
+| `add booking <plural> --resource t [--service t] [--slot 30] [--hours …] [--days …] [--capacity n\|field] [--multi-day]` | Hours, days off, free slots, no double booking, seats, whole-day rentals, "anyone free", the client's cancel/move link, staff schedule, public booking page |
+| `add form <plural> [fields] --path <url> [--title …] [--also <plural>]` | Public page + rate-limited endpoint that creates a row (and a linked one); keeps UTM; the new row goes to the first admin, or by `LEAD_RULES` / round-robin, and its owner gets an e-mail |
+| `add embed <form path> --allow site.com` | That form on WordPress, Webflow or any site: a script tag or an iframe, CORS allowlist |
+| `add hook <source> --to <entity>` | Incoming webhook (Typeform, Webflow forms, Google Forms, WordPress plugins, any JSON/form POST): secret URL, rate limit, repeats stored once, log for admins |
+| `add role <name> [--can t:read\|write[:all]]… [--sees t --by <field>]…` | A staff role with rights per table (403); its own, all, or assigned rows |
+| `add accounts <kind> --record t [--sees t]… [--create t]… [--reads t]… [--signup]` | Sign-in for people outside the company (customers, dealers, tenants), each seeing only rows of one record; invite links; a small cabinet |
+| `add tasks --on <plural>[,…] [--remind 1h]` | Tasks with a due moment and an assignee, My tasks (overdue, today), a calendar, an e-mail reminder |
+| `add calendar <plural>.<date field>` | A month calendar of any entity with a date |
+| `add views <plural>…` / `add bulk <plural>…` / `add comments <plural>…` | Saved filters per person / change status, owner or delete ticked rows (all or none) / comments and change history on record pages |
+| `add report <name> --from t --group f[:day\|week\|month] (--sum f \| --count)` | Sums or counts by field or period: API with the owner filter, page with a chart, test |
+| `add print <table> --template invoice\|work-order\|receipt [--lines <child>]` | One record as an HTML page for paper; PDF from the browser's print dialog |
+| `add reminder <table>.<date> --before 1d --to owner\|<field>` | An e-mail before a date, once per row and date |
+| `add job <name> --every 15m\|1h\|1d\|1w\|1mo [--at 09:00] [--day n]` | Recurring work, once per scheduled moment (monthly on a fixed day with `1mo --day 1`); you write what it does |
+| `add external <table>…` + `import <table> <file\|imports/x.json>` | Upsert from CSV/XLSX/JSON or a REST API described in JSON (pagination, OAuth2 refresh, owner per row, opening balances, comments); resumable; `--dry-run`; snapshot first |
+| `add tenants` | Organizations, in an app that has no entities yet (or `create --tenants`) |
+
+Full reference: `npx crmrails help` and [`llms.txt`](llms.txt).
+
+---
+
+## Guarantees, and where they stop
+
+### `crmrails check`: JSON with the fix, about 1-2 s on a fresh app
+
+It runs the TypeScript compiler, the app's tests (`bun test`), and a probe that plants marked rows in an in-memory database (never `data.db`) and calls the route handlers for real. It fails when:
+
+- a route answers without a session (unless its file is marked `// crmrails:public`);
+- manager B reads, edits, deletes or bulk-edits manager A's rows, or downloads a file from them;
+- a staff role reaches a table it was not given, or an outside account reaches another account's rows;
+- in a `--tenants` app, an admin or manager of organization B sees or changes a row of organization A, or a table has no `orgId`;
+- a public GET returns private rows (called bare and with each non-secret column of private rows as a query parameter);
+- a webhook accepts a wrong or missing secret, is never rate-limited when flooded, or answers with ids or other records' text;
+- sign-in misuse works: a reset link for an unknown e-mail answers differently, a token is stored in clear, works twice or never expires, A's reset link sets B's password, two-factor can be skipped;
+- a report's numbers for manager B change when manager A adds rows;
+- a reminder or job is never scheduled; tests fail; types fail; a secret is in code or an env variable in browser code;
+- a migration deletes data without approval (`--allow-data-loss`), or fails when replayed on a database that already has rows.
+
+Some checks read the code instead of calling it: public writes and public lookups must have `rateLimit(` near the route; embed CORS lists must not contain `*`.
+
+**What `check` does not catch** (it is a probe, not a proof):
+
+- Leaks are found by marker text; a leak of numbers only (an id or an amount without a text column) is not detected.
+- Public POST routes are not leak-probed except webhook receivers; what a form or embed returns is covered by its generated test.
+- Guards placed in `app/api/index.ts` instead of the router file are not seen; the probe calls each router directly.
+- The migration replay inserts one row per table with required columns only; a migration that fails only on particular values can still pass.
+- Without Bun, the probe and tests do not run; `check` falls back to a text search and says so in `warnings`.
+
+### `crmrails try`: the app, used by people
+
+Starts the app on a free port with a temporary database, signs up an admin, invites managers A and B by link, uses every entity, form, booking page (two visitors racing for one slot), report, print form and export, a second organization or each role and account kind when present, builds the pages, stops, and prints `all passed` or `N failed` with the server's error lines. It does not post to embeds or webhooks.
+
+### `crmrails snapshot` / `crmrails undo`: take it back
+
+Every generator and every real import snapshots code and the local database first. `undo` restores both; `undo --code` keeps the data.
+
+### `crmrails ship`: deploy to your own server
+
+```bash
+ssh-copy-id root@203.0.113.10                                  # once: SSH key access
 bunx crmrails ship init root@203.0.113.10 --domain crm.example.com
 bunx crmrails ship                                             # every update
 ```
 
-- `ship init` (safe to run again) installs bun and, with a domain, Caddy (apt); creates `/srv/<app>/{releases,shared,backups}`, a systemd service `crmrails-<app>` (`NODE_ENV=production`, `DATABASE_PATH=/srv/<app>/shared/data.db`, `UPLOADS_DIR`, `TRUST_PROXY=1`, secrets from `shared/.env`), a Caddy site and a daily backup timer. Secrets go in `.env.production` locally; it is uploaded with mode 600 and never printed (`PORT`, `DATABASE_PATH` and other settings ship controls are left out of it).
-- `ship`: runs the full `crmrails check` (nothing is uploaded if it fails) → takes a local snapshot (code and `data.db`) → uploads the app to `releases/<UTC time>` and runs `bun install --production --frozen-lockfile` → copies the live database to `backups/pre-<id>.db` → points `current` at the release and restarts (migrations run on start) → waits up to 30 s for `/api/health` to answer with the new release id and every migration applied, and for `GET /` to return the page. If any of that fails, it stops the service, points `current` back, restores `pre-<id>.db`, starts the previous release, checks it, and prints `ok: false, rolledBack: true` with the last 30 log lines. The newest 5 releases are kept.
-- `ship rollback` goes back one release, code only; `--data` also restores the database from before the current deploy (everything entered since is lost; the replaced database is kept in `backups/`).
-- `ship backup` runs `deploy/backup.ts` now (`VACUUM INTO` copy of the database and a tarball of uploads, newest 14 of each kept); `--pull` copies the newest to `.crmrails/backups/` on your machine, because backups on the same disk do not survive losing it.
-- `local:/abs/path` instead of `user@host` runs the same scripts in a local folder with a small `bin/svc` instead of systemd (unit files are written to `etc/` but not installed). The smoke test deploys this way. `--dry-run` prints the commands and scripts and connects to nothing.
+`ship init` sets up a Debian/Ubuntu server once: Bun, a systemd service, Caddy with HTTPS when given `--domain` (without one the app answers on `http://<server>:<port>`), a daily backup of the database and uploads (14 kept by default). `ship` runs the full `check` (nothing is uploaded if it fails), uploads a new release, backs up the live database, switches, and waits for the new release to answer its health check with every migration applied. Then:
 
-Limits: one server per target, Debian/Ubuntu with systemd (apt for Caddy); no zero-downtime switch (the service restarts, a few seconds of downtime); a migration that already ran is undone only by restoring the database copy, so data written by the failed release in those seconds is lost; the HTTPS check after a deploy is a warning, not a rollback (certificates can lag behind DNS); backups stay on the server unless you `--pull` them.
+- a failure **before** the switch discards the new release; the live app is unchanged;
+- a failure **after** the switch puts the previous release back, restores the database from the pre-deploy backup, and prints `rolledBack: true` with the last log lines;
+- on the **first** deploy there is nothing to go back to: the service is left stopped and `rolledBack` is `false`;
+- if going back fails too, `rolledBack` is `"failed"` and the app is down; the output says so.
 
-## Import
+Also `ship rollback [--data]`, `ship backup [--pull]` (copy a backup to this machine), `ship status`, `--dry-run`. crmrails does not manage OS updates or a firewall on the server, and backups stay on the server unless pulled.
 
-```bash
-bunx crmrails add external companies contacts          # once: externalSource + externalId columns, unique together
-bunx crmrails import companies imports/acme.json --dry-run
-bunx crmrails import companies imports/acme.json
-bunx crmrails import contacts people.csv --id Email     # a file whose columns are named like the fields
-bunx crmrails import --init pipedrive                   # an example config to start from
-```
+---
 
-- The config (`imports/<service>.json`) has `baseUrl`, `auth` (`bearer`, `header`, `query` or `basic`, each naming an environment variable read from the app's `.env`), optional `rateLimit` and `retry`, and per table an `endpoint`, `items` (where the list is in the answer), `pagination` (`page`, `offset`, `cursor`, or `link` from the body or the `Link` header), `id` and `fields`. A field is a path (`org.name`, `emails.0.value`), a `template`, a constant `value`, with `transform` (`trim`, `lower`, `upper`, `number`, `int`, `cents`, `date`, `bool`, `digits`, `first`, `join`), `map` and `default`, or a link `{ "ref": "companies", "path": "org_id" }` resolved to the row imported earlier with that external id. `"file": "data/x.xlsx"` instead of `baseUrl` maps a file the same way.
-- Rows are upserted by `(externalSource, externalId)`: a second run updates changed rows and counts the rest as unchanged. Values are converted to the column type; a row is rejected (with the reason in the report) when a required column is empty, a value is not in the column's enum, a link is not imported yet, or the database refuses it.
-- `--dry-run` runs every row inside a transaction that is rolled back and reports what would be created, updated and rejected.
-- Requests are throttled with `rateLimit`, retried on network errors, 408, 425, 429 and 5xx with exponential backoff (or `Retry-After`), and the credentials are only sent to the `baseUrl` host.
-- Each page is one transaction; after it commits, the position is saved in `.crmrails/imports/`. If the import stops (the API keeps failing, the process is killed), the same command continues from the next page. The saved position is dropped when the config, the file or the snapshot changes.
-- Before a real run the code and the database are snapshotted; `crmrails undo` puts the database back. A run that changes nothing removes its snapshot. Every run writes a JSON report to `.crmrails/imports/`.
-- Owner per row: `"ownerId": { "path": "responsible_user_id", "users": { "123": "anna@example.com" } }`, or `"usersFrom"` (the source's user list, matched by e-mail), or `"users": "email"`. Rows whose owner is not mapped get `--owner` (or the first admin) and are listed in the report under `owners.unmapped`. Without a mapping, rows of a child entity get the owner of the row they link to, as in the app.
-- POST list endpoints (`"method": "POST"`, `"body"`; the page, offset or cursor goes in the body), `{NAME}` placeholders in `baseUrl`/`endpoint` read from `.env` and hidden in messages and saved positions (an account id or a webhook token in the path), and OAuth2 (`"type": "oauth2"`: a new access token from `tokenUrl` on a 401, with the client id, secret and refresh token from `.env`, `"scheme"` when the token is not sent as Bearer; when the service may replace the refresh token, the import stops and asks for `--save-tokens`, the only case where it writes `.env`).
-- `"opening": true`: a stock or debt snapshot goes into a ledger as one row per item, stored with the external id `opening:<id>`, so a second run replaces it; two rows for one item are rejected. Transforms `abs` and `sign` turn a signed balance into a positive amount and a kind.
-- History: comments and notes as a child entity linked by the parent's external id; `"forEach": "deals"` calls an endpoint once per imported deal (`{parent}` in the endpoint or body, `$parent` as a path).
-- `crmrails import --init <service>` copies an example config for HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory or Zendesk from `imports/examples/`. They are written from the services' public API docs and were not run against live accounts; field names, custom fields and status ids differ per account and must be checked with `--dry-run`.
-- `crmrails check` fails on keys, tokens, passwords or credential headers written in `imports/*.json`, on values instead of variable names in an OAuth2 `bodyEnv`, on `forEach` without `{parent}`, and on a user mapping on a column other than the owner.
+## Not built / choose something else
 
-Limits: rows are written straight into the table, not through the API, so endpoint rules and the activity log do not apply (column types, required columns, enums, unique indexes and foreign keys do). Owners are matched by e-mail only. Rows deleted in the source stay. A link can only point to a table imported earlier. Files are read whole into memory; XLSX takes the first row as column names and reads cached formula values; `.xls` is not read. A date given as a number is read as an Excel day number below 100000, Unix seconds below 10^11, milliseconds above. No GraphQL; OAuth2 covers token requests with fields from `.env` (refresh token, or login and key), not the browser authorization step, which the user does in the service. History rows are written as plain rows of a child table, not into the activity log. `X-RateLimit-*` headers are not read. While a page is being written (a few milliseconds), a write from the running app can fail with "database is locked". `undo` restores the whole database, including anything the app wrote after the snapshot (the replaced file is kept in `.crmrails/undone/`).
+Things an agent might assume exist, but do not:
 
-## When to use it — and when not
+- **Online payments, carts, line-item orders or invoices** as generators. (`add print` makes a printable invoice of one record; it takes no payment.) Shops → WooCommerce, Shopify or Medusa.
+- **Helpdesk mail**: e-mail in and out per ticket, SLAs. Comments per record exist; ticket e-mail threads do not. → Zammad, FreeScout.
+- **A public "status by number and code" page** as a generator (hand-written today, see [recipes](#more-requests-in-a-few-lines)).
+- **SMS, Telegram or push notifications.** Reminders and jobs send e-mail only (through Resend or Postmark, or an outbox table when no provider is set).
+- **E-mail sync and telephony** in the CRM.
+- **Any database but its own SQLite**: no Postgres or MySQL, no connecting to an existing database (planned after 0.3; see BACKLOG item 21).
+- **Many-to-many links, links to the same table, unique pairs, bulk grid entry** (attendance for a group): written by hand. Averages and totals over two levels: by hand.
+- **Roles per field or per status move**: rights are per table and action.
+- **Booking**: no buffers between visits, no resource groups, no cancellation cut-off, no prices or payment on the public page, no e-mail to staff about a new booking; "anyone free" takes the first free resource, not the least busy.
+- **`--tenants` apps**: `add booking`, `add accounts`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
+- **Import**: the HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk configs were written from public API docs and **not tested against live accounts**. No ready configs for Salesforce, Zoho CRM, Calendly or Freshdesk (the same JSON format can describe them). No GraphQL APIs. Imported rows skip API rules (stock floors included) and the activity log; rows deleted in the source stay.
+- **Webhook and embed examples** (Typeform, Webflow, Google Forms, WordPress) are text in `crmrails help leads`, not tested against live accounts. Forms with a pick list cannot be embedded yet; embedding a form made with `--also` writes a test that fails `check` (see [example 2](#2-we-pay-for-hubspot-build-our-own-crm-and-move-the-data)).
+- **Scale**: SQLite on one server; a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.
+- **Interface languages**: English, and Russian with `create --lang ru`.
+- **Old hand-written packs** (`crm`, `portal`, `helpdesk`, `shop`) are frozen: kept, not developed. Do not start from them.
 
-Use it for: CRMs, warehouses, booking, client databases, sales pipelines, admin panels, internal tools — apps with users, roles, tables and forms — plus the pages clients use without an account (request forms).
+---
 
-Don't use it for: marketing sites and blogs, mobile apps, games, heavy real-time collaboration, or when the team already has a stack.
+## Upgrades and maintenance
 
-## Stack
+Generated code is copied into the app and belongs to it; upgrading the `crmrails` devDependency changes the CLI, the generators and `check`, not the code already written. Changes that need action in existing apps are marked **Changed:** in [`CHANGELOG.md`](CHANGELOG.md); there is no automatic migration between framework versions yet. The app itself has no runtime dependency on crmrails, so it keeps running if the framework stops being developed.
 
-Plain, well-known code — nothing to learn for you or for the model:
-[Bun](https://bun.sh) · [Hono](https://hono.dev) (API + typed RPC client) · [Drizzle ORM](https://orm.drizzle.team) · SQLite · React 19 · Zod · TypeScript 7.
-The generated code lives in your project and is yours.
+---
 
-## Commands
+## Evidence, with caveats
 
-| Command | What it does |
-|---|---|
-| `crmrails create <dir> [--lang ru] [--example crm] [--tenants]` | New empty app (`--example crm`: a CRM built by the generators; `--lang ru`: Russian interface; `--tenants`: organizations) |
-| `crmrails add tenants` | Organizations in an app that has no entities yet |
-| `crmrails add entity <plural> name:type[:required][:unique[:global]][:label=Text]… [--parent t] [--shared] [--ledger] [--kanban] [--flow a:b] [--owner-from <link>\|creator] [--assign] [--calendar <field>]` | New table + API + list page (search, filters, pages) + record page + test + migration |
-| `crmrails add form <plural> [field…] [--path url] [--title label] [--also <plural>]` | Public page + rate-limited endpoint that creates a row; keeps UTM; the owner gets an e-mail |
-| `crmrails add embed <form path> --allow site1,site2` | That form on other sites: a script tag or an iframe, CORS allowlist |
-| `crmrails add hook <source> --to <entity>` | Incoming webhook: secret URL, rate limit, repeats stored once, log for admins; mapping in `imports/<source>.json` |
-| `crmrails add total <table>.<name> sum:<child>.<field> \| count:<child> [--where f=v] [--sign f] [--min n] [--max n]` | Computed value in the API and pages; a bound checked in one transaction (409) |
-| `crmrails add booking <plural> --resource t [--service t] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book] [--capacity n\|field] [--multi-day]` | Working hours, days off, free slots, no double booking, seats, whole days, services per resource, "anyone free", the client's cancel/move link, staff schedule, public booking page |
-| `crmrails add role <name> [--can <table>:read\|write[:all]]… [--sees <table> --by <field>]…` | A staff role with rights per table (403), its own / all / assigned rows |
-| `crmrails add accounts <kind> --record <table> [--sees t [--by link]]… [--create t]… [--reads t]… [--signup]` | Sign-in for people outside the company, each seeing only rows of one record; invite links; a small cabinet |
-| `crmrails add tasks --on <plural>[,<plural>] [--remind 1h]` | Tasks with a due moment and an assignee on records: a tab with a form, My tasks (overdue, today), a calendar, a reminder |
-| `crmrails add calendar <plural>.<date field>` | A month calendar page of an entity with a date (also `--calendar <field>` on `add entity`) |
-| `crmrails add views <plural>…` | Saved views: named filters per person on list pages |
-| `crmrails add bulk <plural>…` | Tick rows: change status, hand to another person (admins), delete; every row or none, probed by `check` |
-| `crmrails add comments <plural>…` | Comments and the change history on record pages, for whoever may see the record |
-| `crmrails add reminder <table>.<date field> --before 1d --to owner\|<field> [--when f=v] [--at 09:00]` | An e-mail before a date, once per row and date, sent by the scheduler in the app |
-| `crmrails add job <name> --every 15m\|1h\|1d\|1w\|1mo [--at 09:00] [--day 1]` | Recurring work run once per scheduled moment, with a test that sets the clock |
-| `crmrails add report <name> --from t --group f[:day\|week\|month] (--sum f \| --count) [--where f=v] [--chart bar\|line]` | Sums or counts by field or period: API with the owner filter, page with a period filter and a chart, test |
-| `crmrails add print <table> --template invoice\|work-order\|receipt [--lines <child>]` | One record as an HTML page for paper; PDF from the browser's print dialog |
-| `crmrails db [--allow-data-loss]` | Create a migration after changing `app/db/` |
-| `crmrails db --redo` | Replace the newest migration, only while `data.db` has not applied it |
-| `crmrails check [--pretty]` | Types, route probe (access, ownership, sign-in misuse), tests, secrets, migrations — one line of JSON |
-| `crmrails try` | Starts the app on a free port with a temporary database, signs up an admin, invites two managers (each sets a password from the one-time link), uses every entity's endpoints (file fields: uploads and downloads as A, B and a visitor; CSV and Excel export; reports and print forms), every public form and every booking (two visitors racing for one slot, the last seats or the same days; the client's link), builds the pages, stops; prints pass/fail |
-| `crmrails add external <table>…` | `externalSource` / `externalId` columns (unique together) for imports; `add entity … --external` for new tables |
-| `crmrails import <table> <file \| imports/x.json> [--dry-run] [--restart] [--owner email] [--org slug] [--save-tokens]` | Upsert rows from a CSV/XLSX/JSON file or a REST API; resumable; snapshot before; JSON report |
-| `crmrails import --init <service>` | Copy an example config (acuity, hubspot, pipedrive, zendesk, zoho-inventory) to `imports/` |
-| `crmrails snapshot` / `crmrails undo [--code]` | Save / restore the code and the local database (`--code`: keep the data) |
-| `crmrails ship init <user@host> [--domain d]` | Set up a server once: bun, a systemd service, daily backups, Caddy with HTTPS |
-| `crmrails ship [--dry-run]` | Check, deploy, check the live app; roll back code and data by itself on failure |
-| `crmrails ship rollback [--data]` / `ship backup [--pull]` / `ship status` | Go back a release (`--data`: also the data) / back up now (`--pull`: copy here) / what runs there |
-| `crmrails packs` / `crmrails add <pack> --frozen` | The frozen packs |
+**Self-test.** `node scripts/smoke.mjs` in this repository runs 716 checks (counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder with a forced failure and rollback, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
+
+**A cheap model can drive it.** Claude Haiku built a small CRM (clients and cars, two roles) and a warehouse (products, stock moves, stock total) with crmrails: 12 of 12 runs built a working app; an independent verifier started each app and found 5-6 of 5-6 features working and 0 security holes; typically 7-11 agent turns. On the warehouse task crmrails used fewer tokens than building from scratch; on the CRM task about the same. The run logs are not published in this repository.
+
+**What AI judges picked.** Asked "what would you build this app from, if you build your own app", AI judges picked crmrails in 47.6% of votes on 35 typical mixed requests (100 of 210, 6 judges; earlier versions about 35%) and 87.4% on 35 niche business-tracking requests not used during development (153 of 175, 5 judges; earlier about 80%). About 17 of the mixed requests rightly went to ready products, the "use instead" table above. Caveats: measured on version `107f2a1`, before the deeper booking, the CRM tasks/calendar/views/bulk/comments and the lead-form generators; the judges were Claude models; they were told the package is published (it was not yet) and could read and run it; the mixed set was used during development. This measures what a model would choose, not whether a person's project succeeds.
+
+---
 
 ## App layout
 
 ```
 app/
-  db/        tables (Drizzle)           → schema.ts exports them all
+  db/        tables (Drizzle)          → exported from schema.ts
   api/       endpoints (Hono), one file per area, mounted in index.ts
   ui/        pages (React), registered in pages.ts; kit.tsx = UI blocks
   test/      bun tests; harness.ts signs in as('manager') and calls the API in-process
-drizzle/     migrations (generated)
+  jobs/      reminders and recurring jobs (after the first one)
+drizzle/     migrations (generated; edit only to add the approval line check asks for)
 AGENTS.md    rules for AI agents (generated + your project notes)
 ```
 
-## For AI agents
-
-Read the app's `AGENTS.md`. Run `bunx crmrails check` after every change and `bunx crmrails try` before finishing; the task is done when check returns `"ok": true` and try prints `all passed`. Full docs in one file: [`llms.txt`](llms.txt).
-
-## Develop crmrails itself
-
-```bash
-node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs, ship, Russian UI, import, organizations, files, reminders and jobs, leads
-```
-
-## Limits of the check
-
-- The probe runs the route handlers for real (in-memory database only). `fetch` is blocked during the probe and reported in `warnings`; other side effects (files, child processes) are not blocked.
-- Public POST routes (checkout, web forms, webhooks) are not leak-probed: only GET routes are called as a visitor. What a POST returns is covered only by the app's tests, except receivers marked `// crmrails:hook` (made by `add hook`): the probe sends them one delivery built from their mapping and fails on ids, lists or other records' text in the answer. Their secret is checked by sending a wrong one and none; a receiver that takes the secret from somewhere other than the path is reported as having none. Forms on other sites are checked for wildcards in their list of sites, not called from another origin (their generated test does that).
-- Leaks are found by marker text planted in rows: owned rows (tables with `ownerId`, or `contactId` without `createdBy`) must not reach another manager, and owned or shared rows must not reach a visitor. A leak of numbers only (an id or an amount, with no text column) is not detected.
-- The migration replay inserts one row per table with only required columns filled; a migration that fails only on particular values (a unique index over duplicate data, a CHECK constraint) can still pass.
-- The ownership probe needs to insert a row into each owned table; if it cannot (unusual constraints), it skips that table with a warning. It sends a minimal PATCH body, so a PATCH that rejects it as invalid is not tested. Public GET routes are tried with one known column at a time as a query parameter; a lookup that needs two ordinary parameters together (not a secret) is not found. Each probe request comes from a new address, so rate limits do not hide a leak.
-- Guards added in `app/api/index.ts` instead of the router file are not seen; the probe calls each router directly.
-- The creator-only rule on shared tables is checked on routes with an id in the path; a bulk route without one (`POST /attendance` with a list of ids in the body) is not tested.
-- The empty-body rule sends `{}` to PATCH/PUT routes with a path parameter, as the owner of the planted rows, and flags only answers of 500 and above; a PATCH that accepts `{}` and does nothing passes.
-- Organizations: the probe calls routes of organization B with ids of organization A's rows and watches those rows; a POST without an id in the path (a create) is not checked for writing into organization A (the generated test checks that `orgId` in the body is ignored). A route that reads organization A's data by something other than an id in the path (a query parameter, a slug) is not found. Public GET routes are called as a visitor with ids of A's rows and with A's slug; one that takes the organization from elsewhere (a query parameter, a header) is not called with it.
-- Files: the probe calls GET routes with the planted row's id as the first path parameter and 0 for the others; a route that finds the file by a query parameter or by its stored path is not called that way. Only columns marked `// crmrails:files:` get a planted file.
-- Reminders and jobs: the check sees that each file in `app/jobs` is listed and that `server.ts` starts the scheduler; what a reminder sends and what a job does is covered by their tests only.
-- Without bun the probe and tests do not run; `check` falls back to a text search for `requireUser`/`requireRole` and says so in `warnings`.
-
-## Limits of the languages
-
-- Two interface languages: English and Russian (`--lang ru` at create; switching later means editing `LANG` in `app/i18n.ts`). Server error messages stay English and are translated in the browser by exact text (plus "… not found", "too many requests…", "… already exists").
-- The check finds texts without a translation only where `t()` gets a literal; `t(variable)` (statuses, enum values) is not checked.
-- Server messages for generated entities name the record in English (`deal not found`); the generator adds that word to the dictionary (translated when `--singular-title` is in Russian, a TODO otherwise).
-- Russian plural forms are not handled ("{n} products" reads as "товаров — {n}").
-
-## Limits of the generators and the frozen packs
-
-- Generators write one entity per command; a link to the same table, many-to-many links are written by hand. `add total` covers sums and counts over one child table (with signs and one filter); averages, totals over two levels (lines of orders of a client) and values from other formulas are written by hand. Its bound is checked only on writes through the child's generated endpoints, not on `crmrails import` or hand-written endpoints. `--flow` covers one status field per entity; a status starts at its first value.
-- `add form` creates rows of entities made by `add entity` only; a required link is accepted only to a shared table marked public-read (the visitor picks it from a list); its owner is the first admin or round-robin.
-- `add report`: one series per report (one sum or count, one grouping), no pie charts or dashboards of several reports, no averages; periods use today's `APP_TZ` offset for the whole range. Exports hold at most 10,000 rows and no `add total` values. `add print` sums the first money field of the child rows (no quantity × price, no taxes); the issuer's details are constants in the generated file.
-- `add booking`: one resource per booking (no resource groups; "anyone free" takes the first free one in id order, not the least busy), one length per service for every resource, no buffers between visits, no online payment; the public page shows no prices. Seats: overlapping bookings are summed as if they all overlapped each other. Multi-day bookings have no capacity and no services. Staff may book over working hours and days off in time mode (only overlaps are refused). A visitor moves a booking to another time of the same resource and service, not to another resource.
-- Organizations: `add tenants` refuses an app that already has entities or frozen packs (their tables have no `orgId`); start a new app with `--tenants` and run the same generator commands. `add booking` is refused in an app with organizations (its tables have no `orgId` and its public page names no organization); `add total`, `add form` (links picked from the form's organization) and paged lists work there. One account per e-mail, so a person belongs to one organization. No organization switcher, no deleting an organization, no per-organization settings or billing. Sign-up is open to anyone (rate-limited); an app that should not allow it closes `/api/auth/signup` by hand.
-- `add role`: rights are per table and per action (read or write), not per field or per status move; a role's rows are its own, all, or those assigned through one `ref:users` field per table. Hand-written routers need `allow('<table>')` by hand.
-- `add accounts`: refused in an app with organizations. An account sees rows linked directly to its record (not rows two links away, such as the lines of an order) and adds rows to those tables only; it never edits or deletes. One kind of account per person and e-mail; no password reset by e-mail (staff send a new invite link). Rows an account adds are not in the activity log.
-- The generators read what earlier generators wrote from `crmrails.json`; tables edited by hand afterwards are not re-read (labels and links come from the record there).
-
-- Files: `saveUpload` limits the size of each file, not the total per app or per user. Files are not scanned for malware. A file field is filled on the record page after the row exists (not in the "New record" form, not by `add form` or `crmrails import`); not on `--ledger` entities.
-- Reminders and jobs: e-mail only (no SMS or Telegram); one recipient per reminder; reminders on entities made by `add entity` and on `add booking` tables (`--to clientEmail`). A job that was off for several periods runs once, for the latest; a run that throws is recorded, not retried. One scheduler per app process, ticking every minute.
-- Frozen helpdesk: SLA counts calendar minutes (no business hours). E-mail in reads Postmark's JSON and a generic JSON format; other providers need a mapping. No auto-close job and no e-mail threading by `In-Reply-To` (only `[#id]` in the subject).
-- Mail: no bounce handling; a failed message is retried at most 5 times.
-- Frozen shop: one currency per app; no tax, shipping cost or discounts; refunds are made in the provider's dashboard and only recorded here. Stripe is tested with webhook payloads built in the tests and a stubbed `fetch`, not against live accounts. The storefront has no search or categories.
+The browser calls the API through Hono's typed client, and `check` runs the TypeScript compiler, so a renamed column fails `check` in the page that uses it.
 
 ## Roadmap
 
-What judges named as missing, with priorities: [`BACKLOG.md`](BACKLOG.md).
-
-- **Publish the measurements' scripts** so anyone can rerun the judges and the Haiku benchmark; add a "30th day" benchmark: ten changes in a row on the same app, counting breakages, leaks and lost data.
-- Generators: many-to-many links, unique pairs (a student once per lesson), bulk entry (attendance for a group), bounds per row (seats, capacity), a public "status by number and code" page, `site` (public pages beyond forms).
-- Release 0.3 on npm.
-- Claude Code plugin and MCP server.
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Next: data modeling (many-to-many, unique pairs, bulk entry), deeper totals, a public "status by number and code" generator, line-item documents and payments, then Postgres.
 
 ## License
 
