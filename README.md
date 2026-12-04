@@ -9,7 +9,7 @@ npx crmrails create my-app      # or: bunx crmrails create my-app   (requires Bu
 cd my-app && bun run dev        # http://localhost:3000, the first account you create is the admin
 ```
 
-An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page, a UI kit and a default theme (light and dark; `crmrails theme` sets the name, logo, accent, font, radius and density). Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite or Postgres, React 19, Zod) and is yours to edit.
+An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page, a UI kit and, from 0.5.0, a default theme (light and dark; `crmrails theme` sets the name, logo, accent, font, radius and density). Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite, or Postgres from 0.5.0, React 19, Zod) and is yours to edit.
 
 > **Status: v0.4, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
 >
@@ -64,7 +64,7 @@ Rule of thumb: if a mature open-source product already *is* the app the person d
 npx crmrails create my-app                 # empty app: sign-in, roles, team, UI kit
 npx crmrails create my-crm --example crm   # a CRM built by eight generator commands
 npx crmrails create my-saas --tenants      # organizations: each company signs up and gets its own space
-npx crmrails create my-app --db postgres   # Postgres instead of SQLite (DATABASE_URL; PGlite locally): crmrails help database
+npx crmrails create my-app --db postgres   # 0.5.0: Postgres instead of SQLite (DATABASE_URL; PGlite locally): crmrails help database
 cd my-app && bun run dev                   # http://localhost:3000
 ```
 
@@ -72,7 +72,7 @@ Requires [Bun](https://bun.sh) (`npm i -g bun`) to run the app, Node 20+ for the
 
 **For AI agents**, the whole loop:
 
-1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|classes|crm|deploy|files|import|jobs|leads|lists|owners|payments|public|reports|roles|signin|tenants|tests|totals`.
+1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|classes|crm|database|deploy|files|import|jobs|leads|lists|owners|payments|public|reports|roles|signin|tenants|tests|theme|totals`.
 2. Build with generators; each prints the routes, pages and files it wrote, and most say where business rules go.
 3. After every change: `bunx crmrails check`, then fix each item in `errors` (`file`, `line`, and `fix` or the compiler's `message`) until `"ok":true`.
 4. Before finishing: `bunx crmrails try`, then fix each `✗` until `all passed`. Do not start the server and curl it by hand; `try` does that.
@@ -306,7 +306,7 @@ Things an agent might assume exist, but do not:
 - **A public "status by number and code" page** as a generator (hand-written today, see [recipes](#more-requests-in-a-few-lines)).
 - **SMS, Telegram or push notifications.** Reminders and jobs send e-mail only (through Resend or Postmark, or an outbox table when no provider is set).
 - **E-mail sync and telephony** in the CRM.
-- **Databases**: the app's own SQLite (default) or Postgres (`create --db postgres`, `crmrails help database`); no MySQL, no connecting to an existing database (BACKLOG item 21b). Frozen packs stay SQLite-only. Postgres apps are checked on PGlite and the smoke test runs every section but the frozen packs against a real Postgres, but they have had no production traffic yet.
+- **Databases**: the app's own SQLite (default) or, from 0.5.0, Postgres (`create --db postgres`, `crmrails help database`); no MySQL, no connecting to an existing database (BACKLOG item 21b). Frozen packs stay SQLite-only. Postgres apps are checked on PGlite and the smoke test runs every section but the frozen packs against a real Postgres, but they have had no production traffic yet.
 - **Many-to-many links, links to the same table, unique pairs, bulk grid entry**: written by hand, except in `add classes` (one place per person and class, attendance for a whole class). Averages and totals over two levels: by hand.
 - **Roles per field or per status move**: rights are per table and action.
 - **Booking**: no buffers between visits, no resource groups, no cancellation cut-off, no prices or payment on the public page, no e-mail to staff about a new booking; "anyone free" takes the first free resource, not the least busy.
@@ -354,7 +354,7 @@ The browser calls the API through Hono's typed client, and `check` runs the Type
 
 ## Roadmap
 
-From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Next: PostgreSQL as an option (item 21), a modern default theme and `crmrails theme` (item 23), deploy for beginners (a Dockerfile and a ready host, item 22), then data modeling (many-to-many links, `add field`, record labels; item 11).
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). Next: deploy for beginners (a Dockerfile and a ready host, item 22), then data modeling (many-to-many links, `add field`, record labels; item 11).
 
 ## License
 
