@@ -6,9 +6,9 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 
 | # | Missing | Mentions | Requests it affects | Status |
 |---|---|---|---|---|
-| 1 | **External sign-in and custom roles**: customer, partner, dealer, resident, student accounts that see only their own rows; staff roles beyond admin/manager (doctor, technician, team lead), "I see what is assigned to me", approval by a manager | 4 of 4, deal-breaker | client cabinets, partner and dealer portals, HR, clinic, residents' requests, school | building (tournament 5) |
-| 2 | **Notifications and scheduled jobs**: reminders before a booking, deadline, debt or vaccination; monthly charges; broadcasts. E-mail part and the scheduler are being built; **SMS and Telegram are not** | 4 of 4 | booking, clinic, rent, law firm, fleet, bot admin | building (e-mail, jobs) |
-| 3 | **File field type**: contracts, photos, CVs, layouts; download with the row's access rules | 4 of 4 | law firm, print shop, hiring, CRM | building (tournament 5) |
+| 1 | **External sign-in and custom roles**: customer, partner, dealer, resident, student accounts that see only their own rows; staff roles beyond admin/manager (doctor, technician, team lead), "I see what is assigned to me", approval by a manager | 4 of 4, deal-breaker | client cabinets, partner and dealer portals, HR, clinic, residents' requests, school | done |
+| 2 | **Notifications and scheduled jobs**: reminders before a booking, deadline, debt or vaccination; monthly charges; broadcasts. E-mail part and the scheduler are being built; **SMS and Telegram are not** | 4 of 4 | booking, clinic, rent, law firm, fleet, bot admin | done for e-mail and scheduled jobs; SMS and Telegram not built |
+| 3 | **File field type**: contracts, photos, CVs, layouts; download with the row's access rules | 4 of 4 | law firm, print shop, hiring, CRM | done |
 | 4 | **Reports and documents out**: charts and dashboards, CSV/Excel export, print forms and PDF (invoices, work orders, delivery notes, estimates) | 4 of 4 | sales dashboard, invoices, timesheets, warehouse, catering | |
 | 5 | **Online payments and line-item documents**: an order or invoice with several lines, a cart, a payment provider adapter, on the generator path (the shop pack is frozen) | 4 of 4, deal-breaker | shop, café orders, school fees, events, B2B catalog | |
 | 6 | **Moving out of a SaaS, deeper**: ready import configs for Bitrix24, amoCRM, YCLIENTS, MoySklad, Pyrus/Planfix, Dikidi; **owner per row mapped from the source's responsible user** (today every imported row gets one owner); POST-based list endpoints; OAuth token refresh; webhook tokens in the URL from `.env`; opening balances; importing history and comments | 4 of 4, deal-breaker in two | every "we are leaving a paid SaaS" request | |
@@ -25,14 +25,15 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 17 | **Generator papercuts**: `price:money` silently becomes `priceCents`; the booking path doubles (`/api/book/book`); `.default('')` next to `$defaultFn` makes Drizzle store `''` | 2 of 4 | — | |
 | 18 | **Scale and maturity**: SQLite on one server only, a few seconds of downtime on deploy, little track record | 3 of 4, minor | multi-company SaaS, larger teams | not now, on purpose |
 | 19 | Maps and route planning | 1 of 4 | water delivery, fleet | outside the niche |
+| 20 | **Lead forms on any external site, and incoming webhooks**: `crmrails add embed <form> --allow mysite.com` gives a one-line snippet (script or iframe) and a CORS allowlist so a form on Tilda, WordPress, Wix or a landing page posts into the app; `crmrails add hook <source> --to <entity>` receives webhooks from form builders (Tilda, Marquiz, Google Forms, Yandex Forms) with field mapping by the same engine as import, a secret in the URL from `.env`, rate limit and de-duplication of repeated deliveries; UTM parameters and the source page are stored with the lead; check verifies every receiver has a secret and a rate limit and returns nothing private | owner's request | leads from the website, moving off amoCRM / Bitrix24 | |
 
 ## Order after tournament 5
 
 1. Sign-in basics (7) — cheap, every app needs it.
 2. Reports and documents out (4) — mentioned in every measurement.
 3. Moving out of a SaaS, deeper (6) — the "stop paying for a subscription" case; without a per-row owner a 10-manager CRM move breaks.
-4. Booking, deeper (8) and totals, deeper (10) — finish the niches we already win.
-5. Data modeling (11) and public status by code (12) — remove the most common hand-written code.
+4. Next tournament: booking, deeper (8), data modeling (11) and lead forms on external sites with incoming webhooks (20) — finish the niches we already win, remove the most common hand-written code, and bring leads in from the website.
+5. Totals, deeper (10) and public status by code (12).
 6. Line-item documents and payments (5), comments and mail per record (9) — bring back shop and helpdesk as tools, not frozen packs.
 7. Papercuts (16, 17) — alongside any tournament.
 
