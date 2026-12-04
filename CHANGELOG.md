@@ -11,6 +11,8 @@
 - `add print --template invoice` on a table with a file field prints the file's name; the generated page passed no type check (`Stored | null` is not a print value).
 - `add form` in a `--tenants` app: the generated test sends a new value of each unique field per send; a unique e-mail failed it with a UNIQUE constraint error.
 - `add report` in a `--tenants` app: the generated test seeds unique fields (`code:text:unique:global`) with values no other test uses; they collided with the entity's own test.
+- check: the creator-only edit probe sends each shared table's own fields (and the whole row, for PUT), so a PATCH without the creator guard is caught even where no owned table gives a body, and it watches shared tables seeded only as the parent of a ledger child.
+- check: tables marked `// crmrails:public-read` (the resources and services of `add booking`) still get the creator-only edit probe; visitors may read them, staff still change only their own rows unless the table is marked team-edit.
 
 ### International examples
 

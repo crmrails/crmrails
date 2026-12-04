@@ -1129,12 +1129,36 @@ async function main() {
   // Manager B calls every staff route that takes an id (PATCH, PUT, DELETE and also POST /:id/... actions,
   // hand-written ones included) with the ids of rows manager A created; if any of A's rows changes in the
   // database, the route lets anyone edit anyone's rows. Tables everyone on the team may edit are declared
-  // with `// crmrails:team-edit: <table>` in app/db.
+  // with `// crmrails:team-edit: <table>` in app/db. Every table with createdBy is watched: also one seeded only as
+  // the parent of another row, and a public-read one (visitors may read it; staff still edit only their own rows).
   const teamEdit = markedTables(join(root, 'app', 'db'), 'team-edit')
-  const creatorTables = sharedSeeded
-    .map((n) => tableByName.get(n))
-    .filter((t: any) => t && 'createdBy' in (orm.getTableColumns(t) as Record<string, unknown>) && !teamEdit.has(orm.getTableName(t)) && !tables.some(([exp, tt]) => tt === t && teamEdit.has(exp)))
+  const creatorTables = [...new Set(tables.map(([, t]) => t))].filter((t: any) => {
+    if (skipTable(t) || isOwnedTable(t) || !('createdBy' in (orm.getTableColumns(t) as Record<string, unknown>))) return false
+    if (teamEdit.has(orm.getTableName(t)) || tables.some(([exp, tt]) => tt === t && teamEdit.has(exp))) return false
+    if (seeded.has(t)) return true
+    try {
+      seed(t, {}, { canary: false })
+      return true
+    } catch (e) {
+      warnings.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; creator-only edit probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      return false
+    }
+  })
   stats.creatorEdit = creatorTables.map((t: any) => orm.getTableName(t))
+  /** Bodies that change a row of t: its first required text field, and the whole row with it changed (for PUT). */
+  const creatorBodies = (t: any) => {
+    const cols = orm.getTableColumns(t) as Record<string, any>
+    const text = Object.entries(cols).find(([k, c]) => c.dataType === 'string' && !c.enumValues?.length && !c.primary && c.notNull && !(k in { createdBy: 1, ownerId: 1, orgId: 1 }))
+    if (!text) return []
+    const edited = `${CANARY}-edited`
+    const whole: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(seeded.get(t) ?? {})) {
+      if (cols[k]?.primary || ['createdBy', 'ownerId', 'orgId', 'createdAt', 'updatedAt'].includes(k) || v === null) continue
+      whole[k] = v instanceof Date ? v.toISOString() : v
+    }
+    whole[text[0]] = edited
+    return [{ [text[0]]: edited }, whole]
+  }
   if (creatorTables.length) {
     const IGNORE = new Set(['updatedAt', 'updated_at'])
     const rowOf = (t: any) => {
@@ -1154,13 +1178,17 @@ async function main() {
     for (const f of files) {
       if (f.kind !== 'staff') continue
       const flagged = new Set<string>()
+      // The file's own bodies, then those of the watched tables (the one named like the file first), each once.
+      const base = sqlName(f.file)
+      const sorted = [...creatorTables].sort((a: any, b: any) => Number(orm.getTableName(b) === base) - Number(orm.getTableName(a) === base))
+      const bodies = [...new Map([...patchBodies(f.file), ...sorted.flatMap(creatorBodies)].map((b) => [JSON.stringify(b), b])).values()]
       for (const r of routesOf(f)) {
         if (r.method === 'GET' || !r.path.includes(':')) continue
         const line = lineOfRoute(f.text, r.method, r.path)
         const key = `${r.method} ${r.path}`
         for (const id of ids) {
           if (flagged.has(key)) break
-          for (const json of r.method === 'DELETE' ? [undefined] : patchBodies(f.file)) {
+          for (const json of r.method === 'DELETE' ? [undefined] : bodies) {
             const before = creatorTables.map(rowOf)
             await call(r.router, r.method, fill(r.path, id), B.cookie, json)
             const after = creatorTables.map(rowOf)

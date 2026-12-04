@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -144,6 +144,7 @@ try {
   if (runs('signin')) await signinSection()
   if (runs('leads')) await leadsSection()
   if (runs('unique-tests')) await uniqueTestsSection()
+  if (runs('creator-edit')) await creatorEditSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -3333,3 +3334,34 @@ async function uniqueTestsSection() {
   ok(!about('byName-report').length, `the report test in a tenants app seeds distinct values for a unique code (${a.brief(c)})`)
   ok(c.ok && c.tests?.failed === 0, `check is green with all three (${a.brief(c)})`)
 }
+
+async function creatorEditSection() {
+  // On a shared table only the creator or an admin changes a row: check must see a PATCH that lets anyone do it, also when
+  // DELETE is refused anyway (child rows), when no owned table gives it a body, and on tables visitors may read (booking).
+  const a = scratchApp('creator')
+  ok(a.created, 'create an app for the creator-only edit rule')
+  const steps = [
+    a.run('add', 'entity', 'items', 'name:text:required', '--shared'),
+    a.run('add', 'entity', 'boxes', 'name:text:required', '--shared'),
+    a.run('add', 'entity', 'moves', '--parent', 'boxes', 'qty:int:required'),
+    a.run('add', 'entity', 'stylists', 'name:text:required', '--shared'),
+    a.run('add', 'entity', 'services', 'name:text:required', 'minutes:int:required', '--shared'),
+    a.run('add', 'booking', 'appointments', '--resource', 'stylists', '--service', 'services'),
+  ]
+  ok(steps.every((s) => s.status === 0), `a plain shared table, one with a ledger child, and a salon booking (${steps.map((s) => s.stderr.trim()).join(' ')})`)
+  const green = a.checkOf()
+  ok(green.ok && ['items', 'boxes', 'stylists', 'services'].every((t) => green.probe?.creatorEdit?.includes(t)), `check is green and watches every shared table, public-read ones too (${a.brief(green)} ${JSON.stringify(green.probe?.creatorEdit)})`)
+  const guard = 'const before = editable(user, id)'
+  const breaks = [
+    ['items', 'app/api/items.ts', guard, 'const before = db.select().from(items).where(eq(items.id, id)).get()!', 'PATCH /items/:id'],
+    ['boxes (with moves)', 'app/api/boxes.ts', guard, 'const before = db.select().from(boxes).where(eq(boxes.id, id)).get()!', 'PATCH /boxes/:id'],
+    ['stylists (public-read)', 'app/api/stylists.ts', "  if (user.role !== 'admin' && row.createdBy !== user.id) throw new HTTPException(403, { message: 'only the person who added it or an admin can change this' })\n", '', 'PATCH /stylists/:id'],
+  ]
+  for (const [what, rel, from, to, words] of breaks) {
+    const saved = edit(a.file(rel), from, to)
+    const c = a.checkOf()
+    ok(!c.ok && c.errors.some((e) => e.check === 'ownership' && e.file === rel && e.message.includes(words) && e.message.includes('manager A created')), `check fails when PATCH on ${what} lets manager B change manager A's row (${a.brief(c)})`)
+    writeFileSync(a.file(rel), saved)
+  }
+}
+
