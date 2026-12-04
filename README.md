@@ -12,7 +12,80 @@ cd my-app && bun run dev
 
 Open http://localhost:3000 — the first account you create is the admin.
 
-> Status: **v0.2, early.** It works end to end (see the smoke test) but the API may change. No benchmark yet — see [Roadmap](#roadmap).
+> Status: **v0.2, early, not on npm yet.** It works end to end (424 smoke checks) but the API may change. How often AI agents pick it is measured below.
+
+## How often an AI agent picks it (measured)
+
+We ask independent AI judges which starting point an agent should use for a list of real requests — "a CRM for a car repair shop", "online booking for a salon", "we pay for amoCRM, build our own and move the data" — when the user wants **their own app** (owned, changeable, no subscription). Candidates are everything real: Laravel + Filament, Next.js + Supabase, Django admin, Refine, PocketBase, Directus, self-hosted open-source products, and crmrails. Each judge reads the code, then builds one task with crmrails by hand. Three judges per measurement, 35 requests each (30 ordinary ones and 5 "we are leaving a paid SaaS").
+
+```mermaid
+---
+config:
+  themeVariables:
+    xyChart:
+      plotColorPalette: "#257de0"
+---
+xychart-beta
+  title "Picked as the best start, requests 1-30 (%)"
+  x-axis ["Round 1", "Round 2", "A", "B", "C", "D"]
+  y-axis "%" 0 --> 100
+  bar [8.9, 5.6, 13.3, 21.1, 33.3, 31.1]
+```
+
+Rounds 1-2 were early versions with hand-written packs; A-B came after the empty base, generators, import and deploy; C-D after computed totals, booking, organizations and paged lists. From A on, judges were told to treat the package as published on npm (it is not yet — a release step, not a product property).
+
+The same requests were used while improving crmrails, so we also measured on a **holdout set**: 35 new requests (a print shop, a vet clinic, a car wash, equipment rental, a language school…) and three new hands-on tasks that nobody had seen.
+
+```mermaid
+---
+config:
+  themeVariables:
+    xyChart:
+      plotColorPalette: "#257de0"
+---
+xychart-beta
+  title "Latest version, all 35 requests (%)"
+  x-axis ["Original C", "Original D", "Holdout 1", "Holdout 2"]
+  y-axis "%" 0 --> 100
+  bar [37.1, 32.4, 77.1, 83.8]
+```
+
+The holdout set turned out easier: it is mostly niche business tracking, where no strong open-source product exists. On a mix like the original set (which includes shops, helpdesks, dashboards and task trackers) the honest figure is about one in three; on niche tracking apps, about four in five.
+
+**Cost for a cheap model.** Claude Haiku built the same two apps with crmrails and from scratch; a second model tested every app (sign-in, roles, another manager's rows, features, security holes). Input tokens read by the agent:
+
+```mermaid
+---
+config:
+  themeVariables:
+    xyChart:
+      plotColorPalette: "#257de0"
+---
+xychart-beta
+  title "Haiku: input tokens per app (millions)"
+  x-axis ["CRM scratch", "CRM early", "CRM later", "Stock scratch", "Stock early", "Stock + totals"]
+  y-axis "M tokens" 0 --> 2
+  bar [0.49, 1.28, 0.54, 0.88, 1.58, 0.85]
+```
+
+Most of what an agent reads is its own context on every step, so the cost follows the number of steps. A CRM now takes 8 steps (median of 3 runs) against 6 from scratch; with computed totals a warehouse takes 12 against 11. "Later" and "+ totals" were measured on the versions just before the last merge; the merged version has not been re-benchmarked yet. All apps worked on both sides; the crmrails ones had no security holes in 30 runs, the from-scratch ones had 3-5 per app in earlier runs.
+
+| Measurement | Requests 1-30 | Leaving a SaaS (31-35) | All 35 | "Would use it myself" |
+|---|---|---|---|---|
+| Round 1 | 8.9 % | — | — | 2 of 3 |
+| Round 2 | 5.6 % | 0 % | 4.8 % | 1 of 3 |
+| A / B | 13.3 % / 21.1 % | 6.7 % / 6.7 % | 12.4 % / 19.0 % | 2 / 3 of 3 |
+| C / D | 33.3 % / 31.1 % | 60 % / 40 % | 37.1 % / 32.4 % | 3 / 3 of 3 |
+| Holdout 1 / 2 | 84.4 % / 87.8 % | 33.3 % / 60 % | 77.1 % / 83.8 % | 3 / 3 of 3 |
+
+| Haiku, input tokens (steps) | From scratch | crmrails, early | crmrails, later |
+|---|---|---|---|
+| CRM: clients, cars, two roles | 0.49 M (6) | 1.28 M (16) | 0.54 M (8, median of 3) |
+| Warehouse: stock, no negative balance | 0.88 M (11) | 1.58 M (18) | 0.85 M (12, median of 3, with `add total`) |
+
+Where judges still pick something else, and rightly: online shops (WooCommerce, Medusa), helpdesks (Zammad, FreeScout), dashboards over existing data (Metabase), Telegram-bot admin panels (Django next to the bot), task trackers (Plane), knowledge bases (BookStack), dealer and B2B portals (Odoo, Laravel + Filament).
+
+Caveats: the judges are AI models (Claude, Sonnet, Haiku), told to ignore who made which tool; three judges per measurement, so one measurement moves by several points; the holdout set was written by us; "from scratch" Haiku runs are single runs; the package is not on npm, so in the real world nobody can pick it yet.
 
 ## What you get
 
@@ -30,14 +103,16 @@ Open http://localhost:3000 — the first account you create is the admin.
 - **Typed end to end** — change a database column and the page that shows it fails the check. No hand-written fetch code.
 - **Guard rails the agent can't switch off**
   - `check` calls every route against an in-memory database: each must answer 401/403 without a session (unless the file starts with `// crmrails:public`), and a row owned by one manager must not reach another manager (GET) or be changed by them (PATCH/DELETE);
-  - public GET routes (and server-rendered pages in `app/site/`) are called as a visitor, bare and with `?date=<today>&<link>Id=<planted row>`, and must not return a manager's rows, nor rows of a staff-only shared table;
+  - public GET routes (and server-rendered pages in `app/site/`) are called as a visitor — bare, with `?date=<today>&<link>Id=<planted row>`, and with each non-secret column of every private row as a query parameter (`?number=…`, one at a time) — and must not return a manager's rows, nor rows of a shared table unless it is marked `// crmrails:public-read`; columns named like code/token/secret are never sent, so a lookup by number AND secret code stays green;
+  - a public GET that looks rows up by what the visitor sends (a path parameter or query) must be rate-limited, so codes and numbers cannot be guessed;
+  - on shared tables only the creator or an admin changes a row: manager B calls every route that takes an id (PATCH, PUT, DELETE and POST actions, hand-written ones included) on rows manager A created, and any change in the database fails the check (`// crmrails:team-edit: <table>` for tables the whole team edits);
   - in an app with organizations, every route is called by an admin and a manager of a second organization: a row of the first one in a response, or a change to one of its rows, fails, and so does a table without `orgId`;
   - public endpoints that change data must be rate-limited;
   - the app's tests (`app/**/*.test.ts`, `bun test`, in-memory database) must pass;
   - no secrets in code, no environment variables in browser code;
   - a migration that deletes data is not created unless the user approves (`--allow-data-loss`), and the server refuses unapproved ones;
   - a required column without a SQL default is refused, and every migration is replayed on a database that already has rows (`crmrails db --redo` replaces a wrong migration that is not applied yet).
-- **Short rules for the agent** — the app's generated AGENTS.md is about 5 KB: commands, the generator cheat-sheet, where things go, the rules the check enforces. Usage details live at the top of the helper files.
+- **Short rules for the agent** — the app's generated AGENTS.md is about 6.4 KB: commands, the generator cheat-sheet, where things go, the rules the check enforces. Recipes are printed when needed: `crmrails help booking|deploy|import|lists|owners|public|tenants|tests|totals`.
 - **Deploy with automatic rollback** — `crmrails ship` checks the app, uploads a new release to your server, backs up the database, switches, and checks that the new release answers; if anything fails it puts the previous release and the database back by itself. See [Deploy](#deploy).
 - **Undo** — `crmrails snapshot` / `crmrails undo` for code and the local database.
 - **Import from files and SaaS APIs** — `crmrails import contacts imports/pipedrive.json` reads a REST API described by a short JSON config (base URL, auth from `.env`, endpoint, pagination, field mapping with nested paths, transforms and links between imported tables), or a CSV/XLSX/JSON file. One engine, no per-vendor code. See [Import](#import).
@@ -142,10 +217,11 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 
 - The probe runs the route handlers for real (in-memory database only). `fetch` is blocked during the probe and reported in `warnings`; other side effects (files, child processes) are not blocked.
 - Public POST routes (checkout, web forms, webhooks) are not leak-probed: only GET routes are called as a visitor. What a POST returns is covered only by the app's tests.
-- Leaks are found by marker text in rows that someone owns (tables with `ownerId`, or `contactId` without `createdBy`). A leak of numbers only (an owned row's id or amount, with no text column) is not detected.
+- Leaks are found by marker text planted in rows: owned rows (tables with `ownerId`, or `contactId` without `createdBy`) must not reach another manager, and owned or shared rows must not reach a visitor. A leak of numbers only (an id or an amount, with no text column) is not detected.
 - The migration replay inserts one row per table with only required columns filled; a migration that fails only on particular values (a unique index over duplicate data, a CHECK constraint) can still pass.
-- The ownership probe needs to insert a row into each owned table; if it cannot (unusual constraints), it skips that table with a warning. It sends a minimal PATCH body, so a PATCH that rejects it as invalid is not tested. GET routes that need query parameters answer 400 and are not leak-tested.
+- The ownership probe needs to insert a row into each owned table; if it cannot (unusual constraints), it skips that table with a warning. It sends a minimal PATCH body, so a PATCH that rejects it as invalid is not tested. Public GET routes are tried with one known column at a time as a query parameter; a lookup that needs two ordinary parameters together (not a secret) is not found. Each probe request comes from a new address, so rate limits do not hide a leak.
 - Guards added in `app/api/index.ts` instead of the router file are not seen; the probe calls each router directly.
+- The creator-only rule on shared tables is checked on routes with an id in the path; a bulk route without one (`POST /attendance` with a list of ids in the body) is not tested.
 - The empty-body rule sends `{}` to PATCH/PUT routes with a path parameter, as the owner of the planted rows, and flags only answers of 500 and above; a PATCH that accepts `{}` and does nothing passes.
 - Organizations: the probe calls routes of organization B with ids of organization A's rows and watches those rows; a POST without an id in the path (a create) is not checked for writing into organization A (the generated test checks that `orgId` in the body is ignored). A route that reads organization A's data by something other than an id in the path (a query parameter, a slug) is not found. Public GET routes are called as a visitor with ids of A's rows and with A's slug; one that takes the organization from elsewhere (a query parameter, a header) is not called with it.
 - Without bun the probe and tests do not run; `check` falls back to a text search for `requireUser`/`requireRole` and says so in `warnings`.
@@ -172,8 +248,9 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 
 ## Roadmap
 
-- **Benchmark**: 20 CRM tasks, an agent with crmrails vs. from scratch — tokens, time, success rate, security defects. Published with the script to reproduce it.
-- Generators: CSV import/export, many-to-many links, `site` (public pages beyond forms).
+- **Publish the measurements' scripts** so anyone can rerun the judges and the Haiku benchmark; add a "30th day" benchmark: ten changes in a row on the same app, counting breakages, leaks and lost data.
+- Generators: many-to-many links, unique pairs (a student once per lesson), bulk entry (attendance for a group), bounds per row (seats, capacity), a public "status by number and code" page, `site` (public pages beyond forms).
+- Release 0.3 on npm.
 - Claude Code plugin and MCP server.
 
 ## License
