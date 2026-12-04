@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0 — unreleased
+## 0.7.0 — 2026-12-04
 
 ### Notifications beyond e-mail (backlog item 25 (a)-(c))
 
