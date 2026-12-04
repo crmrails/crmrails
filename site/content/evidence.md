@@ -67,4 +67,4 @@ Every command on the [use-case pages](https://crmrails.com/use-cases) and in the
 
 ## What would change these numbers
 
-The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing and the order of the work after 0.4.0: PostgreSQL as an option, deploy for beginners, then data modeling.
+The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing and the order of the work after 0.4.0: PostgreSQL as an option and a default theme (both done for 0.5.0, {{since: 0.5.0}}), then deploy for beginners and data modeling.

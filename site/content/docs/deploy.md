@@ -100,6 +100,7 @@ The provider asks you to verify the sending domain with DNS records it gives you
 - `ship init` installs a daily backup of the database and uploads; 14 are kept by default.
 - `ship` backs up the live database before every switch.
 - `bunx crmrails ship backup` backs up now; `--pull` copies the newest backup to your machine.
+- A Postgres app ({{since: 0.5.0}}) is backed up with `pg_dump` instead of a file copy: `backups/pre-<release>.dump` before each deploy, a daily `db-<day>.dump`. Put the `DATABASE_URL` of a managed Postgres in `.env.production`, or let `ship init --with-postgres` install Postgres on the server. Recipe: [Database](https://crmrails.com/docs/recipes/database).
 - Backups stay **on the same server** unless pulled. Copying them off the server (S3-compatible storage) is planned, not built.
 
 ## Rollback

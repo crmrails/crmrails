@@ -31,6 +31,15 @@ const README = read('README.md')
 const DEFINITION = pkg.description
 const HEADLINE = 'The web-app framework built for AI coding agents.'
 const UPDATED = process.env.SITE_UPDATED || RELEASED
+// The version the repository is building towards: a "## x.y.z — unreleased" heading in CHANGELOG.md, or none.
+const NEXT = (CHANGELOG.match(/^## (\d+\.\d+\.\d+) — unreleased/m) ?? [])[1] ?? null
+/** "new in 0.5.0", plus "not released yet" while that version is the unreleased one. Fails on a version the changelog lacks. */
+function since(v) {
+  if (!new RegExp(`^## ${v.replace(/\./g, '\\.')} — `, 'm').test(CHANGELOG)) fail(`since(${v}): CHANGELOG.md has no "## ${v}" heading`)
+  return v === NEXT ? `new in ${v}, not released yet: npm has ${VERSION}` : `new in ${v}`
+}
+// Help topics that a later version added, for the "new in" line on their recipe pages.
+const TOPIC_SINCE = { database: '0.5.0', theme: '0.5.0' }
 
 function fail(msg) {
   console.error(`site/build.mjs: ${msg}`)
@@ -61,6 +70,7 @@ function inline(s) {
   t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[i])}</code>`)
   return t
 }
+
 // In HTML, links to this site are root-relative; in Markdown they are absolute.
 const localHref = (u) => (u.startsWith(ORIGIN + '/') ? u.slice(ORIGIN.length) : u === ORIGIN ? '/' : u)
 
@@ -241,6 +251,7 @@ const vars = {
   definition: DEFINITION,
   headline: HEADLINE,
   topics: TOPICS.join('|'),
+  recipeCount: String(TOPICS.length),
 }
 // {{readme: <heading>}} with options after "|": shift=N (headings N levels down), after=<text> (only what follows the
 // first <text> in the section, for a page that says the section's opening in its own words).
@@ -256,6 +267,7 @@ function expand(md, file) {
       }
       return o.shift ? body.replace(/^(#+)/gm, (x) => x + '#'.repeat(Number(o.shift))) : body
     })
+    .replace(/\{\{since:\s*([\d.]+)\}\}/g, (_, v) => since(v))
     .replace(/\{\{(\w+)\}\}/g, (all, k) => {
       if (k in vars) return vars[k]
       if (k in generated) return generated[k]()
@@ -357,6 +369,8 @@ const generated = {
   docsReference: () => linkList(DOCS_NAV.Reference),
   cliHelp: () => '```text\n' + cliHelp() + '\n```',
   topicCommands: () => TOPICS.map((t) => `\`crmrails help ${t}\``).join(', '),
+  // Pages built from the repository (help output, llms.txt, README sections) already describe the unreleased version.
+  unreleasedNote: () => (NEXT ? `This page is built from the repository, which already holds ${NEXT} (not released yet: npm has ${VERSION}). What the [changelog](${ORIGIN}/changelog) lists under ${NEXT}, such as \`--db postgres\`, \`crmrails db --to postgres\` and \`crmrails theme\`, is not in the npm package until ${NEXT} is published; check \`npx crmrails --version\`.` : ''),
   ...Object.fromEntries(
     ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'].map((u) => [
       'recipesFor_' + u.replace(/-/g, '_'),
@@ -401,7 +415,9 @@ TOPICS.forEach((t, n) => {
     navTitle: short,
     llms: `\`crmrails help ${t}\``,
     md: () =>
-      `This is the recipe that \`crmrails help ${t}\` prints in crmrails ${VERSION}, for developers and AI coding agents building an app with crmrails. Inside an app, \`bunx crmrails help ${t}\` gives the same text for the installed version.\n\n` +
+      (TOPIC_SINCE[t]
+        ? `This is the recipe that \`crmrails help ${t}\` prints from crmrails ${TOPIC_SINCE[t]} on (${since(TOPIC_SINCE[t])}), for developers and AI coding agents building an app with crmrails. Inside an app, \`bunx crmrails help ${t}\` gives the same text for the installed version; an older version has no such topic.\n\n`
+        : `This is the recipe that \`crmrails help ${t}\` prints in crmrails ${VERSION}, for developers and AI coding agents building an app with crmrails. Inside an app, \`bunx crmrails help ${t}\` gives the same text for the installed version.\n\n`) +
       body +
       `\n\n## Where this recipe is used\n\n` +
       (uses.length
@@ -435,7 +451,7 @@ page({
   llms: 'the llms.txt shipped inside the npm package',
   md: () => {
     const body = referenceLinks(read('llms.txt').split('\n').slice(1).join('\n').trim())
-    return `This page is the \`llms.txt\` file shipped inside the crmrails ${VERSION} npm package: the whole framework in one file, for AI coding agents and developers who want every generator, route and rule in one place. It is long on purpose; the [recipes](${ORIGIN}/docs/recipes) split the same rules by topic.\n\n` +
+    return `This page is the \`llms.txt\` file shipped inside the crmrails ${VERSION} npm package: the whole framework in one file, for AI coding agents and developers who want every generator, route and rule in one place. It is long on purpose; the [recipes](${ORIGIN}/docs/recipes) split the same rules by topic.${NEXT ? ' ' + generated.unreleasedNote() : ''}\n\n` +
       body.replace(/^> /, '') + '\n'
   },
 })
@@ -461,7 +477,7 @@ page({
   url: '/roadmap',
   order: 91,
   title: 'crmrails roadmap: what is missing and what comes next',
-  description: 'What AI judges named as missing from crmrails, what is done, and the order of the work: PostgreSQL, deploy for beginners, data modeling.',
+  description: 'What AI judges named as missing from crmrails, what is done (PostgreSQL and a default theme in 0.5.0), and what comes next: deploy, data modeling.',
   h1: 'Roadmap',
   crumbs: [['Home', '/'], ['Roadmap', '/roadmap']],
   source: 'BACKLOG.md',
@@ -638,7 +654,7 @@ mkdirSync(DIST, { recursive: true })
 const put = (rel, data) => { const f = join(DIST, rel); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, data) }
 
 for (const p of pages) p.mdText = typeof p.md === 'function' ? p.md() : p.md
-const ctx = { VERSION, RELEASED, UPDATED, SELF_TESTS, SELF_TESTS_ON, ORIGIN, REPO, NPM, DEFINITION, HEADLINE, TOPICS, inline, mdToHtml, esc, head, foot, pageByUrl, topicTitle }
+const ctx = { VERSION, NEXT, since, RELEASED, UPDATED, SELF_TESTS, SELF_TESTS_ON, ORIGIN, REPO, NPM, DEFINITION, HEADLINE, TOPICS, inline, mdToHtml, esc, head, foot, pageByUrl, topicTitle }
 homePage.mdText = home.markdown(ctx)
 pages.unshift(homePage)
 
@@ -708,7 +724,7 @@ const leftover = pages.filter((p) => !placed.has(p.url))
 if (leftover.length) fail(`pages in no llms.txt section: ${leftover.map((p) => p.url).join(', ')}`)
 const LLMS = `# crmrails
 
-> ${DEFINITION} MIT license, on npm as \`crmrails\`, version ${VERSION} (${RELEASED}). TypeScript apps on Bun, Hono, Drizzle (SQLite), React 19 and Zod, deployed to your own Debian or Ubuntu server.
+> ${DEFINITION} MIT license, on npm as \`crmrails\`, version ${VERSION} (${RELEASED}). TypeScript apps on Bun, Hono, Drizzle (SQLite by default; Postgres with \`create --db postgres\`, ${since('0.5.0')}), React 19 and Zod, deployed to your own Debian or Ubuntu server.
 
 ## Instructions for agents
 
@@ -784,6 +800,7 @@ const SKILL_ROWS = [
   ['group classes with places, a waitlist, a public schedule', '/use-cases/yoga-studio-classes'],
   ['an overdue or expiring list (add view, date filters)', '/docs/recipes/lists#saved-views-overdue-expiring-due-this-week'],
   ['a public catalog with availability (add catalog)', '/use-cases/tool-library'],
+  ['pick SQLite or Postgres, or move an app to Postgres (0.5.0)', '/docs/recipes/database'],
   ['put the app online, back it up, roll back', '/docs/deploy'],
   ['what does hosting cost', '/docs/deploy#cost'],
   ['upgrade crmrails in an existing app', '/docs/upgrading'],
@@ -808,9 +825,9 @@ ${SKILL_ROWS.map(([t, u]) => `| ${t} | ${skillUrl(u)} |`).join('\n')}
 
 - After every change: \`bunx crmrails check\`; fix each item in \`errors\` (file, line, fix) until it answers \`"ok":true\`.
 - Before finishing: \`bunx crmrails try\`; fix every \`✗\` until it prints \`all passed\`. Do not start the server and curl it by hand.
-- Version: this file describes ${VERSION}. Compare with \`npx crmrails --version\` (or \`npm view crmrails version\`); in an app, the installed version's \`AGENTS.md\` and \`bunx crmrails help <topic>\` win.
+- Version: this file describes ${VERSION}${NEXT ? `; rows marked ${NEXT} need ${NEXT}, which is not on npm yet` : ''}. Compare with \`npx crmrails --version\` (or \`npm view crmrails version\`); in an app, the installed version's \`AGENTS.md\` and \`bunx crmrails help <topic>\` win.
 - Ask the user first before \`crmrails db --allow-data-loss\`, \`ship rollback --data\`, \`import --save-tokens\`, or making customer data visible to the team or to visitors.
-- If something is not built (carts and line-item invoices, SMS, Postgres: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
+- If something is not built (carts and line-item invoices, SMS, MySQL or an existing database: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
 `)
 
 // IndexNow: a key file only when INDEXNOW_KEY is set (a 32-hex value, or "generate" for a random one). Never committed.

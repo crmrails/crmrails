@@ -51,9 +51,9 @@ What to expect in an app made with 0.3.0:
 - **A stricter check.** The 0.4.0 probe plants rows dated in the past and the future (so a hand-written "overdue" route without the owner filter is caught) and treats a staff GET that hands manager B a row with manager A's `ownerId` as a leak even when the table has no text column. A hand-written route that passed 0.3.0 can fail now: that is a real leak, fix it like any error.
 - The app's `AGENTS.md` is not rewritten by an upgrade. A new app made with 0.4.0 has a line for `add view` and `add classes` and points to the `payments` and `public` (catalogs) recipes; in an older app, point the agent at `bunx crmrails help payments` (and `classes`, `lists`, `public`) or copy the lines over.
 
-## The default theme (after 0.4.0)
+## The default theme (0.5.0)
 
-The next release changes the look of every page and, unlike earlier upgrades, touches files in `app/ui/` of an existing app. Nothing happens until you run a generator or `bunx crmrails theme`; then crmrails:
+Release 0.5.0 ({{since: 0.5.0}}) changes the look of every page and, unlike earlier upgrades, touches files in `app/ui/` of an existing app. Nothing happens until you run a generator or `bunx crmrails theme`; then crmrails:
 
 - adds `app/ui/crmrails.css` (tokens and component styles), `theme.css`, `brand.ts`, `blocks.tsx` and `icons.tsx`, the Google Fonts link and the theme attributes in `index.html`;
 - replaces template files the app never edited (`App.tsx`, `kit.tsx`, `main.tsx`, the sign-in, team and account pages, the CRM calendar, timeline, bulk bar and saved views): they are compared byte for byte with what 0.4.0 wrote;
@@ -61,6 +61,10 @@ The next release changes the look of every page and, unlike earlier upgrades, to
 - in an edited `kit.tsx`, replaces only the components you did not edit and adds the new blocks; an edited `Button` is kept and wrapped so new pages can pass `size`, `icon` and `busy`.
 
 Pages generated before keep their markup; their class names (`card`, `btn`, `kanban`, `calendar-day`…) are styled in the new look. Run `bunx crmrails snapshot` first if you want an easy way back, then `check` and `try` as usual. Recipe: [Theme](https://crmrails.com/docs/recipes/theme).
+
+## Moving to Postgres (0.5.0)
+
+An app made with SQLite stays on SQLite after an upgrade; nothing about its database changes. To move it, `bunx crmrails db --to postgres [--url postgres://…]` (0.5.0) rewrites the code for Postgres and copies every row in one transaction; `data.db` is left as it was, and `bunx crmrails undo --code` puts the SQLite code back. Apps with frozen packs stay on SQLite. Then `check`, `try`, and on the server `DATABASE_URL` in `.env.production` before `ship`. Recipe: [Database](https://crmrails.com/docs/recipes/database).
 
 ## Older versions
 

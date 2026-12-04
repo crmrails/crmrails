@@ -4,7 +4,7 @@ description: crmrails compared with Next.js and Supabase: stack, admin UI, row-l
 h1: crmrails vs Next.js + Supabase
 og: compare
 order: 2
-llms: the common AI-builder stack; Postgres, hosting and scale are its strengths
+llms: the common AI-builder stack; managed Postgres, hosting and scale are its strengths
 ---
 
 This page compares crmrails {{version}} with [Next.js](https://nextjs.org) on [Supabase](https://supabase.com), the stack many AI app builders produce, for people and agents choosing how to build a business app. Facts about Next.js and Supabase are from their public documentation on {{released}}.
@@ -17,7 +17,7 @@ This page compares crmrails {{version}} with [Next.js](https://nextjs.org) on [S
 | Booking and classes | `add booking` (slots, seats, a public page) and `add classes` (a timetable with places and a waitlist) | Not built in; build it or use a booking SaaS |
 | Payments | `add payments`: Stripe Checkout or manual, pay links, class packs, monthly charges, accounts pay their own; paid only by a verified webhook; `check` tries forged, unsigned and repeated webhooks and amounts from the request. No carts or taxes | You integrate Stripe (or another provider) yourself; starter templates for subscriptions exist; verifying webhooks, applying each event once and taking the price from the server are your code and your tests |
 | Deploy and rollback | `crmrails ship` to your own server; automatic rollback of code and database on a failed health check | Vercel, Netlify or any Node host for Next.js (Vercel can roll back to an earlier deployment); Supabase hosted or self-hosted; database migrations are not rolled back with the code |
-| Database | SQLite only, one server | Postgres, managed, with extensions and replication options |
+| Database | SQLite by default; PostgreSQL with `create --db postgres` ({{since: 0.5.0}}): PGlite locally and in `check`, a managed Postgres or one on your server in production, pg_dump backups in `ship`. No MySQL, no existing database; one app process per server | Postgres, managed, with extensions and replication options |
 | Maturity | Version {{version}}, one maintainer, no production deployments reported | Both widely used in production, large communities |
 | License | MIT | Next.js MIT; Supabase Apache 2.0 |
 | Agent tooling | `AGENTS.md`, `llms.txt`, help topics, JSON `check`, `try` | Supabase has an official MCP server; both are familiar to models from their training data; AI builders (Lovable, Bolt, v0) generate this stack |
@@ -25,9 +25,9 @@ This page compares crmrails {{version}} with [Next.js](https://nextjs.org) on [S
 ## Choose Next.js + Supabase instead if…
 
 - you are building a SaaS product, a marketplace or a consumer app that has to scale;
-- you need Postgres, real-time features, or hosting with one-click deploys;
+- you need real-time features, Postgres extensions and replication, or hosting with one-click deploys;
 - the design of the front end matters as much as the data;
-- your team already knows React and Postgres.
+- your team already knows React and Supabase.
 
 ## Choose crmrails if…
 

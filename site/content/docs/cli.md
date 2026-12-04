@@ -1,13 +1,13 @@
 ---
 title: crmrails CLI reference: every command and option
-description: Every crmrails command with its options, as printed by crmrails help in version 0.4.0: create, add, import, db, check, try, snapshot, undo, ship.
+description: Every crmrails command with its options, as printed by crmrails help: create, theme, add, import, db, check, try, snapshot, undo, ship.
 h1: CLI reference
 navTitle: CLI
 order: 31
 llms: the output of `crmrails help`: every command and option
 ---
 
-This page is the output of `npx crmrails help` for crmrails {{version}}, for developers and AI agents who need the exact options of a command. Generated at build time by running the CLI from the repository, so it cannot drift from the code. Inside an app use `bunx crmrails …`; outside one, `npx crmrails …`.
+This page is the output of `npx crmrails help` for crmrails {{version}}, for developers and AI agents who need the exact options of a command. Generated at build time by running the CLI from the repository, so it cannot drift from the code. {{unreleasedNote}} Inside an app use `bunx crmrails …`; outside one, `npx crmrails …`.
 
 {{cliHelp}}
 

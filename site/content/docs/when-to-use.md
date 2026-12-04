@@ -6,7 +6,7 @@ order: 2
 llms: use it for / choose something else for, the limits, who it is not for
 ---
 
-This page helps a person or an AI agent decide whether crmrails {{version}} fits a request before any code is written. crmrails builds **your own** business web app (owned, changeable, no subscription) whose core is tables, people with roles, and forms. When a mature product already is the app, use that product.
+This page helps a person or an AI agent decide whether crmrails {{version}} fits a request before any code is written. Parts marked 0.5.0 describe the next version ({{since: 0.5.0}}). crmrails builds **your own** business web app (owned, changeable, no subscription) whose core is tables, people with roles, and forms. When a mature product already is the app, use that product.
 
 ## Use it for
 
@@ -20,7 +20,8 @@ This page helps a person or an AI agent decide whether crmrails {{version}} fits
 
 - **Teams that already have a stack.** Use their stack; crmrails generates Bun, Hono, Drizzle and React code that will not merge into a Rails, Laravel, Django or Next.js codebase.
 - **Anyone who needs maturity guarantees today.** crmrails is version {{version}} with one maintainer and no production deployments or user counts to report. The API may still change. If a long track record matters, see the [comparisons](https://crmrails.com/compare): Laravel with Filament, Django admin, Next.js with Supabase and Refine are all older and have larger ecosystems.
-- **Apps that must scale past one server**, or need Postgres, MySQL or an existing database: crmrails apps use their own SQLite database on one server.
+- **Apps with a very high write rate, or that must run on many servers.** `crmrails ship` puts one app process on one server. On SQLite that is the ceiling. On Postgres ({{since: 0.5.0}}) several servers could share one database, but crmrails neither deploys nor tests that, and every write transaction takes one app-wide lock, so writes run one at a time.
+- **Apps that need MySQL, or a database that already exists.** An app uses only the database it created: SQLite (the default) or, from 0.5.0, Postgres. Frozen packs (`--with crm|helpdesk|portal|shop`) stay on SQLite, and the Postgres path has had no production traffic yet. For dashboards over an existing database, use Metabase.
 - **Regulated data (health, finance) without your own compliance work.** The access rules are probed by `crmrails check`, but crmrails has no compliance features: no HIPAA or GDPR tooling, no field-level encryption, no signed agreements with any host.
 - **People who want a hosted service with one-click publishing.** Today `crmrails ship` needs your own Debian or Ubuntu server reachable by SSH key; one-click hosts are on the [roadmap](https://crmrails.com/roadmap).
 - **Public websites, shops, blogs, mobile apps and games.**
