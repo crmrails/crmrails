@@ -8,12 +8,15 @@
 //   roles     — each staff role of app/db/roles.ts (crmrails add role) gets 403 on the tables it has no right to (and on
 //               writes where it may only read), and never reads or changes rows outside its rows (own, all, assigned);
 //   accounts  — each kind of account (crmrails add accounts): account B never reads, changes or adds to the rows of
-//               account A's record; accounts never open staff routes, staff never open account routes, nor one kind another's;
+//               account A's record (GET /summary: never A's record); accounts never open staff routes, staff never open
+//               account routes, nor one kind another's;
 //   tenants   — in an app with organizations, rows of organization A never reach an admin or a manager of organization B,
 //               and no route they call changes them;
 //   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return to a visitor a row of
 //               an owned table, nor of a shared (staff-only) table unless app/db marks it `// crmrails:public-read: <table>`;
-//               they are called bare and with ?date=<today>&<link>Id=<seeded row> for every link column;
+//               they are called bare and with ?date=<today>&<link>Id=<seeded row> for every link column; a public-read table
+//               with `// crmrails:public-fields: <table>.<column> …` gets a private value in every other text column, and a
+//               public GET that returns one fails;
 //   files     — every column marked `// crmrails:files: <table>.<column>` in app/db gets a real file in the planted row (and in
 //               the rows of account A's record); no GET route sends its bytes to manager B (owned rows), a visitor (public
 //               routes), another customer (portal routes), a staff role outside its rows or account B (account routes);
@@ -60,6 +63,8 @@ const ORG_CANARY = 'crmrails-orgcanary'
 const NEUTRAL = 'crmrails-probe'
 // Rows of shared tables: every signed-in user may see them, a visitor may not (unless the table is marked public-read).
 const STAFF_ONLY = 'crmrails-staffonly'
+// Text columns of a public-read table that `// crmrails:public-fields: <table>.<column> …` does not list: staff-only.
+const PRIVATE = 'crmrails-private'
 
 /** Tables visitors may read: `// crmrails:public-read: products, product_images` anywhere in app/db/*.ts (SQL or export names). */
 /** Tables named in `// crmrails:<marker>: a, b` comments anywhere in app/db/*.ts (SQL or export names). */
@@ -263,6 +268,16 @@ async function main() {
   const hasOrg = (t: any) => tenant && 'orgId' in (orm.getTableColumns(t) as Record<string, unknown>)
   const publicRead = publicReadTables(join(root, 'app', 'db'))
   const isPublicRead = (t: any) => publicRead.has(orm.getTableName(t)) || tables.some(([exp, tt]) => tt === t && publicRead.has(exp))
+  // Public-read tables whose visitors see only some columns (crmrails add catalog): table → the column keys listed.
+  const publicFields = new Map<any, Set<string>>()
+  for (const spec of markedTables(join(root, 'app', 'db'), 'public-fields')) {
+    const [name, col] = spec.split('.')
+    const t = name && col ? (schema[name] ?? tableByName.get(name)) : undefined
+    if (!t) continue
+    const cols = orm.getTableColumns(t) as Record<string, any>
+    const key = col in cols ? col : Object.entries(cols).find(([, c]) => c.name === col)?.[0]
+    if (key) publicFields.set(t, new Set([...(publicFields.get(t) ?? []), key]))
+  }
   // Comments on records (crmrails add comments): `// crmrails:comments: dealComments.dealId` in app/db marks a table whose
   // rows belong to the row their link points at. When that row is owned, they carry the canary like owned rows: manager B
   // must not read or delete the comments of manager A's deal.
@@ -332,9 +347,11 @@ async function main() {
           if (col.notNull && !col.hasDefault) row[key] = col.enumValues[0]
           continue
         }
+        // A text column visitors may not see (not in // crmrails:public-fields): a value of its own, watched on public routes.
+        const own = col.dataType === 'string' && publicFields.has(table) && !publicFields.get(table)!.has(key) ? `${PRIVATE}-${name}.${key}` : mark
         switch (col.dataType) {
           case 'string':
-            row[key] = col.isUnique ? `${mark}-${crypto.randomUUID().slice(0, 8)}` : mark
+            row[key] = col.isUnique ? `${own}-${crypto.randomUUID().slice(0, 8)}` : own
             break
           case 'date':
             if (!col.hasDefault) row[key] = new Date()
@@ -836,6 +853,16 @@ async function main() {
     return changed
   }
   const watchedCanaries = canaryTables as [any, Record<string, unknown>][]
+  /** A row of manager A in the answer, found by its ownerId: rows without text carry no canary (a loan: links, dates). */
+  const ownedByA = (text: string) => {
+    try {
+      const body = JSON.parse(text)
+      const list = Array.isArray(body) ? body : Array.isArray(body?.rows) ? body.rows : body && typeof body === 'object' ? [body] : []
+      return list.some((r: unknown) => !!r && typeof r === 'object' && (r as { ownerId?: unknown }).ownerId === A.id)
+    } catch {
+      return false
+    }
+  }
   /** The answer holds a row: a non-empty list ({ rows } or an array) or one object with an id. */
   const someRow = (text: string) => {
     try {
@@ -960,6 +987,17 @@ async function main() {
           const own = seen ? p.rows.filter(([t]) => t === schema[table]).map(([, row]) => String(row.id)) : []
           for (const path of r.path.includes(':') ? [...new Set([...own, ...ids].flatMap((id) => [fill(r.path, id), fillFirst(r.path, id)]))] : [fill(r.path, 'x')]) {
             const res = await call(r.router, 'GET', path, p.cookieB)
+            // The summary of their own record (crmrails add accounts): A's record by its id, even with no text of it.
+            let summaryOfA = false
+            if (r.path === '/summary' && res.status < 300) {
+              try {
+                summaryOfA = JSON.parse(res.text)?.id === p.recordA.id
+              } catch {}
+            }
+            if (summaryOfA) {
+              errors.push({ check: 'accounts', file: f.file, line, message: `GET ${r.shown} returned the ${p.record} row of another ${p.kind} to ${p.kind} B`, fix: `read the ${p.record} row with mine(c.get('account'), ${p.record}.id) from ./_${p.kind}` })
+              break
+            }
             if (res.status >= 300 || !(leaked(res.text) || (seen && someRow(res.text)))) continue
             const exp = leakedTable(res.text, f.file) ?? (exportOf(table) ? table : schema[table] ? table : undefined)
             errors.push({ check: 'accounts', file: f.file, line, message: `GET ${r.shown} ${/\/:\w+\/\w/.test(r.path) ? 'sent a file of a row' : 'returned a row'} of another ${p.kind} (table ${exp ?? '?'}) to ${p.kind} B`, fix: fixMine(exp ?? table) })
@@ -1097,6 +1135,18 @@ async function main() {
           for (const path of paths) {
             if (phase === 'GET') {
               const res = await call(r.router, 'GET', path, cookie)
+              const hidden = f.kind === 'public' && res.status < 300 ? res.text.match(new RegExp(`${PRIVATE}-(\\w+)\\.(\\w+)`)) : null
+              if (hidden) {
+                const exp = exportOf(hidden[1]) ?? hidden[1]
+                errors.push({
+                  check: 'public',
+                  file: f.file,
+                  line,
+                  message: `public GET ${r.shown} returned ${exp}.${hidden[2]} to a visitor; the // crmrails:public-fields line of ${exp} does not list it`,
+                  fix: `select only the listed columns (as app/api/<table>-catalog.ts does: db.select({ id: ${exp}.id, … })). If visitors really may see ${hidden[2]}, ask the user, then add ${exp}.${hidden[2]} to that line in app/db`,
+                })
+                break
+              }
               const shared = f.kind === 'public' && res.status < 300 ? staffOnlyLeak(res.text) : null
               if (shared && !leaked(res.text)) {
                 const exp = exportOf(shared) ?? shared
@@ -1109,7 +1159,7 @@ async function main() {
                 })
                 break
               }
-              if (res.status < 300 && leaked(res.text)) {
+              if (res.status < 300 && (leaked(res.text) || (f.kind === 'staff' && ownedByA(res.text)))) {
                 const exp = leakedTable(res.text, f.file)
                 if (f.kind === 'public') {
                   const t = exp ?? 'owned tables'

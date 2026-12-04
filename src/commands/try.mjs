@@ -808,6 +808,40 @@ export async function tryApp({ root = findRoot() } = {}) {
       report(`print ${key}`, problems, `A's row prints as HTML for paper${owned ? '; B gets 404' : ''}${X ? "; another organization's admin 404" : ''}; signed-out 401`)
     }
 
+    // ---- saved views and public catalogs (crmrails add view / add catalog) ----
+    for (const [plural, ent] of Object.entries(entities)) {
+      for (const name of Object.keys(ent.views ?? {})) {
+        const problems = []
+        const url = `/${plural}/views/${name}`
+        const got = {}
+        for (const [who, as] of [
+          ['admin', admin],
+          ['A', A],
+          ['B', B],
+        ]) {
+          const res = await as('GET', url)
+          if (want(problems, res, 200) && (!Array.isArray(res.body?.rows) || typeof res.body?.total !== 'number')) problems.push(`${shown(res)}: expected { rows, total }`)
+          got[who] = res.body
+        }
+        const owned = columns[plural]?.some((c) => c.key === 'ownerId')
+        const mine = rowsOfA.get(plural)
+        if (owned && mine && got.B?.rows?.some((r) => r.id === mine.id)) problems.push(`GET /api${url}: manager B got A's row ${mine.id}`)
+        want(problems, await anon('GET', url), 401)
+        report(`view ${plural}/${name}`, problems, `the admin, A and B get { rows, total }${owned ? "; B never gets A's rows" : ''}; signed-out 401`)
+      }
+    }
+    for (const [plural, cat] of Object.entries(config.catalogs ?? {})) {
+      const problems = []
+      const res = await anon('GET', `/catalog/${plural}?limit=100`)
+      if (want(problems, res, 200)) {
+        const extra = [...new Set((res.body?.rows ?? []).flatMap((r) => Object.keys(r)).filter((k) => k !== 'id' && !cat.fields.includes(k)))]
+        if (extra.length) problems.push(`${shown(res)}: a visitor gets ${extra.join(', ')}, which add catalog did not list`)
+        const first = res.body?.rows?.[0]
+        if (first) want(problems, await anon('GET', `/catalog/${plural}/${first.id}`), 200)
+      }
+      report(`catalog /#/${cat.path}`, problems, `a visitor reads the list and a record: id and ${cat.fields.join(', ')} only`)
+    }
+
     // ---- pages ----
     {
       const problems = []

@@ -10,9 +10,16 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { an, findTable, lit, localeKeys, parseKinds, sampleOf, singularOf, tr } from './entity.mjs'
 import { appendItem, matchClose } from './external.mjs'
+import { ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { addToSummaries } from './accounts.mjs'
+import { childLines, totalIsMoney, totalRef } from '../lib/totalrows.mjs'
 
-const USAGE = `usage: crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where field=value] [--sign field] [--min n] [--max n] [--label Text] [--by link]
+const USAGE = `usage: crmrails add total <table>.<name> sum:<child>.<field> | count:<child> | calc:<a>-<b> [--where field=value] [--sign field] [--min n] [--max n] [--label Text] [--by link] [--period year|month|week|<field>] [--date <child date field>]
   sum:moves.qty      = the qty of the row's moves; count:deals = how many deals it has
+  calc:stock-out     = totals or int/money columns of the same row, added and subtracted (available = stock - out)
+  --period year      = only the child rows of this year (month, week: this month, this week; APP_TZ), by --date
+                       (the child's date field; createdAt when it has none); --period <date field of the table>:
+                       the child rows from that day of the row on (fees since its renewal date)
   --sign kind        = kind's first value adds, the others subtract (--sign kind:in,return/out: before / add, after / subtract);
                        a ledger made with --kind is signed by its kinds without --sign
   --where stage=won  = only the child rows with that value
@@ -29,7 +36,7 @@ const words = (s) => snake(s).replace(/_/g, ' ')
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
 function parseArgs(argv) {
-  const o = { where: null, sign: null, min: null, max: null, by: null, label: null }
+  const o = { where: null, sign: null, min: null, max: null, by: null, label: null, period: null, date: null }
   const plain = []
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -55,6 +62,15 @@ function parseArgs(argv) {
   const parts = text.replace(/[():=]/g, ' ').trim().split(/\s+/)
   const [target, fn, source] = parts
   const t = target?.match(/^([a-z][a-zA-Z0-9]*)\.([a-z][a-zA-Z0-9]*)$/)
+  // calc:stock-out: other totals and columns of the same row.
+  if (fn === 'calc') {
+    const expr = parts.slice(2).join('')
+    if (!t || !/^[a-z][a-zA-Z0-9]*(?:[+-][a-z][a-zA-Z0-9]*)+$/.test(expr)) throw new Error(`cannot read "${text}": write calc:<a>-<b>, e.g. calc:stock-out (totals or int/money columns of ${t?.[1] ?? 'the table'})\n${USAGE}`)
+    for (const k of ['where', 'sign', 'by', 'period', 'date']) if (o[k] !== null) throw new Error(`--${k} is for sum: and count:; calc: combines totals that have their own`)
+    if (o.min !== null || o.max !== null) throw new Error('--min / --max on a calc: total is not generated; put the bound on the totals it is made of (each one --min/--max), or write the check by hand (crmrails help totals)')
+    const terms = [...expr.matchAll(/([+-]?)([a-z][a-zA-Z0-9]*)/g)].map((m) => ({ sign: m[1] === '-' ? -1 : 1, name: m[2] }))
+    return { ...o, table: t[1], name: t[2], fn: 'calc', terms, child: null, field: null }
+  }
   const s = source?.match(/^([a-z][a-zA-Z0-9]*)(?:\.([a-z][a-zA-Z0-9]*))?$/)
   if (parts.length !== 3 || !t || !['sum', 'count'].includes(fn) || !s) throw new Error(`cannot read "${text}"\n${USAGE}`)
   if (fn === 'sum' && !s[2]) throw new Error(`sum needs a field: sum:${s[1]}.<field>, e.g. sum:moves.qty`)
@@ -88,7 +104,7 @@ export function ensureImport(text, names, from) {
 }
 
 /** [start, end) of the route handler `.<method>('<path>'` in an API file, or null. */
-function handlerRange(text, method, path) {
+export function handlerRange(text, method, path) {
   const m = new RegExp(`\\.${method}\\(\\s*'${esc(path)}'`).exec(text)
   if (!m) return null
   const open = m.index + m[0].indexOf('(')
@@ -109,13 +125,18 @@ function totalsFile(existing, t) {
   if (t.sign) agg = `sum(case when ${cond(t.sign.key, t.sign.plus)} then ${amount} when ${cond(t.sign.key, t.sign.minus)} then -${amount} else 0 end)`
   else agg = t.fn === 'count' ? 'count(*)' : `sum(${amount})`
   const link = `eq(${col(t.link.key)}, ${t.table}.id)`
-  const whereExpr = t.where ? `and(${link}, eq(${col(t.where.key)}, ${t.where.code}))` : link
+  const conds = [link]
+  if (t.where) conds.push(`eq(${col(t.where.key)}, ${t.where.code})`)
+  const P = t.period
+  if (P) conds.push(P.unit ? `inPeriod(${col(P.date)}, '${P.unit}'${P.local ? ', true' : ''})` : `gte(${col(P.date)}, ${t.table}.${P.from})`)
+  const whereExpr = conds.length > 1 ? `and(${conds.join(', ')})` : link
   const what = t.fn === 'count' ? `how many ${words(C)} it has` : `the ${words(t.fieldName)} of its ${words(C)}`
   const signed = t.sign ? `; ${t.sign.plus.join(', ')} add${t.sign.plus.length > 1 ? '' : 's'}, ${t.sign.minus.join(', ')} subtract${t.sign.minus.length > 1 ? '' : 's'}` : ''
   const only = t.where ? `; only ${words(C)} with ${words(t.where.name)} = ${t.where.value}` : ''
+  const during = P ? (P.unit ? `; only this ${P.unit} (by ${words(P.date)}, APP_TZ)` : `; only from its ${words(P.from)} on (by ${words(P.date)})`) : ''
   const block = [
-    `/** ${t.label} of ${an(words(t.singular))}: ${what}${signed}${only}. */`,
-    `export const ${t.expr} = sql<number>\`coalesce(\${qb`,
+    `/** ${t.label} of ${an(words(t.singular))}: ${what}${signed}${only}${during}.${P ? ' A function: the period is taken on every call.' : ''} */`,
+    `export const ${t.expr} = ${P ? '() => ' : ''}sql<number>\`coalesce(\${qb`,
     `  .select({ value: sql\`${agg}\` })`,
     `  .from(${C})`,
     `  .where(${whereExpr})}, 0)\``,
@@ -132,9 +153,26 @@ function totalsFile(existing, t) {
     ``,
   ].join('\n')
   if (new RegExp(`export const ${t.expr}\\b`).test(text)) throw new Error(`app/db/totals.ts already has ${t.expr}; pick another name`)
-  const ops = ['eq', ...(block.includes('inArray(') ? ['inArray'] : []), ...(block.includes('and(') ? ['and'] : [])]
+  const ops = ['eq', ...(block.includes('inArray(') ? ['inArray'] : []), ...(block.includes('and(') ? ['and'] : []), ...(block.includes('gte(') ? ['gte'] : [])]
   text = ensureImport(text, ops, 'drizzle-orm')
+  if (block.includes('inPeriod(')) text = ensureImport(text, ['inPeriod'], '../api/_dates')
   for (const table of [t.table, C]) text = ensureImport(text, [table], `./${table}`)
+  return text.trimEnd() + '\n\n' + block + '\n'
+}
+
+/** A calc: total: totals and columns of the same row, added and subtracted. */
+function calcFile(existing, t) {
+  if (!existing) throw new Error(`app/db/totals.ts is missing: make the totals ${t.parts.filter((p) => p.total).map((p) => p.name).join(', ') || 'first'} with add total, then combine them`)
+  if (new RegExp(`export const ${t.expr}\\b`).test(existing)) throw new Error(`app/db/totals.ts already has ${t.expr}; pick another name`)
+  const term = (p) => (p.total ? `(\${${p.ref}})` : `coalesce(\${${t.table}.${p.key}}, 0)`)
+  const formula = t.parts.map((p, i) => `${i === 0 ? (p.sign < 0 ? '-' : '') : p.sign < 0 ? ' - ' : ' + '}${term(p)}`).join('')
+  const shown = t.parts.map((p, i) => `${i === 0 ? (p.sign < 0 ? '-' : '') : p.sign < 0 ? ' - ' : ' + '}${p.name}`).join('')
+  const block = [
+    `/** ${t.label} of ${an(words(t.singular))}: ${shown}.${t.call ? ' A function: a total it uses counts a period, taken on every call.' : ''} */`,
+    `export const ${t.expr} = ${t.call ? '() => ' : ''}sql<number>\`${formula}\``,
+  ].join('\n')
+  let text = existing
+  if (t.parts.some((p) => !p.total)) text = ensureImport(text, [t.table], `./${t.table}`)
   return text.trimEnd() + '\n\n' + block + '\n'
 }
 
@@ -142,7 +180,7 @@ function totalsFile(existing, t) {
 
 function parentApi(text, t, file) {
   const T = t.table
-  const add = `${t.name}: ${t.expr}`
+  const add = `${t.name}: ${t.ref}`
   const spread = `.select({ ...getTableColumns(${T}), `
   let done = 0
   // Rows with linked names come from selectRows(user): the total goes into its select once.
@@ -240,7 +278,7 @@ function childApi(text, t, file) {
   }
   const L = t.link.key
   const v = `${t.expr}Now`
-  const lines = [`const ${v} = tx.select({ value: ${t.expr} }).from(${t.table}).where(eq(${t.table}.id, row.${L})).get()?.value ?? 0`]
+  const lines = [`const ${v} = tx.select({ value: ${t.ref} }).from(${t.table}).where(eq(${t.table}.id, row.${L})).get()?.value ?? 0`]
   if (t.min !== null) lines.push(`if (${v} < ${t.min}) throw new HTTPException(409, { message: ${lit(t.messages.min)} })`)
   if (t.max !== null) lines.push(`if (${v} > ${t.max}) throw new HTTPException(409, { message: ${lit(t.messages.max)} })`)
   const block = t.link.required ? lines : [`if (row.${L} != null) {`, ...lines.map((l) => '  ' + l), `}`]
@@ -291,28 +329,33 @@ function testFile(t, ctx) {
     if (w.type === 'int') return String(w.value + 1)
     return lit(`${w.value} other`)
   }
-  /** Columns of one child row: link, owner, amount, kind, the --where field. */
+  const P = t.period
+  /** Columns of one child row: link, owner, amount, kind, the --where field, the date of a --period total. */
   const cols = (row) => {
     const c = [`${t.link.key}: ${pv}.id`, `${childOwner}: a.user.id`]
     if (!count) c.push(`${t.fieldKey}: ${row.value}`)
     if (t.sign) c.push(`${t.sign.key}: ${lit(row.sign === 'minus' ? t.sign.minus[0] : t.sign.plus[0])}`)
     if (t.where) c.push(`${t.where.key}: ${row.matches === false ? otherWhere() : t.where.code}`)
+    if (P) c.push(`${P.date}: ${row.outside ? 'new Date(Date.now() - 400 * 86_400_000)' : 'new Date()'}`)
     return c.join(', ')
   }
   const seedRow = (row, name = null) => `  ${name ? `const ${name} = ` : ''}seed(${C}, { ${cols(row)} })`
-  const value = (rows) => rows.reduce((s, r) => s + (r.matches === false ? 0 : (r.sign === 'minus' ? -1 : 1) * (count ? 1 : r.value)), 0)
+  const value = (rows) => rows.reduce((s, r) => s + (r.matches === false || r.outside ? 0 : (r.sign === 'minus' ? -1 : 1) * (count ? 1 : r.value)), 0)
   const get = (id) => `(await a.request('GET', \`/${t.table}/\${${id}.id}\`)).body.${t.name}`
-  const head = (title) => [``, `test(${lit(title)}, async () => {`, `  const a = as('manager')`, `  const ${pv} = seed(${t.table}, { ${parentOwner}: a.user.id })`]
+  // A total from a date of the row on: the row's date is yesterday, so today's children count and a year-old one does not.
+  const parentCols = `${parentOwner}: a.user.id${P && !P.unit ? `, ${P.from}: new Date(Date.now() - 86_400_000)` : ''}`
+  const head = (title) => [``, `test(${lit(title)}, async () => {`, `  const a = as('manager')`, `  const ${pv} = seed(${t.table}, { ${parentCols} })`]
   const T = []
 
   // 1. The formula: own rows only, signs, the --where filter; the same number in the list and on the record.
   const rows = count ? [{ sign: 'plus' }, { sign: 'plus' }] : [{ sign: 'plus', value: 5 }, { sign: 'plus', value: 4 }]
   if (t.sign) rows.push({ sign: 'minus', value: 2 })
   if (t.where && otherWhere() !== null) rows.push({ sign: 'plus', value: 100, matches: false })
+  if (P) rows.push({ sign: 'plus', value: 1000, outside: true })
   const expected = value(rows)
-  const how = [t.sign ? `${t.sign.plus[0]} adds, ${t.sign.minus[0]} subtracts` : null, t.where ? `only ${words(t.where.name)} ${t.where.value}` : null].filter(Boolean).join('; ')
+  const how = [t.sign ? `${t.sign.plus[0]} adds, ${t.sign.minus[0]} subtracts` : null, t.where ? `only ${words(t.where.name)} ${t.where.value}` : null, P ? (P.unit ? `this ${P.unit} only` : `from its ${words(P.from)} on`) : null].filter(Boolean).join('; ')
   T.push(...head(`${words(t.name)} of ${an(words(t.singular))} adds up its own ${words(C)}${how ? ` (${how})` : ''}`))
-  T.push(`  const other = seed(${t.table}, { ${parentOwner}: a.user.id })`)
+  T.push(`  const other = seed(${t.table}, { ${parentCols} })`)
   for (const r of rows) T.push(seedRow(r))
   T.push(`  expect(${get(pv)}).toBe(${expected})`)
   T.push(`  expect(${get('other')}).toBe(0)`)
@@ -338,6 +381,7 @@ function testFile(t, ctx) {
     if (!count) parts.set(t.fieldKey, String(row.value))
     if (t.sign) parts.set(t.sign.key, lit(row.sign === 'minus' ? t.sign.minus[0] : t.sign.plus[0]))
     if (t.where && t.where.type !== 'status') parts.set(t.where.key, t.where.code)
+    if (P && P.date !== 'createdAt') parts.set(P.date, 'new Date().toISOString()')
     return `{ ${[...parts].map(([k, v]) => `${k}: ${v}`).join(', ')} }`
   }
   for (const side of ['min', 'max']) {
@@ -391,6 +435,7 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
   const childEnt = ents[o.child]
   const notMade = (n) => new Error(`"${n}" was not made by crmrails add entity (crmrails.json has no such entity); add total edits only generated files. Write it by hand: crmrails help totals`)
   if (!P) throw notMade(o.table)
+  if (o.fn === 'calc') return addCalc(root, config, o, { snapshot, quiet })
   if (!childEnt) throw notMade(o.child)
   if (o.table === o.child) throw new Error('a total counts the rows of another table (the children); pick the child table after sum: or count:')
   if (!NAME.test(o.name) || RESERVED.has(o.name)) throw new Error(`"${o.name}": pick another name for the total, in camelCase`)
@@ -445,6 +490,30 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
     where = { key: f.key, name: f.name, type: f.type, value, values: f.values, initial: f.type === 'status' ? f.values[0] : null, code: typeof value === 'string' ? lit(value) : String(value) }
   }
 
+  // --where on the field that signs the rows (a ledger's kind): those rows are counted as they are, unsigned.
+  if (sign && where && where.key === sign.key) sign = null
+
+  // --period year|month|week (this one, by a date of the child) or <date field of the table> (child rows from that day on).
+  let period = null
+  if (o.period) {
+    const unit = ['year', 'month', 'week'].includes(o.period) ? o.period : null
+    let from = null
+    if (!unit) {
+      const pf = P.fields.find((f) => f.name === o.period || f.key === o.period)
+      if (!pf || (pf.type !== 'date' && pf.type !== 'datetime')) throw new Error(`--period ${o.period}: write year, month, week or a date field of ${o.table} (${P.fields.filter((f) => f.type === 'date' || f.type === 'datetime').map((f) => f.name).join(', ') || 'it has none'})`)
+      from = pf.key
+    }
+    const dates = childEnt.fields.filter((f) => f.type === 'date' || f.type === 'datetime')
+    let df
+    if (o.date) {
+      df = o.date === 'createdAt' ? { key: 'createdAt', type: 'datetime' } : dates.find((f) => f.name === o.date || f.key === o.date)
+      if (!df) throw new Error(`--date ${o.date}: ${o.child} has no date field of that name (${dates.map((f) => f.name).join(', ') || 'none'}; createdAt is when a row was added)`)
+    } else if (dates.length === 1) df = dates[0]
+    else if (!dates.length) df = { key: 'createdAt', type: 'datetime' }
+    else throw new Error(`--period: ${o.child} has ${dates.length} date fields (${dates.map((f) => f.name).join(', ')}); pick one with --date <field>`)
+    period = { unit, from, date: df.key, local: df.type !== 'date' }
+  } else if (o.date) throw new Error('--date goes with --period: --period year --date loggedOn')
+
   const apiPath = (n) => join(root, 'app', 'api', `${n}.ts`)
   const childText = existsSync(apiPath(o.child)) ? readFileSync(apiPath(o.child), 'utf8') : ''
   const positiveOnly = !!field && new RegExp(`\\b${field.key}: z\\.number\\(\\)[^\\n]*\\.positive\\(\\)`).test(childText)
@@ -485,9 +554,13 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
     label,
     money,
     expr: `${P.singular}${pascal(o.name)}`,
+    period,
     messages: { min: `${words(o.name)} cannot go below ${shown(o.min ?? 0)}`, max: `${words(o.name)} cannot go above ${shown(o.max ?? 0)}` },
     cell: (r) => (money ? `money(${r}.${o.name})` : `${r}.${o.name}`),
   }
+  // A total over a period is a function: the period is taken when it is called.
+  t.call = !!period
+  t.ref = t.call ? `${t.expr}()` : t.expr
   const bounded = t.min !== null || t.max !== null
 
   // Plan every edit first; nothing is written if one of them cannot be made.
@@ -537,6 +610,8 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
 
   const snap = snapshot ? takeSnapshot(root, `before add total ${o.table}.${o.name}`) : null
   for (const [r, text] of Object.entries(files)) writeFileSync(join(root, r), text)
+  if (period?.unit) ensureTemplateFiles(root, ['app/api/_report.ts', 'app/api/_dates.ts'])
+  const summaries = addToSummaries(root, config, t)
 
   // A Russian app: the label and the 409 messages get dictionary entries.
   const todo = []
@@ -569,6 +644,9 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
       ...(t.min !== null ? { min: t.min } : {}),
       ...(t.max !== null ? { max: t.max } : {}),
       ...(bounded ? { messages: Object.fromEntries(['min', 'max'].filter((k) => t[k] !== null).map((k) => [k, t.messages[k]])) } : {}),
+      ...(period ? { period: period.unit ?? period.from, date: period.date, call: true } : {}),
+      ...(money ? { money: true } : {}),
+      label,
       expr: t.expr,
     },
   }
@@ -579,7 +657,9 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
   const only = where ? ` where ${where.key} = ${where.value}` : ''
   const bounds = [t.min !== null ? `never below ${t.min}` : null, t.max !== null ? `never above ${t.max}` : null].filter(Boolean).join(', ')
   const out = [`added total ${o.table}.${o.name} = ${what}${signed}${only}${bounds ? `; ${bounds}` : ''}${money ? ' (cents)' : ''}`]
-  out.push(`  api    GET /api/${o.table} and /api/${o.table}/:id carry "${o.name}" (int${money ? ' cents' : ''}); SQL: ${t.expr} in app/db/totals.ts`)
+  out.push(`  api    GET /api/${o.table} and /api/${o.table}/:id carry "${o.name}" (int${money ? ' cents' : ''}); SQL: ${t.ref} in app/db/totals.ts`)
+  if (period) out.push(`  period ${period.unit ? `this ${period.unit} (APP_TZ)` : `from the row's ${period.from} on`}, by ${o.child}.${period.date}`)
+  for (const x of summaries) out.push(`  shown  ${x}`)
   if (bounded) {
     const writes = childEnt.ledger ? 'POST' : 'POST, PATCH, DELETE'
     out.push(`  rule   ${writes} /api/${o.child} that leaves it outside answers 409 "${[t.min !== null ? t.messages.min : null, t.max !== null ? t.messages.max : null].filter(Boolean).join('" / "')}"; checkTotals in ${rel.childApi}, one transaction`)
@@ -589,6 +669,111 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
   for (const n of notes) out.push(`  note   ${n}`)
   if (snap) out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
+  out.push('next: bunx crmrails check, then bunx crmrails try')
+  if (!quiet) console.log(out.join('\n'))
+  return 0
+}
+
+// ---------------------------------------------------------------------------- calc: totals and columns of one row combined
+
+async function addCalc(root, config, o, { snapshot, quiet }) {
+  const P = config.entities[o.table]
+  const totals = Object.values(config.totals ?? {}).filter((x) => x.table === o.table)
+  const numbers = P.fields.filter((f) => f.type === 'int' || f.type === 'money')
+  const parts = o.terms.map(({ sign, name }) => {
+    const x = totals.find((y) => y.name === name)
+    if (x) return { sign, name, total: x, ref: totalRef(x), call: !!x.call, money: totalIsMoney(config, x) }
+    const f = P.fields.find((y) => y.name === name || y.key === name)
+    if (!f) throw new Error(`calc: ${o.table} has no total or number field "${name}" (totals: ${totals.map((y) => y.name).join(', ') || 'none'}; int/money fields: ${numbers.map((y) => y.name).join(', ') || 'none'})`)
+    if (f.type !== 'int' && f.type !== 'money') throw new Error(`calc: ${o.table}.${f.name} is ${an(f.type)} field; only totals and int/money fields add up`)
+    return { sign, name: f.name, key: f.key, money: f.type === 'money' }
+  })
+  if (new Set(parts.map((p) => p.money)).size > 1) throw new Error(`calc: ${parts.map((p) => `${p.name} (${p.money ? 'money' : 'a count'})`).join(', ')}: money and counts do not add up; combine one kind`)
+  if (!NAME.test(o.name) || RESERVED.has(o.name)) throw new Error(`"${o.name}": pick another name for the total, in camelCase`)
+  const parentTable = findTable(root, o.table)
+  if (!parentTable) throw new Error(`no table ${o.table} in app/db`)
+  const taken = new Set([...P.fields.flatMap((f) => [f.name, f.key]), ...totals.map((x) => x.name)])
+  if (taken.has(o.name) || new RegExp(`\\n\\s+${o.name}\\s*:`).test(parentTable.text)) throw new Error(`${o.table} already has "${o.name}"; pick another name for the total`)
+  const label = o.label?.trim() ?? pascal(words(o.name))
+  const money = parts[0].money
+  const t = { table: o.table, name: o.name, singular: P.singular, label, money, parts, expr: `${P.singular}${pascal(o.name)}`, call: parts.some((p) => p.call) }
+  t.ref = t.call ? `${t.expr}()` : t.expr
+  t.cell = (r) => (money ? `money(${r}.${o.name})` : `${r}.${o.name}`)
+  const formula = parts.map((p, i) => `${i === 0 ? (p.sign < 0 ? '-' : '') : p.sign < 0 ? ' - ' : ' + '}${p.name}`).join('')
+
+  const rel = { totals: 'app/db/totals.ts', parentApi: `app/api/${o.table}.ts`, list: `app/ui/pages/${pascal(o.table)}.tsx`, card: `app/ui/pages/${pascal(P.singular)}Card.tsx`, test: `app/test/${o.table}-${o.name}.test.ts` }
+  const read = (r) => (existsSync(join(root, r)) ? readFileSync(join(root, r), 'utf8') : null)
+  if (existsSync(join(root, rel.test))) throw new Error(`${rel.test} already exists`)
+  const files = { [rel.totals]: calcFile(read(rel.totals), t) }
+  const pApi = read(rel.parentApi)
+  if (!pApi) throw new Error(`${rel.parentApi} is missing`)
+  files[rel.parentApi] = parentApi(pApi, t, rel.parentApi)
+  const notes = []
+  const list = read(rel.list) && listPage(read(rel.list), t)
+  if (list) files[rel.list] = list
+  else notes.push(`not shown in the list: add { key: '${o.name}', title: ${tr(label)}, render: (r) => ${t.cell('r')} } where you want it`)
+  const card = read(rel.card) && cardPage(read(rel.card), t)
+  if (card) files[rel.card] = card
+  else notes.push(`not shown on the record page: add { label: ${tr(label)}, value: ${t.cell('r')} } to its DetailList in ${rel.card}`)
+
+  // The test: columns get values, each total gets child rows, and the record carries the sum of them.
+  const owner = P.shared ? 'createdBy' : 'ownerId'
+  const L = []
+  const seeded = new Set([o.table])
+  const colValues = []
+  let expected = 0
+  // Two totals over the same child table move together: only the formula itself is checked then.
+  const children = parts.filter((p) => p.total).map((p) => p.total.child)
+  let exact = new Set(children).size === children.length
+  parts.forEach((p, i) => {
+    const v = (i + 2) * (money ? 100 : 1) + (p.sign < 0 ? 0 : 3)
+    if (!p.total) {
+      colValues.push(`${p.key}: ${v}`)
+      expected += p.sign * v
+      return
+    }
+    const lines = childLines(config, p.total, 'row', v, 'a')
+    if (!lines) {
+      exact = false
+      return
+    }
+    seeded.add(p.total.child)
+    L.push(...lines)
+    expected += p.sign * v
+  })
+  const T = []
+  T.push(`// ${o.table}.${o.name} = ${formula}: a test written by \`crmrails add total\`. crmrails check runs it.`)
+  T.push(`import { expect, test } from 'bun:test'`)
+  T.push(`import { ${[...seeded].join(', ')} } from '../db/schema'`)
+  T.push(`import { as, seed } from './harness'`)
+  T.push('')
+  T.push(`test(${lit(`${words(o.name)} of ${an(words(P.singular))} is ${formula}, in the record and in the list`)}, async () => {`)
+  T.push(`  const a = as('manager')`)
+  T.push(`  const row = seed(${o.table}, { ${[`${owner}: a.user.id`, ...(config.tenants ? ['orgId: a.user.orgId'] : []), ...colValues].join(', ')} })`)
+  T.push(...L)
+  T.push(`  const got = (await a.request('GET', \`/${o.table}/\${row.id}\`)).body`)
+  if (exact) T.push(`  expect(got.${o.name}).toBe(${expected})`)
+  else notes.push(`the test checks the formula against the parts the record shows; seed rows that give each part a value in ${rel.test}`)
+  T.push(`  expect(got.${o.name}).toBe(${parts.map((p, i) => `${i === 0 ? (p.sign < 0 ? '-' : '') : p.sign < 0 ? ' - ' : ' + '}(got.${p.key ?? p.name} ?? 0)`).join('')})`)
+  T.push(`  const list = (await a.request('GET', '/${o.table}?limit=500')).body.rows`)
+  T.push(`  expect(list.find((r: { id: number }) => r.id === row.id)?.${o.name}).toBe(got.${o.name})`)
+  T.push(`})`)
+  files[rel.test] = T.join('\n') + '\n'
+
+  const snap = snapshot ? takeSnapshot(root, `before add total ${o.table}.${o.name}`) : null
+  for (const [r, text] of Object.entries(files)) writeFileSync(join(root, r), text)
+  if (config.lang === 'ru' && !/[А-Яа-яЁё]/.test(label) && !localeKeys(root).has(label)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(label)}: ${lit(label)}, // TODO translate` })
+  const summaries = addToSummaries(root, config, t)
+  const fresh = loadConfig(root)
+  fresh.totals = { ...fresh.totals, [`${o.table}.${o.name}`]: { table: o.table, name: o.name, fn: 'calc', calc: formula, ...(t.call ? { call: true } : {}), ...(money ? { money: true } : {}), label, expr: t.expr } }
+  saveConfig(root, fresh)
+  const out = [`added total ${o.table}.${o.name} = ${formula}${money ? ' (cents)' : ''}`]
+  out.push(`  api    GET /api/${o.table} and /api/${o.table}/:id carry "${o.name}"; SQL: ${t.ref} in app/db/totals.ts`)
+  out.push(`  pages  ${[list ? `/#/${o.table} (column)` : null, card ? `/#/${o.table}/:id` : null].filter(Boolean).join(', ') || 'none'}`)
+  for (const x of summaries) out.push(`  shown  ${x}`)
+  out.push(`  files  ${Object.keys(files).join(' ')}`)
+  for (const n of notes) out.push(`  note   ${n}`)
+  if (snap) out.push(`snapshot: ${snap}`)
   out.push('next: bunx crmrails check, then bunx crmrails try')
   if (!quiet) console.log(out.join('\n'))
   return 0

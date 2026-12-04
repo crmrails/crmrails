@@ -495,14 +495,22 @@ function apiFile(e) {
   L_.push(` * GET / takes these; every one is optional. limit/offset page through the rows (newest first),`)
   L_.push(` * and the answer is { rows, total }, total counting every match.`)
   if (searched.length) L_.push(` * q: a part of ${searched.map((f) => words(f.name)).join(', ')} (SQLite LIKE: case is ignored for Latin letters only).`)
-  if (dates.length) L_.push(` * <field>From / <field>To: from and to that moment, both included.`)
+  if (dates.length) {
+    L_.push(` * <field>From / <field>To: from and to that moment, both included.`)
+    L_.push(` * <field>Before / <field>After: before / after that day: today, today+7d, today-30d, week, month, year, now or 2026-05-01.`)
+    L_.push(` * <field>Within: today and the next days (7d, 2w, 1mo), or the last ones (-30d). overdue=<field>: before today (a moment: before now).`)
+  }
   L_.push(` * addedFrom / addedTo: when the row was added${owned ? '; ownerId: the rows of one person (a manager sees only their own anyway)' : ''}.`)
   L_.push(` */`)
   L_.push(`const listQuery = z.object({`)
   if (searched.length) L_.push(`  q: z.string().trim().max(200).optional(),`)
   for (const L of e.links) L_.push(`  ${L.key}: z.coerce.number().int().optional(),`)
   for (const f of choices) L_.push(`  ${f.key}: z.enum(${f.constName}).optional(),`)
-  for (const f of dates) L_.push(`  ${f.key}From: z.coerce.date().optional(),`, `  ${f.key}To: z.coerce.date().optional(),`)
+  for (const f of dates) {
+    L_.push(`  ${f.key}From: z.coerce.date().optional(),`, `  ${f.key}To: z.coerce.date().optional(),`)
+    L_.push(`  ${f.key}Before: relDay.optional(),`, `  ${f.key}After: relDay.optional(),`, `  ${f.key}Within: span.optional(),`)
+  }
+  if (dates.length && !e.fields.some((f) => f.key === 'overdue')) L_.push(`  overdue: z.enum([${dates.map((f) => lit(f.key)).join(', ')}]).optional(),`)
   if (owned) L_.push(`  ownerId: z.coerce.number().int().optional(),`)
   L_.push(`  addedFrom: z.coerce.date().optional(),`, `  addedTo: z.coerce.date().optional(),`)
   L_.push(`  limit: z.coerce.number().int().min(1).max(${LIST_MAX}).default(50),`)
@@ -533,7 +541,14 @@ function apiFile(e) {
   else if (searched.length) conds.push(`f.q ? or(${searched.map((x) => `like(${T}.${x.key}, \`%\${f.q}%\`)`).join(', ')}) : undefined`)
   for (const L of e.links) conds.push(`f.${L.key} === undefined ? undefined : eq(${T}.${L.key}, f.${L.key})`)
   for (const x of choices) conds.push(`f.${x.key} === undefined ? undefined : eq(${T}.${x.key}, f.${x.key})`)
-  for (const x of dates) conds.push(`f.${x.key}From === undefined ? undefined : gte(${T}.${x.key}, f.${x.key}From)`, `f.${x.key}To === undefined ? undefined : lte(${T}.${x.key}, f.${x.key}To)`)
+  for (const x of dates) {
+    // A datetime is a moment: its days are taken in APP_TZ (the `true` below).
+    const local = x.type === 'datetime' ? ', true' : ''
+    conds.push(`f.${x.key}From === undefined ? undefined : gte(${T}.${x.key}, f.${x.key}From)`, `f.${x.key}To === undefined ? undefined : lte(${T}.${x.key}, f.${x.key}To)`)
+    conds.push(`f.${x.key}Before === undefined ? undefined : before(${T}.${x.key}, f.${x.key}Before${local})`, `f.${x.key}After === undefined ? undefined : after(${T}.${x.key}, f.${x.key}After${local})`)
+    conds.push(`f.${x.key}Within === undefined ? undefined : within(${T}.${x.key}, f.${x.key}Within${local})`)
+    if (!e.fields.some((f) => f.key === 'overdue')) conds.push(`f.overdue === '${x.key}' ? overdue(${T}.${x.key}${local}) : undefined`)
+  }
   if (owned) conds.push(`f.ownerId === undefined ? undefined : eq(${T}.ownerId, f.ownerId)`)
   conds.push(`f.addedFrom === undefined ? undefined : gte(${T}.createdAt, f.addedFrom)`, `f.addedTo === undefined ? undefined : lte(${T}.createdAt, f.addedTo)`)
   const whereNeedsUser = owned || e.tenants
@@ -741,6 +756,7 @@ function apiFile(e) {
   if (e.assign) H.push(`import { assertTeamMember } from './_team'`)
   H.push(`import { ${e.changes ? 'changesOf, logActivity' : 'logActivity'} } from '${e.logFrom}'`)
   H.push(`import { EXPORT_MAX, sendTable } from './_export'`)
+  if (dates.length) H.push(`import { ${used(bare, ['after', 'before', 'overdue', 'relDay', 'span', 'within']).join(', ')} } from './_dates'`)
   H.push(`import { t } from '../i18n'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }
@@ -932,7 +948,7 @@ export function cellOf(f, row, e) {
   }[f.type]
 }
 
-const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'FileField', 'FileLink', 'Input', 'Pager', 'exportLink', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
+const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'FileField', 'FileLink', 'Input', 'Pager', 'exportLink', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery', 'whenOptions']
 /** The import lines of a page, from what its code uses. */
 export function pageImports(e, code, { params = false } = {}) {
   const consts = [...e.fields.filter(isChoice).map((f) => f.constName), ...(e.flow ? [`${e.status.constName}_FLOW`] : [])]
@@ -1030,6 +1046,12 @@ function listFilters(e) {
     bar.push(...field(tr(labelOf(f)), `<Select value={filter.${f.key}} onChange={narrow('${f.key}')} options={[${all}, ...${f.constName}.map((v) => ({ value: v, label: t(v) }))]} />`))
   }
   for (const f of e.fields.filter((f) => f.type === 'date' || f.type === 'datetime')) {
+    // Days relative to today: before today (?<field>Before=today), today and the next days or the last ones (?<field>Within=).
+    const k = `${f.key}When`
+    init.push(`${k}: ''`)
+    query.push(`${f.key}Before: filter.${k} === 'past' ? 'today' : undefined`)
+    query.push(`${f.key}Within: filter.${k} && filter.${k} !== 'past' ? filter.${k} : undefined`)
+    bar.push(...field(tr(labelOf(f)), `<Select value={filter.${k}} onChange={narrow('${k}')} options={whenOptions()} />`))
     const type = f.type === 'date' ? 'date' : 'datetime-local'
     for (const [end, text] of [
       ['From', '{field} from'],
@@ -1627,6 +1649,30 @@ function testFile(e) {
     T.push(`  expect(created.body.orgId).toBe(a.user.orgId)`)
     T.push(`})`)
   }
+  // Days relative to today (?<date>Before=, ?<date>Within=, ?overdue=) on the first date field.
+  const dated = e.fields.find((f) => f.type === 'date' || f.type === 'datetime')
+  const ownKey = owned ? 'ownerId' : 'createdBy'
+  if (dated && !e.tenants) {
+    const D = dated.key
+    T.push('')
+    T.push(`test('${words(D)} before today, within the next 7 days, overdue', async () => {`)
+    T.push(`  const a = as('manager')`)
+    T.push(`  const at = (days: number) => new Date(Date.now() + days * 86_400_000)`)
+    T.push(`  const past = seed(${e.plural}, { ${ownKey}: a.user.id, ${D}: at(-3) })`)
+    T.push(`  const soon = seed(${e.plural}, { ${ownKey}: a.user.id, ${D}: at(3) })`)
+    T.push(`  const later = seed(${e.plural}, { ${ownKey}: a.user.id, ${D}: at(40) })`)
+    T.push(`  const ids = async (query: string) => (await a.request('GET', \`${url}?limit=500&\${query}\`)).body.rows.map((r: { id: number }) => r.id)`)
+    T.push(`  for (const query of ['${D}Before=today', 'overdue=${D}', '${D}Within=-7d']) {`)
+    T.push(`    expect(await ids(query)).toContain(past.id)`)
+    T.push(`    expect(await ids(query)).not.toContain(soon.id)`)
+    T.push(`  }`)
+    T.push(`  expect(await ids('${D}Within=7d')).toContain(soon.id)`)
+    T.push(`  expect(await ids('${D}Within=7d')).not.toContain(later.id)`)
+    T.push(`  expect(await ids('${D}After=today+7d')).toEqual(expect.arrayContaining([later.id]))`)
+    T.push(`  expect(await ids('${D}After=today+7d')).not.toContain(soon.id)`)
+    T.push(`  expect((await a.request('GET', '${url}?${D}Before=soon')).status).toBe(400)`)
+    T.push(`})`)
+  }
   const fileTests = !e.ledger && e.fields.some(isFile)
   if (fileTests) {
     T.push('')
@@ -1644,6 +1690,7 @@ function testFile(e) {
   H.push(`import { expect, test } from 'bun:test'`)
   if (fileTests) H.push(`import { existsSync } from 'node:fs'`, `import { join } from 'node:path'`, `import { UPLOADS_DIR } from '../api/_files'`)
   const tables = [...new Set([...required, ...(foreign ? [foreign] : [])].map((L) => L.table).filter((t) => t !== 'users'))]
+  if (dated && !e.tenants && !tables.includes(e.plural)) tables.push(e.plural)
   if (tables.length) H.push(`import { ${tables.join(', ')} } from '../db/schema'`)
   H.push(`import { ${used(code, ['anon', 'as', 'newOrg', 'seed']).join(', ')} } from './harness'`)
   return H.join('\n') + '\n\n' + code + '\n'
@@ -1743,6 +1790,8 @@ function ensureKitBlock(root, name, start) {
   return true
 }
 const ensurePager = (root) => ensureKitBlock(root, 'Pager', 'Page through a list')
+/** whenOptions in app/ui/kit.tsx: the date filters of list pages (apps made before them lack it). */
+export const ensureWhenOptions = (root) => ensureKitBlock(root, 'whenOptions', 'Choices of a date filter')
 
 /**
  * The generated file tests send a FormData through as(...).request; app/test/harness.ts of apps made before that
@@ -1917,7 +1966,12 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   const harness = hasFiles && !e.ledger ? ensureHarnessForms(root) : false
   // Apps made before lists had CSV and Excel export get its helpers.
   const upgraded = [...ensureTemplateFiles(root, ['app/api/_export.ts']), ...ensureKitParts(root)]
-  ensureRussian(root, ['ID', 'CSV', 'Excel', 'Chart', 'Table', 'Owner', 'Assignee', 'Me'])
+  // Date filters relative to today (?<date>Before=today, ?<date>Within=7d) and their choices on the list page.
+  if (e.fields.some((f) => f.type === 'date' || f.type === 'datetime')) {
+    upgraded.push(...ensureTemplateFiles(root, ['app/api/_report.ts', 'app/api/_dates.ts']))
+    if (ensureWhenOptions(root)) upgraded.push('app/ui/kit.tsx (whenOptions)')
+  }
+  ensureRussian(root, ['ID', 'CSV', 'Excel', 'Chart', 'Table', 'Owner', 'Assignee', 'Me', ...DATE_FILTER_TEXTS])
   const files = {
     [`app/db/${plural}.ts`]: dbFile(e),
     [`app/api/${plural}.ts`]: apiFile(e),
@@ -2019,7 +2073,7 @@ function entitySummary(e, written, tabs, activityAdded, kinds = null) {
     ? 'shared: everyone signed in reads' + (e.ledger ? '' : '; the creator or an admin edits')
     : 'owned: managers see their own, admins all' + (O ? `; a new row belongs to its ${words(O.name)}'s owner (--owner-from creator: to whoever adds it)` : '')
   const out = [`added ${e.plural} (${kind}${e.ledger ? '; ledger: rows are only added' : ''}${e.tenants ? '; inside one organization' : ''})`]
-  const params = [...(e.fields.some(isSearched) ? ['q'] : []), ...e.links.map((L) => L.key), ...e.fields.filter(isChoice).map((f) => f.key), ...e.fields.filter((f) => f.type === 'date' || f.type === 'datetime').flatMap((f) => [`${f.key}From`, `${f.key}To`]), ...(e.shared ? [] : ['ownerId']), 'addedFrom', 'addedTo', 'limit', 'offset']
+  const params = [...(e.fields.some(isSearched) ? ['q'] : []), ...e.links.map((L) => L.key), ...e.fields.filter(isChoice).map((f) => f.key), ...e.fields.filter((f) => f.type === 'date' || f.type === 'datetime').flatMap((f) => [`${f.key}From`, `${f.key}To`, `${f.key}Before`, `${f.key}After`, `${f.key}Within`]), ...(e.fields.some((f) => f.type === 'date' || f.type === 'datetime') ? ['overdue'] : []), ...(e.shared ? [] : ['ownerId']), 'addedFrom', 'addedTo', 'limit', 'offset']
   out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id; the list takes ${params.map((p) => `?${p}=`).join(' ')} and answers { rows, total }; GET /api/${T}/export?format=csv|xlsx takes the same filters`)
   const body = [...e.fields.filter(isJson).map((f) => (kinds && f.name === 'kind' ? `${jsonOf(f)} (${kinds.plus.join(', ')} add${kinds.plus.length > 1 ? '' : 's'}, ${kinds.minus.join(', ')} subtract${kinds.minus.length > 1 ? '' : 's'})` : jsonOf(f))), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : []), ...(e.assign ? ['ownerId id of a user (the assignee; default whoever adds it)'] : [])]
   out.push(`  json   ${body.join(', ')}${body.some((b) => /^\w+\*/.test(b)) ? ' (* required)' : ''}${e.tenants ? '; orgId comes from the session' : ''}`)
@@ -2038,6 +2092,8 @@ function entitySummary(e, written, tabs, activityAdded, kinds = null) {
 }
 
 /** Texts of the list pages (search, filters, pages) and of the empty-PATCH answer, in template/base/app/locales/ru.ts. */
+/** The choices of whenOptions (app/ui/kit.tsx). */
+export const DATE_FILTER_TEXTS = ['All', 'Before today', 'Today', 'Next 7 days', 'Next 30 days', 'Last 30 days']
 const LIST_TEXTS = ['ID', 'CSV', 'Excel', 'Search', 'All', '{field} from', '{field} to', '{from}–{to} of {total}', 'Previous', 'Next', 'nothing to change: send at least one field']
 /** Texts of file fields (kit FileField, the upload routes), in template/base/app/locales/ru.ts. */
 const FILE_TEXTS = ['Remove', 'file', 'file not found', 'send one file in the form field "file"', 'no more than 20 files here']

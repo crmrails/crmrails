@@ -173,6 +173,18 @@ export function Pager({ offset, limit, total, onMove }: { offset: number; limit:
   )
 }
 
+/** Choices of a date filter on a list page: before today (?<date>Before=today), or a span (?<date>Within=7d, -30d). */
+export function whenOptions() {
+  return [
+    { value: '', label: t('All') },
+    { value: 'past', label: t('Before today') },
+    { value: '0d', label: t('Today') },
+    { value: '7d', label: t('Next 7 days') },
+    { value: '30d', label: t('Next 30 days') },
+    { value: '-30d', label: t('Last 30 days') },
+  ]
+}
+
 /** Label/value pairs for a record page. */
 export function DetailList({ items }: { items: { label: string; value: ReactNode }[] }) {
   return (

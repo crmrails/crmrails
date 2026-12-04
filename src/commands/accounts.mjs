@@ -12,6 +12,8 @@ import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { totalIsMoney, totalRef } from '../lib/totalrows.mjs'
+import { ensureImport } from './total.mjs'
 import { an, LIST_MAX, cellOf, fileHref, findTable, formFields, formParts, isChoice, labelOf, linkQueries, lit, localeKeys, pageImports, sampleOf, tr, used, zodOf } from './entity.mjs'
 
 const USAGE = `usage: crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup] [--title <label>]
@@ -44,6 +46,7 @@ const RU = {
   'this email already has an account; sign in instead': 'У этой почты уже есть учётная запись; войдите',
   'nobody can take this yet: the first account is not created': 'Принять это пока некому: первая учётная запись ещё не создана',
   account: 'учётная запись',
+  'My summary': 'Моя сводка',
 }
 
 function parseArgs(argv) {
@@ -105,7 +108,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   const k = opts.kind
   const K = pascal(k)
   if (config.accounts?.[k]) throw new Error(`accounts of kind ${k} exist already; change app/api/${k}.ts by hand`)
-  const files = [`app/db/${k}Accounts.ts`, `app/api/_${k}.ts`, `app/api/${k}.ts`, `app/api/${k}-auth.ts`, `app/api/${k}-access.ts`, `app/ui/${K}Shell.tsx`, `app/ui/pages/${K}Join.tsx`, `app/ui/pages/${K}Access.tsx`, `app/test/${k}-accounts.test.ts`]
+  const files = [`app/db/${k}Accounts.ts`, `app/api/_${k}.ts`, `app/api/${k}.ts`, `app/api/${k}-auth.ts`, `app/api/${k}-access.ts`, `app/ui/${K}Shell.tsx`, `app/ui/pages/${K}Join.tsx`, `app/ui/pages/${K}Access.tsx`, `app/ui/pages/${K}Summary.tsx`, `app/test/${k}-accounts.test.ts`]
   const taken = files.filter((f) => existsSync(join(root, f)))
   if (taken.length) throw new Error(`${taken.join(', ')} exist already; pick another kind`)
   const indexText = readFileSync(join(root, 'app', 'api', 'index.ts'), 'utf8')
@@ -159,7 +162,11 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   }
   const title = opts.title ?? K
   const roles = existsSync(join(root, 'app', 'api', '_roles.ts'))
-  const a = { k, K, rec, sees, reads, signup: opts.signup, title, roles, lang: config.lang }
+  // The totals of their record (crmrails add total): balance owed, hours logged; shown on their summary page.
+  const totals = Object.values(config.totals ?? {})
+    .filter((x) => x.table === opts.record)
+    .map((x) => ({ name: x.name, ref: totalRef(x), expr: x.expr, label: x.label ?? pascal(words(x.name)), money: totalIsMoney(config, x) }))
+  const a = { k, K, rec, sees, reads, signup: opts.signup, title, roles, lang: config.lang, totals }
 
   const snap = takeSnapshot(root, `before add accounts ${k}`)
   const written = {
@@ -171,6 +178,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
     [`app/ui/${K}Shell.tsx`]: shellFile(a),
     [`app/ui/pages/${K}Join.tsx`]: joinPage(a),
     [`app/ui/pages/${K}Access.tsx`]: accessPage(a),
+    [`app/ui/pages/${K}Summary.tsx`]: summaryPage(a),
     [`app/test/${k}-accounts.test.ts`]: testFile(a),
   }
   for (const e of [...sees, ...reads]) written[`app/ui/pages/${K}${e.Plural}.tsx`] = cabinetPage(a, e)
@@ -190,6 +198,9 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
     { file: 'app/ui/App.tsx', marker: 'app-imports', line: `import { ${K}Shell } from './${K}Shell'` },
     { file: 'app/ui/App.tsx', marker: 'shells', line: `if (path === '/${k}' || portal?.page.path.startsWith('/${k}/')) return <${K}Shell page={portal?.page} params={portal?.params ?? {}} />` },
     { file: 'app/ui/pages.ts', marker: 'page-imports', line: `import { ${K}Join } from './pages/${K}Join'` },
+    { file: 'app/ui/pages.ts', marker: 'page-imports', line: `import { ${K}Summary } from './pages/${K}Summary'` },
+    // Their first page: their own record and its totals.
+    { file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/${k}/summary', title: t('My summary'), component: ${K}Summary, portal: true },` },
   ]
   for (const e of [...sees, ...reads]) {
     const comps = e.by ? `${K}${e.Plural}, ${K}${e.Singular}` : `${K}${e.Plural}`
@@ -229,7 +240,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   const out = [`added ${k} accounts: each belongs to one ${rec.singular} (${opts.record}) and sees ${[...sees.map((e) => `its ${e.plural}${e.create ? ' (and adds them)' : ''}`), ...reads.map((r) => `every ${r.plural} row, read-only`)].join(', ')}`]
   out.push(`  sign-in /#/${k} (cookie ${k}_sid, separate from staff): ${opts.signup ? 'sign-up open to anyone, or ' : ''}an invite link staff send from ${tab ? `the "${title} access" tab of /#/${opts.record}/:id` : `POST /api/${k}-access { ${rec.key}, email, name }`}`)
   out.push(`  api    /api/${k}-auth (me, join, login, logout${opts.signup ? ', signup' : ''}) · /api/${k}-access (staff: invite, list, remove) · /api/${k}/<table> (their rows: ${[...sees.map((e) => `${e.plural} GET${e.create ? ' POST' : ''}`), ...reads.map((r) => `${r.plural} GET`)].join(', ')})`)
-  out.push(`  pages  ${[...sees, ...reads].map((e) => `/#/${k}/${e.plural}`).join(', ')}, /#/${k}/join/<token>`)
+  out.push(`  pages  /#/${k}/summary (their ${rec.singular} and its totals${totals.length ? `: ${totals.map((x) => x.name).join(', ')}` : '; add total on ' + opts.record + ' adds them'}), ${[...sees, ...reads].map((e) => `/#/${k}/${e.plural}`).join(', ')}, /#/${k}/join/<token>`)
   out.push(`  files  ${Object.keys(written).join(' ')}`)
   out.push(`  rules  every query in app/api/${k}.ts keeps mine(c.get('account'), <table>.${sees[0]?.by.key ?? rec.key}); what they see of a row: the *Fields objects at its top`)
   if (!tab) out.push(`  by hand: ${card} has no tabs marker; put <${K}Access ${rec.key}={…} /> from ./${K}Access where staff should invite`)
@@ -625,8 +636,26 @@ function routesFile(a) {
     B.push(`}`)
     B.push('')
   }
+  const rt = rec.plural
+  B.push(`/**`)
+  B.push(` * What ${an(words(k))} sees of their own ${words(rec.singular)} on their summary page: its name and its totals (crmrails add total adds`)
+  B.push(` * new ones here). A function: a total over a period (this year) is taken on every call.`)
+  B.push(` */`)
+  B.push(`const summaryFields = () => ({`)
+  B.push(`  id: ${rt}.id,`)
+  if (rec.labelField) B.push(`  ${rec.labelField.key}: ${rt}.${rec.labelField.key},`)
+  for (const x of a.totals) B.push(`  ${x.name}: ${x.ref},`)
+  B.push(`  // crmrails:${k}-summary`)
+  B.push(`})`)
+  B.push('')
   B.push(`export const ${k}CabinetRoutes = new Hono<AccountEnv>()`)
   B.push(`  .use('*', requireAccount)`)
+  B.push(`  // Their own ${words(rec.singular)} only: its id is the account's ${R}.`)
+  B.push(`  .get('/summary', (c) => {`)
+  B.push(`    const row = db.select(summaryFields()).from(${rt}).where(mine(c.get('account'), ${rt}.id)).get()`)
+  B.push(`    if (!row) notFound('${words(rec.singular)}')`)
+  B.push(`    return c.json(row)`)
+  B.push(`  })`)
   for (const e of sees) {
     const T = e.plural
     const joins = joinsOf(e, a)
@@ -675,7 +704,7 @@ function routesFile(a) {
     B.push(...downloads(r, null))
   }
   const code = B.join('\n')
-  const tables = [...new Set([...sees.map((e) => e.plural), ...reads.map((r) => r.plural), ...(sees.some((e) => e.create) ? [rec.plural] : []), ...sees.flatMap((e) => joinsOf(e, a).map((j) => j.table)), ...sees.flatMap((e) => (e.create ? e.input.filter((f) => f.type === 'ref').map((f) => f.ref) : []))])]
+  const tables = [...new Set([...sees.map((e) => e.plural), ...reads.map((r) => r.plural), rec.plural, ...sees.flatMap((e) => joinsOf(e, a).map((j) => j.table)), ...sees.flatMap((e) => (e.create ? e.input.filter((f) => f.type === 'ref').map((f) => f.ref) : []))])]
   const H = []
   H.push(`// crmrails:account ${k}`)
   H.push(`// The routes of ${words(k)}s' own pages: rows linked to their ${words(rec.singular)} only${reads.length ? `, and the shared ${reads.map((r) => words(r.plural)).join(', ')} read-only` : ''}.`)
@@ -687,6 +716,7 @@ function routesFile(a) {
   H.push(`import { ${used(code, ['and', 'asc', 'count', 'desc', 'eq']).join(', ')} } from 'drizzle-orm'`)
   H.push(`import { db } from '../db/client'`)
   H.push(`import { ${[...tables, ...used(code, ['users']), ...[...consts].filter((c) => used(code, [c]).length)].join(', ')} } from '../db/schema'`)
+  if (a.totals.length) H.push(`import { ${a.totals.map((x) => x.expr).join(', ')} } from '../db/totals'`)
   H.push(`import { ${used(code, ['body', 'query']).join(', ')} } from './_validate'`)
   H.push(`import { notFound } from './_owned'`)
   if (code.includes('sendStored(')) H.push(`import { sendStored } from './_files'`)
@@ -1009,6 +1039,61 @@ function cabinetPage(a, e) {
   return `${head}\n${imports}\n\n${code}\n`
 }
 
+/** /#/<kind>/summary: the account's own record, its name and its totals. */
+function summaryPage({ k, K, rec, totals }) {
+  const cell = (x) => (x.money ? `money(r.${x.name})` : `r.${x.name}`)
+  const L = []
+  L.push(`// The summary ${an(words(k))} sees of their own ${words(rec.singular)}: its name and its totals. Generated by \`crmrails add accounts\`;`)
+  L.push(`// data from GET /api/${k}/summary (app/api/${k}.ts, summaryFields). crmrails add total on ${rec.plural} adds a line here.`)
+  L.push(`import { client, call } from '../api'`)
+  L.push(`import { ${['Card', 'DetailList', 'ErrorText', ...(totals.some((x) => x.money) ? ['money'] : []), 'useQuery'].join(', ')} } from '../kit'`)
+  L.push(`import { t } from '../../i18n'`)
+  L.push('')
+  L.push(`export function ${K}Summary() {`)
+  L.push(`  const row = useQuery(() => call(client.api.${k}.summary.$get()))`)
+  L.push(`  const r = row.data`)
+  L.push(`  if (!r) return <Card title={t('My summary')}>{row.error ? <ErrorText error={row.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>`)
+  L.push(`  return (`)
+  L.push(`    <Card title={${rec.labelField ? `String(r.${rec.labelField.key} || t('My summary'))` : `t('My summary')`}}>`)
+  L.push(`      <DetailList`)
+  L.push(`        items={[`)
+  for (const x of totals) L.push(`          { label: ${tr(x.label)}, value: ${cell(x)} },`)
+  L.push(`          // crmrails:${k}-summary-items`)
+  L.push(`        ]}`)
+  L.push(`      />`)
+  L.push(`    </Card>`)
+  L.push(`  )`)
+  L.push(`}`)
+  return L.join('\n') + '\n'
+}
+
+/**
+ * A new total (crmrails add total) of a table that accounts belong to: on their summary (GET /api/<kind>/summary and its
+ * page). Returns what it changed, for the summary of add total; nothing when the files lost their markers.
+ */
+export function addToSummaries(root, config, t) {
+  const done = []
+  for (const [k, acc] of Object.entries(config.accounts ?? {})) {
+    if (acc.record !== t.table) continue
+    const api = `app/api/${k}.ts`
+    const page = `app/ui/pages/${pascal(k)}Summary.tsx`
+    const apiText = existsSync(join(root, api)) ? readFileSync(join(root, api), 'utf8') : ''
+    if (!apiText.includes(`// crmrails:${k}-summary`)) {
+      done.push(`not on the ${k} summary: ${api} has no "// crmrails:${k}-summary" line; add ${t.name}: ${t.ref} to what GET /summary selects`)
+      continue
+    }
+    insertAtMarker(root, { file: api, marker: `${k}-summary`, line: `${t.name}: ${t.ref},` })
+    writeFileSync(join(root, api), ensureImport(readFileSync(join(root, api), 'utf8'), [t.expr], '../db/totals'))
+    const pageText = existsSync(join(root, page)) ? readFileSync(join(root, page), 'utf8') : ''
+    if (pageText.includes(`// crmrails:${k}-summary-items`)) {
+      insertAtMarker(root, { file: page, marker: `${k}-summary-items`, line: `{ label: ${tr(t.label)}, value: ${t.money ? `money(r.${t.name})` : `r.${t.name}`} },` })
+      if (t.money) writeFileSync(join(root, page), ensureImport(readFileSync(join(root, page), 'utf8'), ['money'], '../kit'))
+    }
+    done.push(`${k} accounts see it on /#/${k}/summary (GET /api/${k}/summary)`)
+  }
+  return done
+}
+
 // ---------------------------------------------------------------------------- test
 
 function testFile(a) {
@@ -1085,6 +1170,14 @@ function testFile(a) {
     T.push(`})`)
     T.push('')
   }
+  T.push(`test('${an(words(k))} sees the summary of their own ${words(rec.singular)}, never another one', async () => {`)
+  T.push(`  const mine = seed(${rec.plural})`)
+  T.push(`  const theirs = seed(${rec.plural})`)
+  T.push(`  expect((await ${k}(mine.id).request('GET', '/${k}/summary')).body.id).toBe(mine.id)`)
+  T.push(`  expect((await ${k}(theirs.id).request('GET', '/${k}/summary')).body.id).toBe(theirs.id)`)
+  T.push(`  expect((await send('', 'GET', '/${k}/summary')).status).toBe(401)`)
+  T.push(`})`)
+  T.push('')
   const staffPath = S ? `/${S.plural}` : `/${rec.plural}`
   const ownPath = S ? `/${k}/${S.plural}` : `/${k}/${a.reads[0].plural}`
   T.push(`test('${words(k)}s and staff never open each other\\'s routes', async () => {`)

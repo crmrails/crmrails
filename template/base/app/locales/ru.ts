@@ -205,5 +205,9 @@ export default {
   'Notes': 'Заметки',
   'open': 'открыта',
   'done': 'выполнена',
+  'Before today': 'Раньше сегодня',
+  'Next 7 days': 'Ближайшие 7 дней',
+  'Next 30 days': 'Ближайшие 30 дней',
+  'Last 30 days': 'Последние 30 дней',
   // crmrails:locales
 } satisfies Record<string, string>

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -146,6 +146,9 @@ try {
   if (runs('unique-tests')) await uniqueTestsSection()
   if (runs('creator-edit')) await creatorEditSection()
   if (runs('date-filters')) await dateFiltersSection()
+  if (runs('library')) await librarySection()
+  if (runs('garden')) await gardenSection()
+  if (runs('certificates')) await certificatesSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -3429,5 +3432,203 @@ export const overdueStatsRoutes = new Hono<Env>()
     const c = a.checkOf()
     ok(!c.ok && c.errors.some((e) => e.check === 'ownership' && e.file === rel && e.message.includes(words)), `check fails when ${what} drops the owner filter (${a.brief(c)})`)
     writeFileSync(a.file(rel), saved)
+  }
+}
+
+/** The day `days` from today (UTC), as 'YYYY-MM-DD'. */
+function dayFrom(days) {
+  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10)
+}
+
+async function librarySection() {
+  // A tool library: tools anyone may browse with what is available, at most 3 tools out per member, an overdue list and an
+  // overdue reminder the day after the due date. The catalog and the view are probed like other routes.
+  const a = scratchApp('library')
+  ok(a.created, 'create an app for a tool library')
+  const steps = [
+    ['add', 'entity', 'members', 'name:text:required', 'email:email'],
+    ['add', 'entity', 'tools', 'name:text:required', 'category:enum:hand,power,garden', 'notes:text', 'supplier:text', 'copies:int:required', '--shared'],
+    ['add', 'entity', 'loans', 'tool:ref:tools:required', 'member:ref:members:required', 'dueOn:date:required', 'status:status:out,returned'],
+    ['add', 'total', 'tools.out', 'count:loans', '--where', 'status=out'],
+    ['add', 'total', 'tools.available', 'calc:copies-out'],
+    ['add', 'total', 'members.out', 'count:loans', '--where', 'status=out', '--max', '3'],
+    ['add', 'view', 'loans', 'overdue', '--where', 'dueOn<today', '--where', 'status=out'],
+    ['add', 'reminder', 'loans.dueOn', '--after', '1d', '--to', 'member', '--when', 'status=out'],
+    ['add', 'catalog', 'tools', '--fields', 'category,available', '--path', 'library', '--title', 'Tool library'],
+  ].map((args) => a.run(...args))
+  ok(steps.every((r) => r.status === 0), `members, tools, loans, two totals and their difference, a limit per member, an overdue view, a reminder after the due date, a public catalog (${steps.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  ok(steps[4].stdout.includes('tools.available = copies - out') && steps[6].stdout.includes('GET /api/loans/views/overdue') && steps[7].stdout.includes('1d after loans.dueOn') && steps[8].stdout.includes('visitors see id, name, category, available'), `each generator says what it made (${steps.slice(4).map((r) => r.stdout.split('\n')[0]).join(' | ')})`)
+  const loansApi = readFileSync(a.file('app/api/loans.ts'), 'utf8')
+  const toolsDb = readFileSync(a.file('app/db/tools.ts'), 'utf8')
+  ok(
+    loansApi.includes("const overdueView = () => and(before(loans.dueOn, 'today'), eq(loans.status, 'out'))") &&
+      loansApi.includes('const where = and(listWhere(user, f), overdueView())') &&
+      loansApi.includes('dueOnWithin: span.optional()') &&
+      toolsDb.includes('// crmrails:public-read: tools') &&
+      toolsDb.includes('// crmrails:public-fields: tools.id tools.name tools.category') &&
+      readFileSync(a.file('app/db/totals.ts'), 'utf8').includes('export const toolAvailable = sql<number>`coalesce(${tools.copies}, 0) - (${toolOut})`'),
+    'the view is the list route narrowed by a function of today; the list takes ?dueOnWithin=; the catalog marks its columns; available is copies - out',
+  )
+  const refused = [
+    a.run('add', 'catalog', 'members'),
+    a.run('add', 'view', 'loans', 'bad', '--where', 'dueOn<soon'),
+    a.run('add', 'view', 'loans', 'bad', '--where', 'status=lost'),
+    a.run('add', 'total', 'tools.wrong', 'calc:copies-out', '--min', '0'),
+  ]
+  ok(refused.every((r) => r.status !== 0) && refused[0].stderr.includes('owned by managers') && refused[1].stderr.includes('today+7d') && refused[2].stderr.includes('out, returned') && refused[3].stderr.includes('put the bound on the totals'), `an owned table as a catalog, a wrong date word, a wrong status and a bound on a calc total are refused (${refused.map((r) => r.stderr.trim().split('\n')[0]).join(' | ')})`)
+  const green = a.checkOf()
+  ok(green.ok && green.tests?.failed === 0, `check is green: the view, the catalog, the limit and the reminder with their tests (${a.brief(green)})`)
+
+  // Broken on purpose: the view drops the owner filter; the catalog hands visitors a column it does not list.
+  const view = edit(a.file('app/api/loans.ts'), 'const where = and(listWhere(user, f), overdueView())', 'const where = overdueView()')
+  const leak = a.checkOf()
+  ok(!leak.ok && leak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/loans.ts' && e.message.includes('GET /loans/views/overdue returned')), `check fails when the overdue view drops the owner filter (${a.brief(leak)})`)
+  writeFileSync(a.file('app/api/loans.ts'), view)
+  const catalog = edit(a.file('app/api/tools-catalog.ts'), 'category: tools.category,', 'category: tools.category, notes: tools.notes,')
+  const hidden = a.checkOf()
+  ok(!hidden.ok && hidden.errors.some((e) => e.check === 'public' && e.file === 'app/api/tools-catalog.ts' && e.message.includes('returned tools.notes to a visitor') && e.message.includes('public-fields')), `check fails when the catalog returns a column its public-fields line does not list (${a.brief(hidden)})`)
+  writeFileSync(a.file('app/api/tools-catalog.ts'), catalog)
+  const dump = join(a.dir, 'app', 'api', 'tooldump.ts')
+  writeFileSync(dump, `// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { tools } from '../db/schema'\n\nexport const toolDumpRoutes = new Hono().get('/', (c) => c.json(db.select().from(tools).all()))\n`)
+  const indexSaved = edit(a.file('app/api/index.ts'), '// crmrails:imports', "import { toolDumpRoutes } from './tooldump'\n// crmrails:imports")
+  edit(a.file('app/api/index.ts'), '  // crmrails:routes', "  .route('/tooldump', toolDumpRoutes)\n  // crmrails:routes")
+  const dumped = a.checkOf()
+  ok(!dumped.ok && dumped.errors.some((e) => e.check === 'public' && e.file === 'app/api/tooldump.ts' && /tools\.(notes|supplier)/.test(e.message)), `check fails when any other public route hands out the whole row of the catalog's table (${a.brief(dumped)})`)
+  rmSync(dump)
+  writeFileSync(a.file('app/api/index.ts'), indexSaved)
+  ok(a.checkOf().ok, 'putting them back makes check green')
+
+  // Over HTTP: a visitor browses, a member borrows up to 3, an overdue loan is on the list.
+  const port = await freePort()
+  await startServer({}, { cwd: a.dir, port })
+  try {
+    const boss = session(port)
+    await boss('POST', '/auth/setup', { email: 'boss@library.test', password: 'secret123', name: 'Boss' })
+    const tools = []
+    for (const [name, copies] of [['Drill', 2], ['Saw', 1], ['Ladder', 1], ['Rake', 1], ['Sander', 1]]) tools.push((await boss('POST', '/tools', { name, category: 'hand', copies, notes: 'staff only note', supplier: 'Acme' })).body)
+    const member = (await boss('POST', '/members', { name: 'Ann', email: 'ann@library.test' })).body
+    const lend = (tool, dueOn) => boss('POST', '/loans', { toolId: tool.id, memberId: member.id, dueOn })
+    const lent = [await lend(tools[0], dayFrom(-3)), await lend(tools[1], dayFrom(7)), await lend(tools[2], dayFrom(7))]
+    const fourth = await lend(tools[3], dayFrom(7))
+    ok(lent.every((r) => r.status === 200) && fourth.status === 409 && fourth.body.error === 'out cannot go above 3', `a member borrows 3 tools; the 4th answers 409 (${JSON.stringify([lent.map((r) => r.status), fourth.body])})`)
+    const visitor = session(port)
+    const list = await visitor('GET', '/catalog/tools?q=Dr')
+    const drill = list.body.rows?.[0]
+    ok(list.status === 200 && list.body.total === 1 && drill?.name === 'Drill' && drill.available === 1 && !JSON.stringify(list.body).includes('staff only') && !('supplier' in drill), `a visitor finds the drill in the catalog: 1 of 2 available, no notes or supplier (${JSON.stringify(list.body)})`)
+    ok((await visitor('GET', `/catalog/tools/${tools[1].id}`)).body.available === 0 && (await visitor('GET', '/tools')).status === 401, 'the saw is out (available 0); the staff list still needs a sign-in')
+    const overdue = await boss('GET', '/loans/views/overdue')
+    const soon = await boss('GET', '/loans?dueOnWithin=7d')
+    ok(overdue.status === 200 && overdue.body.total === 1 && overdue.body.rows[0].toolId === tools[0].id && soon.body.total === 2, `the overdue view holds the drill due 3 days ago; ?dueOnWithin=7d the two due in a week (${JSON.stringify([overdue.body.total, soon.body.total])})`)
+  } finally {
+    await stopServer()
+  }
+  const tried = a.run('try')
+  ok(tried.status === 0 && tried.stdout.trim().endsWith('all passed') && tried.stdout.includes('view loans/overdue') && tried.stdout.includes('catalog /#/library'), `try passes and calls the view and the catalog (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+}
+
+async function gardenSection() {
+  // A community garden: a yearly fee and hours worked this year per member, a summary page members see of themselves,
+  // a 'behind' view (fewer than 10 hours this year, or the fee unpaid).
+  const a = scratchApp('garden')
+  ok(a.created, 'create an app for a community garden')
+  const steps = [
+    ['add', 'entity', 'members', 'name:text:required', 'email:email', 'plot:text'],
+    ['add', 'entity', 'shifts', 'member:ref:members:required', 'hours:int:required', 'workedOn:date:required'],
+    ['add', 'entity', 'fees', 'member:ref:members:required', 'amount:money:required', 'note:text', '--ledger', '--kind', 'charge,payment'],
+    ['add', 'total', 'members.hoursThisYear', 'sum:shifts.hours', '--period', 'year'],
+    ['add', 'total', 'members.owed', 'sum:fees.amount'],
+    ['add', 'total', 'members.chargedThisYear', 'count:fees', '--where', 'kind=charge', '--period', 'year'],
+    ['add', 'accounts', 'gardener', '--record', 'members', '--sees', 'shifts'],
+    ['add', 'view', 'members', 'behind', '--where', 'hoursThisYear<10', '--title', 'Behind on hours'],
+    ['add', 'view', 'members', 'unpaid', '--where', 'owed>0'],
+    ['add', 'job', 'yearlyFee', '--every', '1mo', '--day', '1'],
+  ].map((args) => a.run(...args))
+  ok(steps.every((r) => r.status === 0), `members, shifts, fees, hours this year, money owed, fees charged this year, gardener accounts, two views, a job (${steps.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const totals = readFileSync(a.file('app/db/totals.ts'), 'utf8')
+  const cabinet = readFileSync(a.file('app/api/gardener.ts'), 'utf8')
+  ok(
+    totals.includes("export const memberHoursThisYear = () => sql<number>") && totals.includes("inPeriod(shifts.workedOn, 'year')") && totals.includes("inPeriod(fees.createdAt, 'year', true)") &&
+      cabinet.includes('hoursThisYear: memberHoursThisYear(),') && cabinet.includes('owed: memberOwed,') && cabinet.includes("where(mine(c.get('account'), members.id))") &&
+      readFileSync(a.file('app/ui/pages/GardenerSummary.tsx'), 'utf8').includes("{ label: t('Owed'), value: money(r.owed) },"),
+    'a total over this year is a function of today; the gardener summary selects the totals of their own member only',
+  )
+  const green = a.checkOf()
+  ok(green.ok && green.tests?.failed === 0 && green.probe?.accounts?.includes('gardener'), `check is green with the totals, the summary, the views (${a.brief(green)})`)
+  const late = a.run('add', 'total', 'members.shiftsThisMonth', 'count:shifts', '--period', 'month')
+  ok(late.status === 0 && late.stdout.includes('gardener accounts see it on /#/gardener/summary') && readFileSync(a.file('app/api/gardener.ts'), 'utf8').includes('shiftsThisMonth: memberShiftsThisMonth(),'), `a total added later shows on the gardener summary too (${late.stdout.trim().split('\n').slice(0, 4).join(' | ')})`)
+
+  // Broken on purpose: the summary reads any member, not the account's own.
+  const saved = edit(a.file('app/api/gardener.ts'), "where(mine(c.get('account'), members.id))", 'where(eq(members.id, members.id))')
+  const leak = a.checkOf()
+  ok(!leak.ok && leak.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/gardener.ts' && e.message.includes('GET /gardener/summary')), `check fails when the summary hands a gardener another member's record (${a.brief(leak)})`)
+  writeFileSync(a.file('app/api/gardener.ts'), saved)
+  ok(a.checkOf().ok, 'putting it back makes check green')
+
+  const port = await freePort()
+  await startServer({}, { cwd: a.dir, port })
+  try {
+    const boss = session(port)
+    await boss('POST', '/auth/setup', { email: 'boss@garden.test', password: 'secret123', name: 'Boss' })
+    const ann = (await boss('POST', '/members', { name: 'Ann', email: 'ann@garden.test', plot: 'A1' })).body
+    const bob = (await boss('POST', '/members', { name: 'Bob', email: 'bob@garden.test', plot: 'B2' })).body
+    const lastYear = `${new Date().getUTCFullYear() - 1}-06-01`
+    for (const [m, hours, workedOn] of [[ann, 6, dayFrom(0)], [ann, 6, dayFrom(0)], [bob, 4, dayFrom(0)], [bob, 20, lastYear]]) await boss('POST', '/shifts', { memberId: m.id, hours, workedOn })
+    await boss('POST', '/fees', { memberId: ann.id, amountCents: 5000, kind: 'charge' })
+    await boss('POST', '/fees', { memberId: ann.id, amountCents: 5000, kind: 'payment' })
+    await boss('POST', '/fees', { memberId: bob.id, amountCents: 5000, kind: 'charge' })
+    const one = (await boss('GET', `/members/${bob.id}`)).body
+    ok(one.hoursThisYear === 4 && one.owed === 5000 && one.chargedThisYear === 1, `Bob: 4 hours this year (last year's 20 do not count), owes 50.00, one fee charged this year (${JSON.stringify(one)})`)
+    const behind = (await boss('GET', '/members/views/behind')).body.rows.map((r) => r.name)
+    const unpaid = (await boss('GET', '/members/views/unpaid')).body.rows.map((r) => r.name)
+    ok(JSON.stringify(behind) === '["Bob"]' && JSON.stringify(unpaid) === '["Bob"]', `Bob is behind on hours and unpaid, Ann neither (${JSON.stringify({ behind, unpaid })})`)
+    const invite = await boss('POST', '/gardener-access', { memberId: ann.id, email: 'ann@garden.test', name: 'Ann' })
+    const token = String(invite.body?.link ?? '').split('/').pop()
+    const gardener = session(port)
+    const joined = await gardener('POST', '/gardener-auth/join', { token, password: 'secret-123' })
+    const mine = await gardener('GET', '/gardener/summary')
+    ok(joined.status === 200 && mine.status === 200 && mine.body.id === ann.id && mine.body.hoursThisYear === 12 && mine.body.owed === 0 && !('plot' in mine.body), `Ann signs in and sees her own summary: 12 hours this year, nothing owed (${JSON.stringify(mine.body)})`)
+  } finally {
+    await stopServer()
+  }
+  const tried = a.run('try')
+  ok(tried.status === 0 && tried.stdout.trim().endsWith('all passed') && tried.stdout.includes('view members/behind'), `try passes with the views and the gardener summary (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+}
+
+async function certificatesSection() {
+  // Certifications that expire: a view of the ones expiring within 30 days, a list filter for the same, and a reminder
+  // after the expiry while nobody renewed them.
+  const a = scratchApp('certs')
+  ok(a.created, 'create an app for certifications')
+  const steps = [
+    ['add', 'entity', 'employees', 'name:text:required', 'email:email'],
+    ['add', 'entity', 'certificates', 'title:text:required', 'employee:ref:employees:required', 'expiresOn:date:required', 'renewedOn:date'],
+    ['add', 'view', 'certificates', 'expiring', '--where', 'expiresOn>=today', '--where', 'expiresOn<=today+30d', '--title', 'Expiring in 30 days'],
+    ['add', 'view', 'certificates', 'expired', '--where', 'expiresOn<today', '--where', 'renewedOn=none'],
+    ['add', 'reminder', 'certificates.expiresOn', '--after', '1d', '--to', 'employee', '--when', 'renewedOn=none'],
+  ].map((args) => a.run(...args))
+  ok(steps.every((r) => r.status === 0), `employees, certificates, two views, a reminder after expiry (${steps.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const test = readFileSync(a.file('app/test/certificates-view-expiring.test.ts'), 'utf8')
+  ok(test.includes('a value that meets both, and for each one a value that misses only it') && readFileSync(a.file('app/jobs/certificatesExpiresOnAfter1d.ts'), 'utf8').includes('isNull(certificates.renewedOn)'), 'the view test finds a day inside the 30 days and one past each end; the reminder waits while renewedOn is empty')
+  const green = a.checkOf()
+  ok(green.ok && green.tests?.failed === 0, `check is green (${a.brief(green)})`)
+  const port = await freePort()
+  await startServer({}, { cwd: a.dir, port })
+  try {
+    const boss = session(port)
+    await boss('POST', '/auth/setup', { email: 'boss@certs.test', password: 'secret123', name: 'Boss' })
+    const person = (await boss('POST', '/employees', { name: 'Ann', email: 'ann@certs.test' })).body
+    const made = {}
+    for (const [title, days] of [['First aid', 10], ['Forklift', 40], ['Welding', -5], ['Today', 0], ['Edge', 30]]) made[title] = (await boss('POST', '/certificates', { title, employeeId: person.id, expiresOn: dayFrom(days) })).body
+    const names = async (path) => (await boss('GET', path)).body.rows.map((r) => r.title).sort()
+    const expiring = await names('/certificates/views/expiring')
+    const within = await names('/certificates?expiresOnWithin=30d')
+    const expired = await names('/certificates/views/expired')
+    const past = await names('/certificates?overdue=expiresOn')
+    ok(JSON.stringify(expiring) === '["Edge","First aid","Today"]' && JSON.stringify(within) === JSON.stringify(expiring) && JSON.stringify(expired) === '["Welding"]' && JSON.stringify(past) === '["Welding"]', `expiring within 30 days: today, in 10 and in 30 days; not in 40, not 5 days ago (${JSON.stringify({ expiring, within, expired, past })})`)
+    await boss('PATCH', `/certificates/${made.Welding.id}`, { renewedOn: dayFrom(0) })
+    ok(JSON.stringify(await names('/certificates/views/expired')) === '[]', 'a renewed certificate leaves the expired view')
+    ok((await boss('GET', '/certificates?expiresOnBefore=soon')).status === 400, 'a date word the list does not know answers 400')
+  } finally {
+    await stopServer()
   }
 }

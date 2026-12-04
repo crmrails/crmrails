@@ -16,13 +16,17 @@ import { ZONE, bookingAsEntity } from './booking.mjs'
 
 const JOBS_DIR = join(FRAMEWORK_ROOT, 'template', 'jobs')
 
-const REMINDER_USAGE = `usage: crmrails add reminder <table>.<date field> --before 1d --to owner|<email field>|<link field> [--when field=value[,value]] [--at 09:00] [--name <name>]
+const REMINDER_USAGE = `usage: crmrails add reminder <table>.<date field> --before 1d|--after 1d --to owner|<email field>|<link field> [--when field=value[,value]] [--at 09:00] [--name <name>]
   --before  how long before the date: 30m, 2h, 1d, 1w
+  --after   how long after the date has passed, while --when still holds (overdue returns, unpaid fees); goes out up to
+            30 days late if the app was off
   --to      owner (the row's owner; on a --shared table the person who added it), an email field of the row,
             or a link field whose table has an email field (client:ref:clients → the client's email; a link to users → that user)
-  --when    only rows with these values: stage=open, stage=open,review, stage!=closed, paid=false (repeat for more)
+  --when    only rows with these values: stage=open, stage=open,review, stage!=closed, paid=false, returnedOn=none
+            (empty), returnedOn!=none (repeat for more)
   --at      for a date field (a whole day): the local time (APP_TZ) the reminder goes out on its day; default 09:00
-  example: crmrails add reminder matters.deadline --before 2d --to owner --when stage=open`
+  examples: crmrails add reminder matters.deadline --before 2d --to owner --when stage=open
+            crmrails add reminder loans.dueOn --after 1d --to member --when status=out`
 
 const JOB_USAGE = `usage: crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
   --every   15m, 2h: from local midnight; 1d, 1w, 1mo: at --at (local time, APP_TZ; default 00:00)
@@ -122,7 +126,10 @@ export function ensureJobs(root) {
 const REMINDER_RU = { 'Reminder: {what}, {field} {when}': 'Напоминание: {what}, {field} {when}' }
 
 function parseReminder(argv, root, config) {
-  const o = readOptions(argv, ['before', 'to', 'when', 'at', 'name'], REMINDER_USAGE, ['when'])
+  const o = readOptions(argv, ['before', 'after', 'to', 'when', 'at', 'name'], REMINDER_USAGE, ['when'])
+  if (o.before && o.after) throw new Error('--before or --after, not both: add two reminders')
+  const after = o.after !== undefined
+  if (after) o.before = o.after
   if (o.args.length !== 1 || !o.before || !o.to) throw new Error(REMINDER_USAGE)
   const m = o.args[0].match(/^([a-z][a-zA-Z0-9]*)\.([a-z][a-zA-Z0-9]*)$/)
   if (!m) throw new Error(`"${o.args[0]}": write <table>.<date field>, e.g. matters.deadline\n${REMINDER_USAGE}`)
@@ -135,7 +142,7 @@ function parseReminder(argv, root, config) {
   if (!field) throw new Error(`${table} has no field "${fieldName}" (fields: ${ent.fields.map((f) => f.name).join(', ')})`)
   if (field.type !== 'date' && field.type !== 'datetime') throw new Error(`${table}.${field.name} is ${an(field.type)} field; a reminder needs a date or datetime field`)
   const before = parseBefore(o.before)
-  if (o.at !== undefined && field.type !== 'date') throw new Error(`--at is for a date field (a whole day); ${field.name} is a datetime, its reminder goes out exactly ${o.before} before it`)
+  if (o.at !== undefined && field.type !== 'date') throw new Error(`--at is for a date field (a whole day); ${field.name} is a datetime, its reminder goes out exactly ${o.before} ${after ? 'after' : 'before'} it`)
   const at = minutesOf(o.at ?? '09:00', '--at')
 
   let to
@@ -157,6 +164,13 @@ function parseReminder(argv, root, config) {
     const f = ent.fields.find((x) => x.name === wm[1] || x.key === wm[1])
     if (!f) throw new Error(`--when ${w}: ${table} has no field "${wm[1]}"`)
     const values = wm[3].split(',').map((v) => v.trim()).filter(Boolean)
+    // returnedOn=none: the field is empty (not returned yet); !=none: it is filled.
+    if (values.length === 1 && values[0] === 'none') {
+      if (f.required) throw new Error(`--when ${w}: ${f.name} is required, so it is never empty`)
+      const filled = f.type === 'date' || f.type === 'datetime' ? 'new Date()' : f.type === 'bool' ? 'true' : ['int', 'money'].includes(f.type) ? '1' : f.type === 'enum' || f.type === 'status' ? lit(f.values[0]) : f.type === 'ref' ? null : lit('set')
+      if (filled === null) throw new Error(`--when ${w}: use a link only with a status or enum field; leave this --when out or add a status (status:out,returned)`)
+      return { key: f.key, type: 'none', not: wm[2] === '!=', values: ['none'], filled }
+    }
     if (f.type === 'bool') {
       if (values.length !== 1 || !['true', 'false'].includes(values[0]) || wm[2] !== '=') throw new Error(`--when ${w}: a bool field takes ${f.name}=true or ${f.name}=false`)
       return { key: f.key, type: 'bool', not: false, values: [values[0] === 'true'], all: [true, false] }
@@ -167,9 +181,9 @@ function parseReminder(argv, root, config) {
   })
 
   const unit = o.before.replace(/[^a-z0-9]/gi, '')
-  const name = o.name ?? `${table}${pascal(field.key)}${pascal(unit)}`
+  const name = o.name ?? `${table}${pascal(field.key)}${after ? 'After' : ''}${pascal(unit)}`
   if (!/^[a-z][a-zA-Z0-9]*$/.test(name)) throw new Error(`--name ${name}: camelCase letters and digits, e.g. hearingReminder`)
-  return { table, ent, field, before, beforeText: o.before, at, to, when, name, title: `${table}.${field.key}-${o.before}` }
+  return { table, ent, field, before, beforeText: o.before, after, at, to, when, name, title: `${table}.${field.key}${after ? '+' : '-'}${o.before}` }
 }
 
 /** app/jobs/<name>.ts: which rows are due and the message. */
@@ -192,25 +206,42 @@ function reminderFile(r) {
     from += `\n      .leftJoin(${r.to.table}, eq(${r.to.table}.id, ${T}.${r.to.key}))`
     tables.add(r.to.table)
   }
-  const conds = day
-    ? [`gte(${T}.${F}, new Date(now.getTime() - 2 * DAY))`, `lte(${T}.${F}, new Date(now.getTime() + BEFORE_MS + 2 * DAY))`]
-    : [`gt(${T}.${F}, now)`, `lte(${T}.${F}, new Date(now.getTime() + BEFORE_MS))`]
+  const A = r.after
+  const conds = A
+    ? day
+      ? [`gte(${T}.${F}, new Date(now.getTime() - AFTER_MS - LATE_MS - 2 * DAY))`, `lte(${T}.${F}, new Date(now.getTime() - AFTER_MS + 2 * DAY))`]
+      : [`gt(${T}.${F}, new Date(now.getTime() - AFTER_MS - LATE_MS))`, `lte(${T}.${F}, new Date(now.getTime() - AFTER_MS))`]
+    : day
+      ? [`gte(${T}.${F}, new Date(now.getTime() - 2 * DAY))`, `lte(${T}.${F}, new Date(now.getTime() + BEFORE_MS + 2 * DAY))`]
+      : [`gt(${T}.${F}, now)`, `lte(${T}.${F}, new Date(now.getTime() + BEFORE_MS))`]
   for (const w of r.when) {
-    if (w.type === 'bool') conds.push(`eq(${T}.${w.key}, ${w.values[0]})`)
+    if (w.type === 'none') conds.push(`${w.not ? 'isNotNull' : 'isNull'}(${T}.${w.key})`)
+    else if (w.type === 'bool') conds.push(`eq(${T}.${w.key}, ${w.values[0]})`)
     else if (w.values.length === 1) conds.push(`${w.not ? 'ne' : 'eq'}(${T}.${w.key}, ${lit(w.values[0])})`)
     else conds.push(`${w.not ? 'notInArray' : 'inArray'}(${T}.${w.key}, [${w.values.map(lit).join(', ')}])`)
   }
   const whenText = r.when.map((w) => `${words(w.key)} ${w.not ? 'is not' : 'is'} ${w.values.join(' or ')}`).join(' and ')
   const what = label ? `r.label || '#' + r.id` : `'#' + r.id`
   const L = []
-  L.push(`// Reminder: ${r.beforeText} before ${words(F)} of ${an(S)}${day ? ` (at ${hhmm(r.at)} APP_TZ on its day)` : ''}, to ${r.to.what}${whenText ? `, while ${whenText}` : ''}.`)
+  L.push(`// Reminder: ${r.beforeText} ${A ? 'after' : 'before'} ${words(F)} of ${an(S)}${day ? ` (at ${hhmm(r.at)} APP_TZ on ${A ? 'that' : 'its'} day)` : ''}, to ${r.to.what}${whenText ? `, while ${whenText}` : ''}.`)
   L.push(`// Written by \`crmrails add reminder\`; listed in app/jobs/index.ts. app/jobs/_scheduler.ts sends it once per ${S} and ${words(F)}`)
   L.push(`// (${an(words(F))} that moves gets a reminder of its own) through sendMail, so every message is in mail_outbox.`)
   L.push(`// Change the text and the rules freely; renaming \`name\` sends again the reminders that are still pending.`)
   const body = []
-  body.push(`/** How long before the ${words(F)} the reminder goes out. */`)
-  body.push(`const BEFORE_MS = ${msCode(r.before)}`)
-  if (day) {
+  if (A) {
+    body.push(`/** How long after the ${words(F)} the reminder goes out, if the row still matches then. */`)
+    body.push(`const AFTER_MS = ${msCode(r.before)}`)
+    body.push(`/** If the app was off at that moment, it goes out when the app is back, for up to this long; older rows get none. */`)
+    body.push(`const LATE_MS = 30 * 24 * 60 * 60_000`)
+  } else {
+    body.push(`/** How long before the ${words(F)} the reminder goes out. */`)
+    body.push(`const BEFORE_MS = ${msCode(r.before)}`)
+  }
+  if (A && day) {
+    body.push(`/** A date is a whole day: the reminder goes out AFTER_MS after this local time (APP_TZ) of the day. */`)
+    body.push(`const AT_MINUTES = ${r.at === 0 ? '0' : `${Math.floor(r.at / 60)} * 60${r.at % 60 ? ` + ${r.at % 60}` : ''}`}`)
+    body.push(`const DAY = 24 * 60 * 60_000`)
+  } else if (day) {
     body.push(`/** A date is a whole day: the reminder goes out BEFORE_MS before this local time (APP_TZ) of the day, until the day is over. */`)
     body.push(`const AT_MINUTES = ${r.at === 0 ? '0' : `${Math.floor(r.at / 60)} * 60${r.at % 60 ? ` + ${r.at % 60}` : ''}`}`)
     body.push(`const DAY = 24 * 60 * 60_000`)
@@ -226,7 +257,10 @@ function reminderFile(r) {
   body.push(`      .all()`)
   body.push(`    return rows.flatMap((r) => {`)
   body.push(`      if (!r.at) return []`)
-  if (day) {
+  if (A) {
+    body.push(day ? `      const sendAt = new Date(zonedTime(r.at.toISOString().slice(0, 10), AT_MINUTES).getTime() + AFTER_MS)` : `      const sendAt = new Date(r.at.getTime() + AFTER_MS)`)
+    body.push(`      if (now < sendAt || now.getTime() >= sendAt.getTime() + LATE_MS) return []`)
+  } else if (day) {
     body.push(`      const date = r.at.toISOString().slice(0, 10)`)
     body.push(`      const sendAt = new Date(zonedTime(date, AT_MINUTES).getTime() - BEFORE_MS)`)
     body.push(`      if (now < sendAt || now >= zonedTime(addDays(date, 1), 0)) return []`)
@@ -240,12 +274,12 @@ function reminderFile(r) {
   body.push(`  },`)
   body.push(`}`)
   const code = body.join('\n')
-  const orm = ['and', 'eq', 'gt', 'gte', 'inArray', 'lte', 'ne', 'notInArray'].filter((n) => new RegExp(`\\b${n}\\(`).test(code))
+  const orm = ['and', 'eq', 'gt', 'gte', 'inArray', 'isNotNull', 'isNull', 'lte', 'ne', 'notInArray'].filter((n) => new RegExp(`\\b${n}\\(`).test(code))
   L.push(`import { ${orm.join(', ')} } from 'drizzle-orm'`)
   L.push(`import { db } from '../db/client'`)
   L.push(`import { ${[...tables].join(', ')} } from '../db/schema'`)
   L.push(`import { t } from '../i18n'`)
-  if (day) L.push(`import { addDays, zonedTime } from '../api/_zone'`)
+  if (day) L.push(`import { ${A ? 'zonedTime' : 'addDays, zonedTime'} } from '../api/_zone'`)
   L.push(`import { ${r.ent.booking ? '' : 'recordLink, '}shownAt, type Reminder } from './_scheduler'`)
   return L.join('\n') + '\n\n' + code + '\n'
 }
@@ -254,11 +288,12 @@ const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m %
 
 /** A value of a --when field that is not allowed (for the test that no reminder goes out), or null. */
 function otherValue(w) {
+  if (w.type === 'none') return w.not ? 'null' : w.filled
   if (w.type === 'bool') return !w.values[0]
   const out = w.not ? w.values : w.all.filter((v) => !w.values.includes(v))
   return out.length ? out[0] : null
 }
-const allowedValue = (w) => (w.type === 'bool' ? w.values[0] : w.not ? w.all.find((v) => !w.values.includes(v)) : w.values[0])
+const allowedValue = (w) => (w.type === 'none' ? (w.not ? w.filled : 'null') : w.type === 'bool' ? w.values[0] : w.not ? w.all.find((v) => !w.values.includes(v)) : w.values[0])
 
 /** app/test/<name>.test.ts: once, not early, not twice, again for a moved date; nothing for rows --when leaves out. */
 function reminderTest(r, rowValues) {
@@ -267,7 +302,8 @@ function reminderTest(r, rowValues) {
   const day = r.field.type === 'date'
   // The times below are in UTC: the test sets APP_TZ=UTC while it runs.
   const dueAt = day ? Date.UTC(2030, 4, 10) : Date.UTC(2030, 4, 10, 12)
-  const sendAt = day ? dueAt + r.at * 60_000 - r.before : dueAt - r.before
+  const shift = r.after ? r.before : -r.before
+  const sendAt = day ? dueAt + r.at * 60_000 + shift : dueAt + shift
   const iso = (ms) => lit(new Date(ms).toISOString())
   const moved = dueAt + 31 * 86_400_000
   const movedSend = moved - (dueAt - sendAt)
@@ -318,8 +354,10 @@ function reminderTest(r, rowValues) {
     out.push(`  ${keep ? 'const row = ' : ''}seed(${T}, { ${Object.entries(values).map(([k, v]) => `${k}: ${v}`).join(', ')} })`)
     return out
   }
-  const good = Object.fromEntries(Object.entries(allowed).map(([k, v]) => [k, typeof v === 'string' ? lit(v) : String(v)]))
-  L.push(`test('${r.title} goes out once, ${r.beforeText} before the ${words(F)}: not earlier, not on the next runs, again for a moved ${words(F)}', () => {`)
+  // A --when field=none value is code already (null, new Date()); other values are literals.
+  const code = (w, v) => (w.type === 'none' ? v : typeof v === 'string' ? lit(v) : String(v))
+  const good = Object.fromEntries(when.map((w) => [w.key, code(w, allowed[w.key])]))
+  L.push(`test('${r.title} goes out once, ${r.beforeText} ${r.after ? 'after' : 'before'} the ${words(F)}: not earlier, not on the next runs, again for a moved ${words(F)}', () => {`)
   L.push(`  const a = as('manager')`)
   L.push(...rowLines('a', { at: fieldValue(dueAt), values: good }))
   L.push(`  run(${iso(sendAt - 60_000)})`)
@@ -333,11 +371,21 @@ function reminderTest(r, rowValues) {
   L.push(`  run(${iso(movedSend)})`)
   L.push(`  expect(mailsTo(to)).toHaveLength(2)`)
   L.push(`})`)
+  if (r.after) {
+    L.push('')
+    L.push(`test('${r.title}: a row whose moment passed more than 30 days before the first run gets none', () => {`)
+    L.push(`  const a = as('manager')`)
+    L.push(...rowLines('a', { at: fieldValue(dueAt), values: good }, false))
+    L.push(`  run(${iso(sendAt + 31 * 86_400_000)})`)
+    L.push(`  expect(mailsTo(to)).toHaveLength(0)`)
+    L.push(`})`)
+  }
   const refused = when.map((w) => ({ w, v: otherValue(w) })).find((x) => x.v !== null)
   if (refused) {
-    const v = typeof refused.v === 'string' ? lit(refused.v) : String(refused.v)
+    const v = code(refused.w, refused.v)
+    const shown = refused.w.type === 'none' ? (refused.w.not ? 'empty' : 'filled in') : String(refused.v)
     L.push('')
-    L.push(`test('${r.title}: no reminder when ${words(refused.w.key)} is ${String(refused.v)}', () => {`)
+    L.push(`test('${r.title}: no reminder when ${words(refused.w.key)} is ${shown}', () => {`)
     L.push(`  const a = as('manager')`)
     L.push(...rowLines('a', { at: fieldValue(dueAt), values: { ...good, [refused.w.key]: v } }, false))
     L.push(`  run(${iso(sendAt)})`)
@@ -364,11 +412,11 @@ export async function addReminder(argv, { root = findRoot(), snapshot = true, mi
   insertAtMarker(root, { file: 'app/jobs/index.ts', marker: 'reminders', line: `${r.name},` })
   if (config.lang === 'ru') addRussian(root, REMINDER_RU)
   const fresh = loadConfig(root)
-  fresh.reminders = { ...fresh.reminders, [r.name]: { table: r.table, field: r.field.key, before: r.beforeText, to: r.to.kind === 'owner' ? 'owner' : r.to.key, ...(r.when.length ? { when: r.when.map((w) => `${w.key}${w.not ? '!=' : '='}${w.values.join(',')}`) } : {}) } }
+  fresh.reminders = { ...fresh.reminders, [r.name]: { table: r.table, field: r.field.key, [r.after ? 'after' : 'before']: r.beforeText, to: r.to.kind === 'owner' ? 'owner' : r.to.key, ...(r.when.length ? { when: r.when.map((w) => `${w.key}${w.not ? '!=' : '='}${w.values.join(',')}`) } : {}) } }
   saveConfig(root, fresh)
 
   const day = r.field.type === 'date'
-  const out = [`added reminder ${r.title}: an e-mail ${r.beforeText} before ${r.table}.${r.field.key}${day ? ` (at ${hhmm(r.at)} on its day)` : ''} to ${r.to.what}${r.when.length ? `, only when ${r.when.map((w) => `${w.key}${w.not ? '!=' : '='}${w.values.join(',')}`).join(' and ')}` : ''}`]
+  const out = [`added reminder ${r.title}: an e-mail ${r.beforeText} ${r.after ? 'after' : 'before'} ${r.table}.${r.field.key}${day ? ` (at ${hhmm(r.at)} on ${r.after ? 'that' : 'its'} day)` : ''}${r.after ? ' if it still matches then (up to 30 days late when the app was off)' : ''} to ${r.to.what}${r.when.length ? `, only when ${r.when.map((w) => `${w.key}${w.not ? '!=' : '='}${w.values.join(',')}`).join(' and ')}` : ''}`]
   out.push(`  runs   inside the app (server.ts → startScheduler, every minute, APP_TZ); once per row and ${r.field.key}, also across restarts; mail goes through mail_outbox (MAIL_PROVIDER)`)
   out.push(`  files  ${file} ${test}${setup.length ? ` ${setup.join(', ')}` : ''}`)
   out.push(`  rules  the rows and the text are in ${file}; a test for each rule you add in ${test} (runs sendReminders with a clock of its own)`)
