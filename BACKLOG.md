@@ -36,6 +36,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 28 | **Owner settings without the agent**: the owner edits picklist options (stages, statuses, categories), simple extra fields on a table (text, number, date, choice, kept in a JSON column with validation) and e-mail templates in the UI; changes are logged and covered by `check`; roles stay in code | independent 20-criteria review, 2026-12-04 (owner operability 2/10) | every non-programmer owner | after personal data (26) |
 | 29 | **Errors visible in production**: an error log table filled by the server and by failed jobs and mail, a page for admins, an e-mail to the owner in plain language (rate-limited), slow request and slow query notes, and `crmrails logs --json` for the agent; `ship status` shows the last errors | independent 20-criteria review, 2026-12-04 (observability 1/10) | every deployed app | after deploy (22) |
 | 30 | **Export and home papercuts**: list exports silently stop at 10,000 rows (`EXPORT_MAX`): say so in the file and offer a full export as a background job; a full-database export command (all tables and files, standard formats); the Home page is empty ("Pick a section on the left"): a default dashboard of counts, my tasks and recent activity, permission-aware | independent 20-criteria review, 2026-12-04 | every app | papercuts, alongside |
+| 31 | **The agent sees the project: `crmrails status`**: one command that reports the app as the framework knows it, so an agent stops rebuilding the picture from files. Tables (fields, links, who owns the rows, totals and bounds), roles and rights (who sees and changes what, portal accounts, organizations), routes and pages (which are public), generators and recipes already applied (booking, payments, reminders, notifications), migrations not yet applied, what the last `check` covered and did not, and deploy state (target, release, last backup). `--json` for agents (stable shape, documented), plain text for the owner ("7 tables, 3 roles, clients see only their own orders, last deploy yesterday"). Later on top of it: `--dry-run` on generators, an MCP server exposing status, check, try and logs, and the owner's "what changed" summary as a diff of two statuses | owner's question about project state, analytics or MCP; independent review (agent tooling 5/10), 2026-12-04 | every agent working on a grown app; weaker models (Haiku) most | next after notifications (25) |
 
 ## Order of the work (after release 0.4.0)
 
@@ -45,15 +46,16 @@ Done and no longer in the queue: custom roles and outside accounts (1), e-mail r
 2. Look and feel (23): done in 0.5.0 (the modern default theme, dark mode, `crmrails theme`, the UI kit page on the site).
 3. Deploy for beginners (22): done in 0.6.0: a `Dockerfile` in every app, `ship fly`, `ship init --provider hetzner|digitalocean`, off-server S3 backups and `ship restore`; not yet run against real Fly, Hetzner, DigitalOcean or S3 accounts, and backups are not encrypted until item 26.
 4. Notifications beyond e-mail (25): Telegram and SMS with a channel choice per person; browser push and incoming replies later.
-5. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
-6. Data modeling (11): many-to-many links, `add field`, record labels.
-7. Renames and safer migrations (27), together with data modeling.
-8. Errors visible in production (29), after deploy.
-9. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
-10. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
-11. Line-item documents (the rest of 5); mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
-12. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
-13. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
+5. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
+6. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
+7. Data modeling (11): many-to-many links, `add field`, record labels.
+8. Renames and safer migrations (27), together with data modeling.
+9. Errors visible in production (29), after deploy.
+10. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
+11. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
+12. Line-item documents (the rest of 5); mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
+13. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
+14. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
 
 ## Where other tools stay the better choice
 
