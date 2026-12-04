@@ -493,6 +493,13 @@ async function entitySection() {
   writeFileSync(findFile, findCode(false))
   const noLimit = JSON.parse(cli('check').stdout)
   ok(noLimit.errors.some((e) => e.file === 'app/api/platefind.ts' && e.check === 'auth' && e.message.includes('rate limit')), `a public GET that looks rows up needs a rate limit (${JSON.stringify(noLimit.errors.map((e) => e.message))})`)
+  // The parameter is named differently from the column (?number= read into the id): the probe reads the name from the file.
+  writeFileSync(findFile, findCode(true).replace("eq(plates.num, String(c.req.query('num')))", "eq(plates.id, Number(c.req.query('number')))"))
+  const renamedLeak = JSON.parse(cli('check').stdout)
+  ok(renamedLeak.errors.some((e) => e.file === 'app/api/platefind.ts' && e.check === 'ownership'), `a public lookup whose parameter name differs from the column is flagged (${JSON.stringify(renamedLeak.errors.map((e) => e.message))})`)
+  writeFileSync(findFile, findCode(true).replace("eq(plates.num, String(c.req.query('num')))", "and(eq(plates.id, Number(c.req.query('number'))), eq(plates.num, String(c.req.query('code'))))").replace("import { eq }", "import { and, eq }"))
+  const withCode = JSON.parse(cli('check').stdout)
+  ok(!withCode.errors.some((e) => e.file === 'app/api/platefind.ts' && e.check === 'ownership'), `a lookup that also needs a secret code stays green (${JSON.stringify(withCode.errors.map((e) => e.message))})`)
   rmSync(findFile)
 
   // A hand-written action on a shared table must not let manager B change manager A's row.

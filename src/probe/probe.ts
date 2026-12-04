@@ -939,13 +939,32 @@ async function main() {
   // Secret-looking columns (code, token, secret…) are never sent, so a lookup that also needs one stays green.
   const SECRET_COLUMN = /code|token|secret|key|hash|password|pin/i
   const lookupQueries: string[] = []
+  const plantedValues = new Set<string>()
   for (const [t, row] of seeded) {
     if (isPublicRead(t)) continue
     for (const [k, v] of Object.entries(row)) {
       if (SECRET_COLUMN.test(k) || v === null || v === undefined || typeof v === 'object') continue
+      plantedValues.add(String(v))
       const snake = k.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
       for (const name of new Set([k, snake])) lookupQueries.push(new URLSearchParams({ [name]: String(v) }).toString())
     }
+  }
+  // A route may name its parameter differently from the column (?number= read into the id): also send every parameter
+  // name the file reads from the query string, with each planted value, one at a time.
+  const queryNamesOf = (text: string): string[] => {
+    const names = new Set<string>()
+    for (const m of text.matchAll(/(?:\.query|searchParams\.get)\(\s*['"`]([\w-]+)['"`]\s*\)/g)) names.add(m[1])
+    for (const m of text.matchAll(/\{([^{}]*)\}\s*=\s*c\.req\.query\(\s*\)/g))
+      for (const part of m[1].split(',')) {
+        const name = part.split(':')[0].trim()
+        if (/^\w+$/.test(name)) names.add(name)
+      }
+    return [...names].filter((n) => !SECRET_COLUMN.test(n))
+  }
+  const fileLookupQueries = (text: string): string[] => {
+    const out: string[] = []
+    for (const name of queryNamesOf(text)) for (const v of plantedValues) out.push(new URLSearchParams({ [name]: v }).toString())
+    return out
   }
 
   // (b-files) every GET route with a path parameter, called with the planted row's id (other parameters 0) by whoever may not
@@ -991,7 +1010,7 @@ async function main() {
           const ids = f.kind === 'public' ? [...new Set([...canaryIds, ...sharedIds, ...(tenant ? ['probe-a'] : [])])] : canaryIds // probe-a: organization A's slug
           const paths = hasParams
             ? ids.map((id) => fill(r.path, id))
-            : [fill(r.path, 'x'), ...(f.kind === 'public' ? [`${fill(r.path, 'x')}?${asked}`, ...lookupQueries.map((q) => `${fill(r.path, 'x')}?${q}`)] : [])]
+            : [fill(r.path, 'x'), ...(f.kind === 'public' ? [`${fill(r.path, 'x')}?${asked}`, ...[...new Set([...lookupQueries, ...fileLookupQueries(f.text)])].map((q) => `${fill(r.path, 'x')}?${q}`)] : [])]
           const line = lineOfRoute(f.text, r.method, r.path)
           for (const path of paths) {
             if (phase === 'GET') {
