@@ -10,7 +10,7 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { ensureKitParts, ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { addAllow } from './role.mjs'
-import { an, labelOf, lit, localeKeys, sampleOf, singularOf, tr, used } from './entity.mjs'
+import { an, labelOf, lit, localeKeys, sample, singularOf, tr, used } from './entity.mjs'
 
 const USAGE = `usage: crmrails add report <name> --from <table> --group <field>[:day|week|month] (--sum <field> | --count) [--where field=value] [--chart bar|line] [--period <field>] [--title <label>]
   --group stage            = one bar per value of an enum, status, bool, text, int or link field (a link shows the linked name)
@@ -279,21 +279,26 @@ function testFile(r) {
     return lit(`${W.value} other`)
   }
   const unique = r.fields.filter((f) => f.unique && f.type !== 'ref' && f.type !== 'status' && f !== G.field && f !== W?.field && f !== r.sum)
-  let n = 50
   /** One seeded row: owner, group value, amount, day of the period field, --where value. */
   const row = (who, group, amount, day, matches = true) => {
-    n++
     const cols = [`${ownerKey}: ${who}.user.id`]
     if (G.unit) cols.push(`${G.field.key}: ${at(day)}`)
     else cols.push(`${G.field.key}: ${groupValue(group)}`)
     if (r.period.key !== G.field.key) cols.push(`${r.period.key}: ${at(day)}`)
     if (!r.count) cols.push(`${r.sum.key}: ${amount}`)
     if (W && !sameAsWhere) cols.push(`${W.field.key}: ${matches ? W.code : otherWhere()}`)
-    for (const f of unique) cols.push(`${f.key}: ${sampleOf(f, n)}`)
+    if (unique.length) cols.push(`...distinct(++n)`)
     return `  seed(${T}, { ${[...new Set(cols)].join(', ')} })`
   }
   const v = (amount) => (r.count ? 1 : amount)
   const L = []
+  if (unique.length) {
+    // Other tests (the entity's, other reports) share the database: the unique fields start from a random number.
+    L.push(`/** Values of the unique fields no other test uses. */`)
+    L.push(`let n = 100000 + Math.floor(Math.random() * 800000)`)
+    L.push(`const distinct = (n: number) => ({ ${unique.map((f) => `${f.key}: ${sample(f).code}`).join(', ')} })`)
+    L.push('')
+  }
   L.push(`type Who = { request: ReturnType<typeof as>['request'] }`)
   L.push(`/** The report as one user gets it: { rows: [{ key, label, value }], total }. */`)
   L.push(`const report = async (who: Who, query = '${range}') => (await who.request('GET', \`${url}\${query}\`)).body`)

@@ -8,6 +8,9 @@
 - `add embed` on a form made with `--also` writes a test that passes (it looked up the newest lead source, which belonged to the linked row).
 - `scripts/pack-test.mjs`: the release test installs the packed tarball into an empty folder and builds four kinds of apps from it; `CRMRAILS_DEP` points new apps at a tarball before a version is on npm.
 - `add <pack> --frozen` is refused in an app that already has generated tables (two activity logs clashed); `crmrails add` lists every generator.
+- `add print --template invoice` on a table with a file field prints the file's name; the generated page passed no type check (`Stored | null` is not a print value).
+- `add form` in a `--tenants` app: the generated test sends a new value of each unique field per send; a unique e-mail failed it with a UNIQUE constraint error.
+- `add report` in a `--tenants` app: the generated test seeds unique fields (`code:text:unique:global`) with values no other test uses; they collided with the entity's own test.
 
 ### International examples
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -143,6 +143,7 @@ try {
   if (runs('reports-access')) await reportsAccessSection()
   if (runs('signin')) await signinSection()
   if (runs('leads')) await leadsSection()
+  if (runs('unique-tests')) await uniqueTestsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -3289,4 +3290,46 @@ async function leadsSection() {
   ok(back.ok, `putting everything back makes check green (${brief(back)})`)
   const tried = lcli('try')
   ok(tried.status === 0 && tried.stdout.trim().endsWith('all passed'), `try passes with the form, the embed and the webhook (${tried.stdout.trim().slice(-400)})`)
+}
+
+/** An app under work/<name>, its CLI, and its check as JSON. */
+function scratchApp(name, ...createArgs) {
+  const base = join(work, name)
+  mkdirSync(base, { recursive: true })
+  const dir = join(base, 'app')
+  const run = (...args) => spawnSync('node', [CLI, ...args], { cwd: dir, encoding: 'utf8' })
+  const created = spawnSync('node', [CLI, 'create', 'app', ...createArgs], { cwd: base, encoding: 'utf8' })
+  const checkOf = () => {
+    const r = run('check')
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message.slice(0, 160)}`))
+  return { dir, run, created: created.status === 0, checkOf, brief, file: (rel) => join(dir, rel) }
+}
+
+async function uniqueTestsSection() {
+  // Generated tests and print forms on fields that used to break them: a file field printed, unique fields in a tenants app.
+  const a = scratchApp('uniq', '--tenants')
+  ok(a.created, 'create --tenants for the generated tests')
+  const steps = [
+    a.run('add', 'entity', 'deals', 'title:text:required', 'contract:file', 'amount:money'),
+    a.run('add', 'print', 'deals', '--template', 'invoice'),
+    a.run('add', 'entity', 'members', 'name:text:required', 'email:email:unique'),
+    a.run('add', 'form', 'members', 'name', 'email', '--path', 'join'),
+    a.run('add', 'entity', 'parts', 'name:text:required', 'code:text:unique:global'),
+    a.run('add', 'report', 'byName', '--from', 'parts', '--group', 'name', '--count'),
+  ]
+  ok(steps.every((s) => s.status === 0), `add a file field with a print form, a form on a unique e-mail, a report on a unique code (${steps.map((s) => s.stderr.trim()).join(' ')})`)
+  const print = readFileSync(a.file('app/api/dealsInvoicePrint.ts'), 'utf8')
+  ok(print.includes("value: r.contract?.name ?? ''"), 'the print form shows the file field as the stored file name')
+  const c = a.checkOf()
+  const about = (rel) => c.errors.filter((e) => e.file?.includes(rel))
+  ok(!about('dealsInvoicePrint').length, `the print form of a table with a file field passes the type check (${a.brief(c)})`)
+  ok(!about('form-join').length, `the form test in a tenants app sends distinct values for a unique e-mail (${a.brief(c)})`)
+  ok(!about('byName-report').length, `the report test in a tenants app seeds distinct values for a unique code (${a.brief(c)})`)
+  ok(c.ok && c.tests?.failed === 0, `check is green with all three (${a.brief(c)})`)
 }
