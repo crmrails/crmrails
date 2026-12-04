@@ -20,7 +20,7 @@ afterAll(() => {
   globalThis.fetch = realFetch
 })
 
-const admin = as('admin')
+const admin = await as('admin')
 let n = 0
 /** A product on sale (admin creates it, then restocks). */
 async function product(priceCents: number, stock: number, name = `Thing ${++n}`) {
@@ -28,16 +28,16 @@ async function product(priceCents: number, stock: number, name = `Thing ${++n}`)
   if (stock) await admin.request('POST', `/products/${p.id}/stock`, { delta: stock, reason: 'restock' })
   return p as { id: number; slug: string; name: string }
 }
-const stockOf = (id: number) => db.select().from(products).where(eq(products.id, id)).get()!.stock
+const stockOf = async (id: number) => (await db.select().from(products).where(eq(products.id, id)))[0]!.stock
 const customer = (email = `${crypto.randomUUID()}@example.test`) => ({ name: 'Ann Lee', email, phone: '+100000', address: '1 Main St' })
 let ip = 0
 const checkout = async (json: unknown) => {
   const r = await api.request('/api/shop/checkout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(json) }, { ip: `buyer-${++ip}` })
   return { status: r.status, body: (await r.json()) as { orderUrl: string; redirectUrl: string | null; error?: string } }
 }
-const orderOf = (orderUrl: string) => {
+const orderOf = async (orderUrl: string) => {
   const token = orderUrl.split('/').pop()!
-  return db.select().from(orders).where(eq(orders.tokenHash, new Bun.CryptoHasher('sha256').update(token).digest('hex'))).get()!
+  return (await db.select().from(orders).where(eq(orders.tokenHash, new Bun.CryptoHasher('sha256').update(token).digest('hex'))))[0]!
 }
 const webhook = (provider: string, raw: string, headers: Record<string, string> = {}) =>
   api.request(`/api/shop/webhook/${provider}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: raw }, { ip: 'provider' })
@@ -48,15 +48,15 @@ describe('shop', () => {
     const tooMany = await checkout({ ...customer(), items: [{ productId: p.id, qty: 2 }] })
     expect(tooMany.status).toBe(409)
     expect(tooMany.body.error).toContain(`only 1 left of ${p.name}`)
-    expect(stockOf(p.id)).toBe(1)
+    expect(await stockOf(p.id)).toBe(1)
     const first = await checkout({ ...customer(), items: [{ productId: p.id, qty: 1, priceCents: 1 }], totalCents: 1 })
     const second = await checkout({ ...customer(), items: [{ productId: p.id, qty: 1 }] })
     expect([first.status, second.status].sort()).toEqual([200, 409])
-    expect(stockOf(p.id)).toBe(0)
-    expect(orderOf(first.body.orderUrl).totalCents).toBe(1500)
+    expect(await stockOf(p.id)).toBe(0)
+    expect((await orderOf(first.body.orderUrl)).totalCents).toBe(1500)
     const two = await product(250, 5)
     const multi = await checkout({ ...customer(), items: [{ productId: two.id, qty: 3 }] })
-    expect(orderOf(multi.body.orderUrl).totalCents).toBe(750)
+    expect((await orderOf(multi.body.orderUrl)).totalCents).toBe(750)
     await admin.request('PATCH', `/products/${two.id}`, { active: false })
     expect((await checkout({ ...customer(), items: [{ productId: two.id, qty: 1 }] })).status).toBe(400)
   })
@@ -64,10 +64,10 @@ describe('shop', () => {
   test('customers land in contacts by e-mail, whatever the letter case', async () => {
     const p = await product(100, 10)
     const email = `Mixed.${crypto.randomUUID()}@Example.test`
-    const a = orderOf((await checkout({ ...customer(email), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
-    const b = orderOf((await checkout({ ...customer(email.toUpperCase()), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
+    const a = await orderOf((await checkout({ ...customer(email), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
+    const b = await orderOf((await checkout({ ...customer(email.toUpperCase()), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
     expect(a.contactId).toBe(b.contactId)
-    expect(db.select().from(contacts).where(eq(contacts.id, a.contactId)).all().length).toBe(1)
+    expect((await db.select().from(contacts).where(eq(contacts.id, a.contactId))).length).toBe(1)
     const tab = (await admin.request('GET', `/orders?contactId=${a.contactId}`)).body
     expect(tab.map((o: { id: number }) => o.id).sort()).toEqual([a.id, b.id].sort())
   })
@@ -75,40 +75,40 @@ describe('shop', () => {
   test('stripe: a signed webhook pays once; bad or stale signatures and wrong amounts do not', async () => {
     process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test'
     const p = await product(4200, 5)
-    const order = orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
+    const order = await orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
     const event = (amount: number) => JSON.stringify({ type: 'checkout.session.completed', data: { object: { id: `cs_${order.id}`, client_reference_id: String(order.id), payment_status: 'paid', amount_total: amount, currency: order.currency.toLowerCase() } } })
     const sign = (raw: string, t = Math.floor(Date.now() / 1000), secret = 'whsec_test') => `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${raw}`).digest('hex')}`
     const wrongAmount = event(1)
     expect((await webhook('stripe', wrongAmount, { 'stripe-signature': sign(wrongAmount) })).status).toBe(200)
-    expect(db.select().from(orders).where(eq(orders.id, order.id)).get()!.status).toBe('pending_payment')
-    expect(db.select().from(activities).where(eq(activities.entityId, order.contactId)).all().some((a) => a.summary.includes('payment mismatch'))).toBe(true)
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe('pending_payment')
+    expect((await db.select().from(activities).where(eq(activities.entityId, order.contactId))).some((a) => a.summary.includes('payment mismatch'))).toBe(true)
     const raw = event(4200)
     expect((await webhook('stripe', raw, { 'stripe-signature': sign(raw, undefined, 'whsec_other') })).status).toBe(400)
     expect((await webhook('stripe', raw, { 'stripe-signature': sign(raw, Math.floor(Date.now() / 1000) - 600) })).status).toBe(400)
     expect((await webhook('stripe', raw, { 'stripe-signature': sign(raw) })).status).toBe(200)
-    const paid = db.select().from(orders).where(eq(orders.id, order.id)).get()!
+    const paid = (await db.select().from(orders).where(eq(orders.id, order.id)))[0]!
     expect(paid.status).toBe('paid')
     expect((await webhook('stripe', raw, { 'stripe-signature': sign(raw) })).status).toBe(200)
-    expect(db.select().from(orders).where(eq(orders.id, order.id)).get()!.paidAt?.getTime()).toBe(paid.paidAt!.getTime())
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.paidAt?.getTime()).toBe(paid.paidAt!.getTime())
     // Paying sends a confirmation e-mail (logged, not sent, in tests).
-    const email = db.select({ email: contacts.email }).from(contacts).where(eq(contacts.id, order.contactId)).get()!.email!
-    const mails = db.select().from(mailOutbox).where(eq(mailOutbox.to, email)).all()
+    const email = (await db.select({ email: contacts.email }).from(contacts).where(eq(contacts.id, order.contactId)))[0]!.email!
+    const mails = await db.select().from(mailOutbox).where(eq(mailOutbox.to, email))
     expect(mails.length).toBe(1)
     expect(mails[0].status).toBe('logged')
   })
 
   test('cancel returns stock; unpaid orders expire on the next shop request', async () => {
     const p = await product(100, 3)
-    const order = orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 2 }] })).body.orderUrl)
-    expect(stockOf(p.id)).toBe(1)
+    const order = await orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 2 }] })).body.orderUrl)
+    expect(await stockOf(p.id)).toBe(1)
     expect((await admin.request('PATCH', `/orders/${order.id}/status`, { status: 'cancelled' })).body.status).toBe('cancelled')
-    expect(stockOf(p.id)).toBe(3)
-    expect(db.select().from(stockMoves).where(and(eq(stockMoves.orderId, order.id), eq(stockMoves.reason, 'cancel'))).get()?.delta).toBe(2)
-    const late = orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 3 }] })).body.orderUrl)
-    db.update(orders).set({ createdAt: new Date(Date.now() - 31 * 60_000) }).where(eq(orders.id, late.id)).run()
+    expect(await stockOf(p.id)).toBe(3)
+    expect((await db.select().from(stockMoves).where(and(eq(stockMoves.orderId, order.id), eq(stockMoves.reason, 'cancel'))))[0]?.delta).toBe(2)
+    const late = await orderOf((await checkout({ ...customer(), items: [{ productId: p.id, qty: 3 }] })).body.orderUrl)
+    await db.update(orders).set({ createdAt: new Date(Date.now() - 31 * 60_000) }).where(eq(orders.id, late.id))
     await anon().request('GET', '/shop/products')
-    expect(db.select().from(orders).where(eq(orders.id, late.id)).get()!.status).toBe('cancelled')
-    expect(stockOf(p.id)).toBe(3)
+    expect((await db.select().from(orders).where(eq(orders.id, late.id)))[0]!.status).toBe('cancelled')
+    expect(await stockOf(p.id)).toBe(3)
   })
 
   test('storefront pages: title, description, canonical, JSON-LD, sitemap, escaping', async () => {
@@ -146,14 +146,14 @@ describe('shop', () => {
   })
 
   test('managers see only the orders they handle; only admins edit the catalog', async () => {
-    const a = as('manager')
-    const b = as('manager')
+    const a = await as('manager')
+    const b = await as('manager')
     const email = `${crypto.randomUUID()}@example.test`
     await a.request('POST', '/contacts', { name: 'Regular', email })
     const p = await product(700, 2)
     process.env.SHOP_ASSIGN = 'contact-owner'
     try {
-      const order = orderOf((await checkout({ ...customer(email), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
+      const order = await orderOf((await checkout({ ...customer(email), items: [{ productId: p.id, qty: 1 }] })).body.orderUrl)
       expect(order.ownerId).toBe(a.user.id)
       expect((await a.request('GET', `/orders/${order.id}`)).status).toBe(200)
       expect((await b.request('GET', `/orders/${order.id}`)).status).toBe(404)

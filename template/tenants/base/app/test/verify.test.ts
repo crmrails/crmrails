@@ -2,13 +2,13 @@
 import { afterEach, expect, setSystemTime, test } from 'bun:test'
 import { desc, eq } from 'drizzle-orm'
 import { db } from '../db/client'
-import { mailOutbox, users } from '../db/schema'
+import { authTokens, mailOutbox, users } from '../db/schema'
 import { anon } from './harness'
 
 afterEach(() => setSystemTime())
 
-function linkToken(to: string) {
-  const mail = db.select().from(mailOutbox).where(eq(mailOutbox.to, to)).orderBy(desc(mailOutbox.id)).get()
+async function linkToken(to: string) {
+  const [mail] = await db.select().from(mailOutbox).where(eq(mailOutbox.to, to)).orderBy(desc(mailOutbox.id)).limit(1)
   return mail?.text.match(/#\/verify\/([\w-]+)/)?.[1] ?? ''
 }
 
@@ -19,21 +19,21 @@ async function signUp() {
   return email
 }
 
-const verifiedAt = (email: string) => db.select({ at: users.emailVerifiedAt }).from(users).where(eq(users.email, email)).get()?.at ?? null
+const verifiedAt = async (email: string) => (await db.select({ at: users.emailVerifiedAt }).from(users).where(eq(users.email, email)))[0]?.at ?? null
 
 test('the sign-up link confirms the e-mail once; it is stored only as a hash', async () => {
   const email = await signUp()
-  expect(verifiedAt(email)).toBeNull()
-  const token = linkToken(email)
-  expect(JSON.stringify(db.$client.query('select * from auth_tokens').all())).not.toContain(token)
+  expect(await verifiedAt(email)).toBeNull()
+  const token = await linkToken(email)
+  expect(JSON.stringify(await db.select().from(authTokens))).not.toContain(token)
   expect((await anon().request('POST', '/auth/verify', { token })).status).toBe(200)
-  expect(verifiedAt(email)).not.toBeNull()
+  expect(await verifiedAt(email)).not.toBeNull()
   expect((await anon().request('POST', '/auth/verify', { token })).status).toBe(400)
 })
 
 test('the sign-up link stops working after 24 hours', async () => {
   const email = await signUp()
   setSystemTime(new Date(Date.now() + 25 * 3600_000))
-  expect((await anon().request('POST', '/auth/verify', { token: linkToken(email) })).status).toBe(400)
-  expect(verifiedAt(email)).toBeNull()
+  expect((await anon().request('POST', '/auth/verify', { token: await linkToken(email) })).status).toBe(400)
+  expect(await verifiedAt(email)).toBeNull()
 })

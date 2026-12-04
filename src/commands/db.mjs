@@ -3,6 +3,7 @@ import { join, isAbsolute } from 'node:path'
 import { createHash } from 'node:crypto'
 import { findRoot } from '../lib/project.mjs'
 import { hasBun, localBin, run } from '../lib/run.mjs'
+import { dialectOf, toPostgres } from '../lib/dialect.mjs'
 
 export const ALLOW_MARKER = '-- crmrails:allow-data-loss'
 
@@ -117,7 +118,36 @@ export function rebuildUsers(sql) {
   return out.slice(0, first) + org + out.slice(first)
 }
 
+/**
+ * The same for Postgres: org_id is added empty, existing users and invites go to one organization ("My organization",
+ * made only when there are users), then the column becomes required.
+ */
+export function addOrgPostgres(sql) {
+  let out = sql
+  const marks = []
+  for (const table of ['users', 'invites']) {
+    const alter = new RegExp(`ALTER TABLE "${table}" ADD COLUMN "org_id" integer NOT NULL;`)
+    if (!alter.test(out)) continue
+    marks.push(table)
+    out = out.replace(
+      alter,
+      [
+        `ALTER TABLE "${table}" ADD COLUMN "org_id" integer;`,
+        `UPDATE "${table}" SET "org_id" = (SELECT min("id") FROM "organizations");`,
+        `ALTER TABLE "${table}" ALTER COLUMN "org_id" SET NOT NULL;`,
+      ].join('--> statement-breakpoint\n'),
+    )
+  }
+  if (!marks.length) return out
+  const first = Math.min(...marks.map((t) => out.indexOf(`ALTER TABLE "${t}" ADD COLUMN "org_id" integer;`)))
+  const org =
+    "-- crmrails add tenants: users who exist already go to one organization, \"My organization\" (code main).\nINSERT INTO \"organizations\" (\"name\", \"slug\", \"created_at\") SELECT 'My organization', 'main', now() WHERE EXISTS (SELECT 1 FROM \"users\");--> statement-breakpoint\n"
+  return out.slice(0, first) + org + out.slice(first)
+}
+
 export function generateMigration(root, { allowDataLoss = false } = {}) {
+  // A Postgres app: table definitions a generator just wrote in SQLite's words become Postgres ones first.
+  convertSchema(root)
   const sqlFiles = () => (existsSync(join(root, 'drizzle')) ? readdirSync(join(root, 'drizzle')).filter((f) => f.endsWith('.sql')) : [])
   const before = sqlFiles()
   const r = run(localBin(root, 'drizzle-kit'), ['generate'], { cwd: root })
@@ -130,7 +160,8 @@ export function generateMigration(root, { allowDataLoss = false } = {}) {
   for (const f of created) {
     const path = join(root, 'drizzle', f)
     const sql = readFileSync(path, 'utf8')
-    if (rebuildUsers(sql) !== sql) writeFileSync(path, rebuildUsers(sql))
+    const fixed = dialectOf(root) === 'postgres' ? addOrgPostgres(sql) : rebuildUsers(sql)
+    if (fixed !== sql) writeFileSync(path, fixed)
   }
 
   const required = created.flatMap((f) => requiredColumnWithoutDefault(readFileSync(join(root, 'drizzle', f), 'utf8')))
@@ -164,8 +195,20 @@ export function generateMigration(root, { allowDataLoss = false } = {}) {
   return { ok: true, created, message: `created ${created.join(', ')}${lossy.length ? ' (deletes data — approved)' : ''}; applied automatically on next start` }
 }
 
+/** In a Postgres app, every app/db file through toPostgres (no change to files written for Postgres already). */
+export function convertSchema(root) {
+  if (dialectOf(root) !== 'postgres') return
+  const dir = join(root, 'app', 'db')
+  for (const f of existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.ts')) : []) {
+    const text = readFileSync(join(dir, f), 'utf8')
+    const pg = toPostgres(text)
+    if (pg !== text) writeFileSync(join(dir, f), pg)
+  }
+}
+
 /** Hashes of the migrations recorded in the app's database (data.db), or null when there is no database. */
 function appliedHashes(root) {
+  if (dialectOf(root) === 'postgres') return appliedHashesPostgres(root)
   const path = process.env.DATABASE_PATH && process.env.DATABASE_PATH !== ':memory:' ? process.env.DATABASE_PATH : 'data.db'
   const full = isAbsolute(path) ? path : join(root, path)
   if (!existsSync(full)) return null
@@ -175,6 +218,26 @@ function appliedHashes(root) {
     "let rows = []; try { rows = d.query('SELECT hash FROM __drizzle_migrations').all().map((r) => r.hash) } catch {}; console.log(JSON.stringify(rows))"
   const r = run('bun', ['-e', script, full], { cwd: root })
   if (r.status !== 0) throw new Error(`cannot read ${path}: ${(r.stderr || r.stdout).trim().split('\n').pop()}`)
+  return JSON.parse(r.stdout.trim().split('\n').pop() || '[]')
+}
+
+/** The DATABASE_URL the app uses here: the environment, else .env, else its default (a PGlite folder). */
+export function databaseUrl(root) {
+  if (process.env.DATABASE_URL) return process.env.DATABASE_URL
+  const env = existsSync(join(root, '.env')) ? readFileSync(join(root, '.env'), 'utf8') : ''
+  return env.match(/^DATABASE_URL=(.+)$/m)?.[1].trim() ?? 'pglite:./data.pglite'
+}
+
+/** appliedHashes of a Postgres app, read through its own app/db/client.ts (Bun reads .env). */
+function appliedHashesPostgres(root) {
+  const url = databaseUrl(root)
+  if (url.startsWith('pglite:') && (url === 'pglite:memory' || !existsSync(join(root, url.slice('pglite:'.length))))) return null
+  if (!hasBun()) throw new Error('cannot read the database without bun; install bun or remove the migration by hand')
+  const script =
+    "const { db, closeDb } = await import(process.cwd() + '/app/db/client.ts'); const { sql } = await import('drizzle-orm');" +
+    'let rows = []; try { rows = (await db.execute(sql`SELECT hash FROM drizzle.__drizzle_migrations`)).rows.map((r) => r.hash) } catch {}; await closeDb(); console.log(JSON.stringify(rows))'
+  const r = run('bun', ['-e', script], { cwd: root })
+  if (r.status !== 0) throw new Error(`cannot read the database: ${(r.stderr || r.stdout).trim().split('\n').pop()}`)
   return JSON.parse(r.stdout.trim().split('\n').pop() || '[]')
 }
 

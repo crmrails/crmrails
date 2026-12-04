@@ -523,15 +523,15 @@ export function helperCommon(N) {
   const rk = R.key
   const rS = words(R.singular)
   const own = N.userKey
-    ? `export function ownRows(user: SessionUser): number[] | null {
+    ? `export async function ownRows(user: SessionUser): Promise<number[] | null> {
   if (user.role === 'admin') return null
-  const mine = db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.${N.userKey}, user.id)).all()
+  const mine = await db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.${N.userKey}, user.id))
   return mine.length ? mine.map((r) => r.id) : null
 }`
-    : `export function ownRows(user: SessionUser): number[] | null {
+    : `export async function ownRows(user: SessionUser): Promise<number[] | null> {
   // ${pascal(words(R.table))} have no link to accounts: everyone signed in works on every one. With a user:ref:users field on ${R.table}:
   //   if (user.role === 'admin') return null
-  //   const mine = db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.userId, user.id)).all()
+  //   const mine = await db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.userId, user.id))
   //   return mine.length ? mine.map((r) => r.id) : null
   return null
 }`
@@ -543,48 +543,47 @@ export function helperCommon(N) {
 ${own}
 
 /** 404 unless ${rS} \`id\` exists and \`user\` works on it (ownRows). */
-export function assertWorksOn(user: SessionUser, id: number) {
-  assert${pascal(R.singular)}(id)
-  const own = ownRows(user)
+export async function assertWorksOn(user: SessionUser, id: number) {
+  await assert${pascal(R.singular)}(id)
+  const own = await ownRows(user)
   if (own && !own.includes(id)) notFound('${rS}')
 }
 
 /** 403 unless \`user\` may change the ${N.days ? '' : 'hours and '}days off of ${rS} \`id\`: an admin, or the ${rS} themself. */
-export function assertMaySetWeek(user: SessionUser, id: number) {
-  assert${pascal(R.singular)}(id)
-  if (user.role !== 'admin' && !ownRows(user)?.includes(id)) throw new HTTPException(403, { message: 'only an admin or the person themself changes this schedule' })
+export async function assertMaySetWeek(user: SessionUser, id: number) {
+  await assert${pascal(R.singular)}(id)
+  if (user.role !== 'admin' && !(await ownRows(user))?.includes(id)) throw new HTTPException(403, { message: 'only an admin or the person themself changes this schedule' })
 }
 
 /** Days off of ${rS} \`id\` from \`from\` to \`to\` (local dates, both included). */
-export function daysOff(id: number, from: string, to: string): Set<string> {
-  const rows = db
+export async function daysOff(id: number, from: string, to: string): Promise<Set<string>> {
+  const rows = await db
     .select({ date: ${OFF}.date })
     .from(${OFF})
     .where(and(eq(${OFF}.${rk}, id), gte(${OFF}.date, from), lte(${OFF}.date, to)))
-    .all()
   return new Set(rows.map((r) => r.date))
 }
 
 /** A new private link to booking \`id\` for its client (/#/${N.path}/visit/<token>); only the token's hash is stored. */
-export function issueLink(id: number): string {
+export async function issueLink(id: number): Promise<string> {
   const { token, tokenHash } = newToken()
-  db.update(${B}).set({ tokenHash }).where(eq(${B}.id, id)).run()
+  await db.update(${B}).set({ tokenHash }).where(eq(${B}.id, id))
   return appLink(\`/${N.path}/visit/\${token}\`)
 }
 
 /** The booking a private link points at; 404 for a token nobody has. */
-export function byLink(token: string) {
-  const row = db.select().from(${B}).where(eq(${B}.tokenHash, hashToken(token))).get()
+export async function byLink(token: string) {
+  const [row] = await db.select().from(${B}).where(eq(${B}.tokenHash, hashToken(token)))
   if (!row) notFound('booking')
   return row
 }
 
 /** The confirmation e-mail with the private link, through the outbox (app/api/_mail.ts); nothing without an address. */
-export function sendConfirmation(row: { clientEmail: string | null; startsAt: Date; endsAt: Date }, link: string) {
+export async function sendConfirmation(row: { clientEmail: string | null; startsAt: Date; endsAt: Date }, link: string) {
   if (!row.clientEmail) return
   const when = ${N.days ? `\`\${localDate(row.startsAt)} – \${addDays(localDate(row.endsAt), -1)}\`` : `\`\${localDate(row.startsAt)} \${localTime(row.startsAt)}\``}
   const subject = t('Your booking: {when}', { when })
-  sendMail({ to: row.clientEmail, subject, text: [subject, t('To cancel or move it, open this link: {link}', { link })].join('\\n\\n') })
+  await sendMail({ to: row.clientEmail, subject, text: [subject, t('To cancel or move it, open this link: {link}', { link })].join('\\n\\n') })
 }
 
 /** A booking without its link hash, as staff and clients see it. */
@@ -608,21 +607,21 @@ function helperFile(N, opts) {
     ? cap.n
       ? `
 /** Seats ${N.aR} has at one time${S ? ` for a ${'service'}` : ''}: CAPACITY. */
-export function capacityOf(id: number${S ? ', serviceId: number' : ''}): number {
+export async function capacityOf(id: number${S ? ', serviceId: number' : ''}): Promise<number> {
   return CAPACITY
 }
 `
       : cap.on === 'R'
         ? `
 /** Seats ${rS} \`id\` has at one time: its ${cap.key}. */
-export function capacityOf(id: number${S ? ', serviceId: number' : ''}): number {
-  return db.select({ n: ${R.table}.${cap.key} }).from(${R.table}).where(eq(${R.table}.id, id)).get()?.n ?? 0
+export async function capacityOf(id: number${S ? ', serviceId: number' : ''}): Promise<number> {
+  return (await db.select({ n: ${R.table}.${cap.key} }).from(${R.table}).where(eq(${R.table}.id, id)))[0]?.n ?? 0
 }
 `
         : `
 /** Seats at one time for ${words(S.singular)} \`serviceId\`: its ${cap.key}. */
-export function capacityOf(id: number, serviceId: number): number {
-  return db.select({ n: ${S.table}.${cap.key} }).from(${S.table}).where(eq(${S.table}.id, serviceId)).get()?.n ?? 0
+export async function capacityOf(id: number, serviceId: number): Promise<number> {
+  return (await db.select({ n: ${S.table}.${cap.key} }).from(${S.table}).where(eq(${S.table}.id, serviceId)))[0]?.n ?? 0
 }
 `
     : ''
@@ -652,50 +651,51 @@ export type Slot = { startsAt: string; time: string${cap ? '; left: number' : ''
 const MINUTE = 60_000
 
 /** 404 unless ${rS} \`id\` exists. */
-export function assert${pascal(R.singular)}(id: number) {
-  if (!db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.id, id)).get()) notFound('${rS}')
+export async function assert${pascal(R.singular)}(id: number) {
+  if (!(await db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.id, id))).length) notFound('${rS}')
 }
 ${
   S
     ? `
 /** Minutes service \`id\` takes; 404 when there is none. */
-export function minutesOf(id: number): number {
-  const row = db.select({ minutes: ${S.table}.${S.minutes} }).from(${S.table}).where(eq(${S.table}.id, id)).get()
+export async function minutesOf(id: number): Promise<number> {
+  const [row] = await db.select({ minutes: ${S.table}.${S.minutes} }).from(${S.table}).where(eq(${S.table}.id, id))
   if (!row) notFound('${words(S.singular)}')
   return Math.max(row.minutes, 1)
 }
 
 /** ${pascal(words(S.table))} ${rS} \`id\` does: its rows in ${LINK}; null = every one (none set). */
-export function ${S.table}Of(id: number): number[] | null {
-  const rows = db.select({ id: ${LINK}.${sk} }).from(${LINK}).where(eq(${LINK}.${rk}, id)).all()
+export async function ${S.table}Of(id: number): Promise<number[] | null> {
+  const rows = await db.select({ id: ${LINK}.${sk} }).from(${LINK}).where(eq(${LINK}.${rk}, id))
   return rows.length ? rows.map((r) => r.id) : null
 }
 `
     : ''
 }
 /** ${pascal(words(R.table))} in id order${S ? ` that do ${words(S.singular)} \`serviceId\`` : ''}: the line "anyone free" picks from. */
-export function whoDoes(${S ? 'serviceId: number' : ''}): number[] {
-  const all = db.select({ id: ${R.table}.id }).from(${R.table}).orderBy(asc(${R.table}.id)).all().map((r) => r.id)
-  return ${S ? `all.filter((id) => ${S.table}Of(id)?.includes(serviceId) ?? true)` : 'all'}
+export async function whoDoes(${S ? 'serviceId: number' : ''}): Promise<number[]> {
+  const all = (await db.select({ id: ${R.table}.id }).from(${R.table}).orderBy(asc(${R.table}.id))).map((r) => r.id)
+  ${S ? `const out: number[] = []
+  for (const id of all) if ((await ${S.table}Of(id))?.includes(serviceId) ?? true) out.push(id)
+  return out` : 'return all'}
 }
 ${capOf}${helperCommon(N)}
 /** The week of ${rS} \`id\`: its rows in ${H}, or DEFAULT_HOURS when it has none. */
-export function hoursOf(id: number): Shift[] {
-  const own = db
+export async function hoursOf(id: number): Promise<Shift[]> {
+  const own = await db
     .select({ weekday: ${H}.weekday, opens: ${H}.opens, closes: ${H}.closes })
     .from(${H})
     .where(eq(${H}.${rk}, id))
     .orderBy(asc(${H}.weekday), asc(${H}.opens))
-    .all()
   return own.length ? own : DEFAULT_HOURS
 }
 
 /** Stretches of work of ${rS} \`id\` that touch local day \`date\`, the one that began the evening before included; none start on a day off. */
-export function shiftsOn(id: number, date: string): { from: Date; to: Date }[] {
+export async function shiftsOn(id: number, date: string): Promise<{ from: Date; to: Date }[]> {
   const dayStart = zonedTime(date, 0).getTime()
   const dayEnd = zonedTime(addDays(date, 1), 0).getTime()
-  const week = hoursOf(id)
-  const off = daysOff(id, addDays(date, -1), date)
+  const week = await hoursOf(id)
+  const off = await daysOff(id, addDays(date, -1), date)
   const out: { from: Date; to: Date }[] = []
   for (const day of [addDays(date, -1), date]) {
     if (off.has(day)) continue
@@ -722,24 +722,23 @@ function taken(id: number, from: Date, to: Date, exceptId?: number) {
         exceptId === undefined ? undefined : ne(${B}.id, exceptId),
       ),
     )
-    .all()
 }
 
 /**
  * Free start times of ${rS} \`id\` on local day \`date\` for a visit of \`minutes\`: on the grid, inside working hours, not in the
  * past, and ${cap ? `with \`seats\` left of \`capacity\` (every booking that overlaps the visit counts)` : 'not overlapping a booking'}. Times only — nothing about who booked the others.
  */
-export function ${N.free}(
+export async function ${N.free}(
   id: number,
   date: string,
   minutes: number,
   { capacity = 1, seats = 1, exceptId, now = new Date() }: { capacity?: number; seats?: number; exceptId?: number; now?: Date } = {},
-): Slot[] {
+): Promise<Slot[]> {
   const dayStart = zonedTime(date, 0).getTime()
   const dayEnd = zonedTime(addDays(date, 1), 0).getTime()
   const found = new Map<number, Slot>()
-  for (const shift of shiftsOn(id, date)) {
-    const busy = taken(id, shift.from, shift.to, exceptId)
+  for (const shift of await shiftsOn(id, date)) {
+    const busy = await taken(id, shift.from, shift.to, exceptId)
     for (let at = shift.from.getTime(); at + minutes * MINUTE <= shift.to.getTime(); at += SLOT_MINUTES * MINUTE) {
       if (at < dayStart || at >= dayEnd || at < now.getTime()) continue
       const end = at + minutes * MINUTE
@@ -752,10 +751,10 @@ export function ${N.free}(
 }
 
 /** Free start times of anyone${S ? ' who does the service' : ''}: each time once${cap ? ', with the most seats left' : ''}. */
-export function anyFreeSlots(date: string, ${S ? 'serviceId: number, ' : ''}seats = 1): Slot[] {
+export async function anyFreeSlots(date: string, ${S ? 'serviceId: number, ' : ''}seats = 1): Promise<Slot[]> {
   const found = new Map<string, Slot>()
-  for (const id of whoDoes(${S ? 'serviceId' : ''})) {
-    for (const slot of ${N.free}(id, date, ${S ? 'minutesOf(serviceId)' : 'SLOT_MINUTES'}, { ${cap ? `capacity: capacityOf(id${S ? ', serviceId' : ''}), ` : ''}seats })) {
+  for (const id of await whoDoes(${S ? 'serviceId' : ''})) {
+    for (const slot of await ${N.free}(id, date, ${S ? 'await minutesOf(serviceId)' : 'SLOT_MINUTES'}, { ${cap ? `capacity: await capacityOf(id${S ? ', serviceId' : ''}), ` : ''}seats })) {
       const had = found.get(slot.startsAt)
       if (!had${cap ? ' || had.left < slot.left' : ''}) found.set(slot.startsAt, slot)
     }
@@ -766,63 +765,66 @@ export function anyFreeSlots(date: string, ${S ? 'serviceId: number, ' : ''}seat
 type Values = Omit<typeof ${B}.$inferInsert, 'endsAt' | '${rk}'> & { ${rk}?: number }
 
 /**
- * Adds a booking (or, with \`id\`, changes that one) in one IMMEDIATE transaction: the check of the time${cap ? ' and the seats' : ''} and the write
- * cannot be split by another request or process, so two visitors racing for the last ${cap ? 'seat' : 'slot'} get 200 and 409.
+ * Adds a booking (or, with \`id\`, changes that one) in one transaction that takes the write lock first (app/db/client.ts): the check
+ * of the time${cap ? ' and the seats' : ''} and the write cannot be split by another request, process or server, so two visitors racing for the last ${cap ? 'seat' : 'slot'} get 200 and 409.
  * Without ${rk} it books anyone${S ? ' who does the service' : ''} free at that time (the first in id order).
  * onlyFreeSlots (visitors): the time must be one of ${N.free}(); staff may book any time that does not ${cap ? 'overbook' : 'overlap'}.
  */
-export function ${N.save}(values: Values, { onlyFreeSlots = false, id }: { onlyFreeSlots?: boolean; id?: number } = {}) {
-  return db.transaction(
-    (tx) => {
-      const minutes = ${S ? `minutesOf(values.${sk})` : 'SLOT_MINUTES'}
-      const endsAt = new Date(values.startsAt.getTime() + minutes * MINUTE)
-${cap ? '      const seats = values.seats ?? 1\n' : ''}      if (values.${rk} !== undefined) {
-        assert${pascal(R.singular)}(values.${rk})
-${S ? `        if (!(${S.table}Of(values.${rk})?.includes(values.${sk}) ?? true)) throw new HTTPException(409, { message: 'this one does not do the chosen service' })\n` : ''}      }
-      const date = localDate(values.startsAt)
-      const today = localDate(new Date())
-      /** Why ${rS} \`rid\` cannot take this booking; null when it can. */
-      const refusal = (rid: number): string | null => {
-        if (values.status === 'cancelled') return null
-${cap ? `        const capacity = capacityOf${capArgs}\n` : ''}        if (onlyFreeSlots) {
-          const open = date >= today && date <= addDays(today, DAYS_AHEAD) && ${N.free}(rid, date, minutes, { ${cap ? 'capacity, seats, ' : ''}exceptId: id }).some((s) => s.startsAt === values.startsAt.toISOString())
-          return open ? null : 'this time is not free'
-        }
-        const busy = taken(rid, values.startsAt, endsAt, id)
-        ${cap ? `return busy.reduce((n, b) => n + b.seats, 0) + seats > capacity ? 'not enough seats left at this time' : null` : `return busy.length ? 'this time is already taken' : null`}
+export async function ${N.save}(values: Values, { onlyFreeSlots = false, id }: { onlyFreeSlots?: boolean; id?: number } = {}) {
+  return db.transaction(async (tx) => {
+    const minutes = ${S ? `await minutesOf(values.${sk})` : 'SLOT_MINUTES'}
+    const endsAt = new Date(values.startsAt.getTime() + minutes * MINUTE)
+${cap ? '    const seats = values.seats ?? 1\n' : ''}    if (values.${rk} !== undefined) {
+      await assert${pascal(R.singular)}(values.${rk})
+${S ? `      if (!((await ${S.table}Of(values.${rk}))?.includes(values.${sk}) ?? true)) throw new HTTPException(409, { message: 'this one does not do the chosen service' })\n` : ''}    }
+    const date = localDate(values.startsAt)
+    const today = localDate(new Date())
+    /** Why ${rS} \`rid\` cannot take this booking; null when it can. */
+    const refusal = async (rid: number): Promise<string | null> => {
+      if (values.status === 'cancelled') return null
+${cap ? `      const capacity = await capacityOf${capArgs}\n` : ''}      if (onlyFreeSlots) {
+        const open = date >= today && date <= addDays(today, DAYS_AHEAD) && (await ${N.free}(rid, date, minutes, { ${cap ? 'capacity, seats, ' : ''}exceptId: id })).some((s) => s.startsAt === values.startsAt.toISOString())
+        return open ? null : 'this time is not free'
       }
-      const line = values.${rk} !== undefined ? [values.${rk}] : whoDoes(${S ? `values.${sk}` : ''})
-      const chosen = line.find((rid) => refusal(rid) === null)
-      if (chosen === undefined) throw new HTTPException(409, { message: line.length === 1 ? (refusal(line[0]) ?? 'this time is not free') : 'nobody is free at this time' })
-      const row = { ...values, ${rk}: chosen, endsAt }
-      if (id === undefined) return tx.insert(${B}).values(row).returning().get()
-      return tx.update(${B}).set(row).where(eq(${B}.id, id)).returning().get()
-    },
-    { behavior: 'immediate' },
-  )
+      const busy = await taken(rid, values.startsAt, endsAt, id)
+      ${cap ? `return busy.reduce((n, b) => n + b.seats, 0) + seats > capacity ? 'not enough seats left at this time' : null` : `return busy.length ? 'this time is already taken' : null`}
+    }
+    const line = values.${rk} !== undefined ? [values.${rk}] : await whoDoes(${S ? `values.${sk}` : ''})
+    let chosen: number | undefined
+    for (const rid of line) {
+      if ((await refusal(rid)) !== null) continue
+      chosen = rid
+      break
+    }
+    if (chosen === undefined) throw new HTTPException(409, { message: line.length === 1 ? ((await refusal(line[0])) ?? 'this time is not free') : 'nobody is free at this time' })
+    const row = { ...values, ${rk}: chosen, endsAt }
+    const [saved] = id === undefined ? await tx.insert(${B}).values(row).returning() : await tx.update(${B}).set(row).where(eq(${B}.id, id)).returning()
+    return saved
+  })
 }
 
 /**
  * One local day for the staff schedule: the ${words(R.table)} (only those in \`only\` when it is set), the day's bookings, and grid rows with,
  * per ${rS}, ${cap ? 'the ids of the bookings at that time ([] = free)' : "a booking id, 'free'"} or null (not working).
  */
-export function dayOf(date: string, only: number[] | null = null) {
+export async function dayOf(date: string, only: number[] | null = null) {
   const from = zonedTime(date, 0)
   const to = zonedTime(addDays(date, 1), 0)
-  const people = db
-    .select({ id: ${R.table}.id, name: ${R.table}.${R.label} })
-    .from(${R.table})
-    .orderBy(asc(${R.table}.id))
-    .all()
-    .filter((p) => !only || only.includes(p.id))
-  const rows = db
-    .select()
-    .from(${B})
-    .where(and(lt(${B}.startsAt, to), gt(${B}.endsAt, from)))
-    .orderBy(asc(${B}.startsAt))
-    .all()
-    .filter((r) => !only || only.includes(r.${rk}))
-  const shifts = new Map(people.map((p) => [p.id, shiftsOn(p.id, date)]))
+  const people = (
+    await db
+      .select({ id: ${R.table}.id, name: ${R.table}.${R.label} })
+      .from(${R.table})
+      .orderBy(asc(${R.table}.id))
+  ).filter((p) => !only || only.includes(p.id))
+  const rows = (
+    await db
+      .select()
+      .from(${B})
+      .where(and(lt(${B}.startsAt, to), gt(${B}.endsAt, from)))
+      .orderBy(asc(${B}.startsAt))
+  ).filter((r) => !only || only.includes(r.${rk}))
+  const shifts = new Map<number, { from: Date; to: Date }[]>()
+  for (const p of people) shifts.set(p.id, await shiftsOn(p.id, date))
   const times = new Set<number>()
   for (const list of shifts.values()) {
     for (const s of list) for (let at = s.from.getTime(); at < s.to.getTime(); at += SLOT_MINUTES * MINUTE) if (at >= from.getTime() && at < to.getTime()) times.add(at)
@@ -857,23 +859,23 @@ export function daysOffRoutes(N) {
   const { R, OFF } = N
   const rk = R.key
   return `  // Days off of one ${words(R.singular)} from today on; PUT replaces them (past days stay as they were)
-  .get('/days-off/:${rk}', (c) => {
+  .get('/days-off/:${rk}', async (c) => {
     const id = Number(c.req.param('${rk}'))
-    assertWorksOn(c.get('user'), id)
-    const rows = db.select({ date: ${OFF}.date }).from(${OFF}).where(and(eq(${OFF}.${rk}, id), gte(${OFF}.date, localDate(new Date())))).orderBy(asc(${OFF}.date)).all()
+    await assertWorksOn(c.get('user'), id)
+    const rows = await db.select({ date: ${OFF}.date }).from(${OFF}).where(and(eq(${OFF}.${rk}, id), gte(${OFF}.date, localDate(new Date())))).orderBy(asc(${OFF}.date))
     return c.json({ dates: rows.map((r) => r.date) })
   })
-  .put('/days-off/:${rk}', body(z.object({ dates: z.array(date).max(366) })), (c) => {
+  .put('/days-off/:${rk}', body(z.object({ dates: z.array(date).max(366) })), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('${rk}'))
-    assertMaySetWeek(user, id)
+    await assertMaySetWeek(user, id)
     const today = localDate(new Date())
     const dates = [...new Set(c.req.valid('json').dates)].filter((d) => d >= today)
-    db.transaction((tx) => {
-      tx.delete(${OFF}).where(and(eq(${OFF}.${rk}, id), gte(${OFF}.date, today))).run()
-      if (dates.length) tx.insert(${OFF}).values(dates.map((d) => ({ ${rk}: id, date: d }))).run()
+    await db.transaction(async (tx) => {
+      await tx.delete(${OFF}).where(and(eq(${OFF}.${rk}, id), gte(${OFF}.date, today)))
+      if (dates.length) await tx.insert(${OFF}).values(dates.map((d) => ({ ${rk}: id, date: d })))
     })
-    logActivity(user, '${R.singular}', id, 'updated', \`days off: \${dates.join(', ') || 'none'}\`)
+    await logActivity(user, '${R.singular}', id, 'updated', \`days off: \${dates.join(', ') || 'none'}\`)
     return c.json({ ok: true, dates })
   })`
 }
@@ -885,7 +887,7 @@ function staffApi(N) {
   const rS = words(R.singular)
   const rk = R.key
   const sk = S?.key
-  const minutes = S ? `minutesOf(q.${sk})` : 'SLOT_MINUTES'
+  const minutes = S ? `await minutesOf(q.${sk})` : 'SLOT_MINUTES'
   const helpers = ['DAYS_AHEAD', 'DEFAULT_HOURS', 'SLOT_MINUTES', 'assertMaySetWeek', 'assertWorksOn', ...(cap ? ['capacityOf'] : []), 'dayOf', N.free, 'issueLink', ...(S ? ['minutesOf'] : []), 'ownRows', N.save, 'sendConfirmation', 'shown']
   return `// ${pascal(words(B))}: the staff side, generated by \`crmrails add booking\`. Rules live in app/api/${N.helper}.ts.
 // A front desk: everyone signed in reads and changes every booking (app/db/${B}.ts is marked crmrails:team-edit)${N.userKey ? `,
@@ -920,108 +922,108 @@ ${S ? `  ${sk}: z.number().int(),\n` : ''}${cap ? '  seats: z.number().int().min
 const summary = (r: { clientName: string; startsAt: Date }) => \`\${r.clientName}, \${localDate(r.startsAt)} \${localTime(r.startsAt)}\`
 
 /** The booking \`id\` if \`user\` works on its ${rS}; 404 otherwise. */
-function bookingFor(user: Env['Variables']['user'], id: number) {
-  const row = db.select().from(${B}).where(eq(${B}.id, id)).get()
+async function bookingFor(user: Env['Variables']['user'], id: number) {
+  const [row] = await db.select().from(${B}).where(eq(${B}.id, id))
   if (!row) notFound('booking')
-  assertWorksOn(user, row.${rk})
+  await assertWorksOn(user, row.${rk})
   return row
 }
 
 export const ${N.routes} = new Hono<Env>()
   .use('*', requireUser)
   // ?date=2026-05-01 (local to APP_TZ; today when left out): the grid of every ${rS} the user works on (mine: null = all), the day's bookings${S ? `, the ${words(S.table)}` : ''}
-  .get('/', query(z.object({ date: date.optional() })), (c) => {
-    const mine = ownRows(c.get('user'))
-    const day = dayOf(c.req.valid('query').date ?? localDate(new Date()), mine)
-    return c.json({ ...day, mine, tz: appTz(), slotMinutes: SLOT_MINUTES, daysAhead: DAYS_AHEAD${S ? `, ${S.table}: db.select({ id: ${S.table}.id, name: ${S.table}.${S.label}, minutes: ${S.table}.${S.minutes} }).from(${S.table}).orderBy(asc(${S.table}.id)).all()` : ''} })
+  .get('/', query(z.object({ date: date.optional() })), async (c) => {
+    const mine = await ownRows(c.get('user'))
+    const day = await dayOf(c.req.valid('query').date ?? localDate(new Date()), mine)
+    return c.json({ ...day, mine, tz: appTz(), slotMinutes: SLOT_MINUTES, daysAhead: DAYS_AHEAD${S ? `, ${S.table}: await db.select({ id: ${S.table}.id, name: ${S.table}.${S.label}, minutes: ${S.table}.${S.minutes} }).from(${S.table}).orderBy(asc(${S.table}.id))` : ''} })
   })
-  .get('/slots', query(z.object({ date, ${rk}: z.coerce.number().int()${S ? `, ${sk}: z.coerce.number().int()` : ''}${cap ? ', seats: z.coerce.number().int().min(1).optional()' : ''} })), (c) => {
+  .get('/slots', query(z.object({ date, ${rk}: z.coerce.number().int()${S ? `, ${sk}: z.coerce.number().int()` : ''}${cap ? ', seats: z.coerce.number().int().min(1).optional()' : ''} })), async (c) => {
     const q = c.req.valid('query')
-    assertWorksOn(c.get('user'), q.${rk})
-    return c.json(${N.free}(q.${rk}, q.date, ${minutes}${cap ? `, { capacity: capacityOf(q.${rk}${S ? `, q.${sk}` : ''}), seats: q.seats }` : ''}))
+    await assertWorksOn(c.get('user'), q.${rk})
+    return c.json(await ${N.free}(q.${rk}, q.date, ${minutes}${cap ? `, { capacity: await capacityOf(q.${rk}${S ? `, q.${sk}` : ''}), seats: q.seats }` : ''}))
   })
   // The week of one ${rS} as 'HH:MM' (own: false = DEFAULT_HOURS); closes before opens = past midnight
-  .get('/hours/:${rk}', (c) => {
+  .get('/hours/:${rk}', async (c) => {
     const id = Number(c.req.param('${rk}'))
-    assertWorksOn(c.get('user'), id)
-    const own = db.select().from(${H}).where(eq(${H}.${rk}, id)).orderBy(asc(${H}.weekday), asc(${H}.opens)).all()
+    await assertWorksOn(c.get('user'), id)
+    const own = await db.select().from(${H}).where(eq(${H}.${rk}, id)).orderBy(asc(${H}.weekday), asc(${H}.opens))
     return c.json({ own: own.length > 0, hours: (own.length ? own : DEFAULT_HOURS).map((h) => ({ weekday: h.weekday, opens: hhmm(h.opens), closes: hhmm(h.closes) })) })
   })
   // Replaces the whole week of a ${rS} (an admin, or the ${rS} themself); [] goes back to DEFAULT_HOURS. Existing bookings stay as they are.
-  .put('/hours/:${rk}', body(z.object({ hours: z.array(z.object({ weekday: z.number().int().min(1).max(7), opens: clock, closes: clock })).max(50) })), (c) => {
+  .put('/hours/:${rk}', body(z.object({ hours: z.array(z.object({ weekday: z.number().int().min(1).max(7), opens: clock, closes: clock })).max(50) })), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('${rk}'))
-    assertMaySetWeek(user, id)
+    await assertMaySetWeek(user, id)
     const rows = c.req.valid('json').hours.map((h) => {
       const opens = minutes(h.opens)
       const closes = minutes(h.closes) <= opens ? minutes(h.closes) + 1440 : minutes(h.closes)
       return { ${rk}: id, weekday: h.weekday, opens, closes }
     })
-    db.transaction((tx) => {
-      tx.delete(${H}).where(eq(${H}.${rk}, id)).run()
-      if (rows.length) tx.insert(${H}).values(rows).run()
+    await db.transaction(async (tx) => {
+      await tx.delete(${H}).where(eq(${H}.${rk}, id))
+      if (rows.length) await tx.insert(${H}).values(rows)
     })
-    logActivity(user, '${R.singular}', id, 'updated', rows.length ? \`working hours: \${rows.length}\` : 'working hours: default')
+    await logActivity(user, '${R.singular}', id, 'updated', rows.length ? \`working hours: \${rows.length}\` : 'working hours: default')
     return c.json({ ok: true })
   })
 ${daysOffRoutes(N)}
 ${
   S
     ? `  // Which ${words(S.table)} one ${rS} does (null = all of them, nothing set); PUT (admins) replaces the list, [] = all again
-  .get('/${S.table}/:${rk}', (c) => {
+  .get('/${S.table}/:${rk}', async (c) => {
     const id = Number(c.req.param('${rk}'))
-    assertWorksOn(c.get('user'), id)
-    const rows = db.select({ id: ${LINK}.${sk} }).from(${LINK}).where(eq(${LINK}.${rk}, id)).all()
+    await assertWorksOn(c.get('user'), id)
+    const rows = await db.select({ id: ${LINK}.${sk} }).from(${LINK}).where(eq(${LINK}.${rk}, id))
     return c.json({ ${sk}s: rows.length ? rows.map((r) => r.id) : null })
   })
-  .put('/${S.table}/:${rk}', requireRole('admin'), body(z.object({ ${sk}s: z.array(z.number().int()).max(1000) })), (c) => {
+  .put('/${S.table}/:${rk}', requireRole('admin'), body(z.object({ ${sk}s: z.array(z.number().int()).max(1000) })), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('${rk}'))
-    assertWorksOn(user, id)
-    const known = new Set(db.select({ id: ${S.table}.id }).from(${S.table}).all().map((s) => s.id))
+    await assertWorksOn(user, id)
+    const known = new Set((await db.select({ id: ${S.table}.id }).from(${S.table})).map((s) => s.id))
     const ids = [...new Set(c.req.valid('json').${sk}s)].filter((s) => known.has(s))
-    db.transaction((tx) => {
-      tx.delete(${LINK}).where(eq(${LINK}.${rk}, id)).run()
-      if (ids.length) tx.insert(${LINK}).values(ids.map((s) => ({ ${rk}: id, ${sk}: s }))).run()
+    await db.transaction(async (tx) => {
+      await tx.delete(${LINK}).where(eq(${LINK}.${rk}, id))
+      if (ids.length) await tx.insert(${LINK}).values(ids.map((s) => ({ ${rk}: id, ${sk}: s })))
     })
-    logActivity(user, '${R.singular}', id, 'updated', \`${words(S.table)}: \${ids.length || 'all'}\`)
+    await logActivity(user, '${R.singular}', id, 'updated', \`${words(S.table)}: \${ids.length || 'all'}\`)
     return c.json({ ok: true, ${sk}s: ids.length ? ids : null })
   })
 `
     : ''
-}  .get('/:id', (c) => c.json(shown(bookingFor(c.get('user'), Number(c.req.param('id'))))))
+}  .get('/:id', async (c) => c.json(shown(await bookingFor(c.get('user'), Number(c.req.param('id'))))))
   // Answers the booking and the client's private link (to send them; the e-mail goes by itself when clientEmail is set)
-  .post('/', body(input), (c) => {
+  .post('/', body(input), async (c) => {
     const user = c.get('user')
     const data = c.req.valid('json')
-    assertWorksOn(user, data.${rk})
-    const row = ${N.save}({ ...data, clientEmail: data.clientEmail || null, createdBy: user.id })
-    const link = issueLink(row.id)
-    sendConfirmation(row, link)
-    logActivity(user, '${N.b}', row.id, 'created', summary(row))
+    await assertWorksOn(user, data.${rk})
+    const row = await ${N.save}({ ...data, clientEmail: data.clientEmail || null, createdBy: user.id })
+    const link = await issueLink(row.id)
+    await sendConfirmation(row, link)
+    await logActivity(user, '${N.b}', row.id, 'created', summary(row))
     return c.json({ ...shown(row), link })
   })
   // Move (${rk}${S ? `, ${sk}` : ''}, startsAt${cap ? ', seats' : ''}), edit the client, or cancel ({ status: 'cancelled' }); a move onto taken time answers 409
-  .patch('/:id', body(input.partial().extend({ status: z.enum(${N.STATUS}).optional() })), (c) => {
+  .patch('/:id', body(input.partial().extend({ status: z.enum(${N.STATUS}).optional() })), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
-    const before = bookingFor(user, id)
+    const before = await bookingFor(user, id)
     const data = c.req.valid('json')
     if (!Object.keys(data).length) throw new HTTPException(400, { message: 'nothing to change: send at least one field' })
-    if (data.${rk} !== undefined) assertWorksOn(user, data.${rk})
+    if (data.${rk} !== undefined) await assertWorksOn(user, data.${rk})
     // Only a new time, ${rS}${S ? `, ${words(S.singular)}` : ''}${cap ? ', seats' : ''} or a return to 'booked' is checked against the other bookings.
     const moved = data.startsAt !== undefined || data.${rk} !== undefined || ${S ? `data.${sk} !== undefined || ` : ''}${cap ? 'data.seats !== undefined || ' : ''}data.status === 'booked'
     const changes = { ...data, ...(data.clientEmail !== undefined ? { clientEmail: data.clientEmail || null } : {}) }
-    const row = moved ? ${N.save}({ ...before, ...changes }, { id }) : db.update(${B}).set(changes).where(eq(${B}.id, id)).returning().get()
+    const row = moved ? await ${N.save}({ ...before, ...changes }, { id }) : (await db.update(${B}).set(changes).where(eq(${B}.id, id)).returning())[0]
     if (!row) notFound('booking')
-    logActivity(user, '${N.b}', id, 'updated', summary(row) + (row.status !== before.status ? \` → \${row.status}\` : ''))
+    await logActivity(user, '${N.b}', id, 'updated', summary(row) + (row.status !== before.status ? \` → \${row.status}\` : ''))
     return c.json(shown(row))
   })
-  .delete('/:id', (c) => {
+  .delete('/:id', async (c) => {
     const user = c.get('user')
-    const row = bookingFor(user, Number(c.req.param('id')))
-    db.delete(${B}).where(eq(${B}.id, row.id)).run()
-    logActivity(user, '${N.b}', row.id, 'deleted', summary(row))
+    const row = await bookingFor(user, Number(c.req.param('id')))
+    await db.delete(${B}).where(eq(${B}.id, row.id))
+    await logActivity(user, '${N.b}', row.id, 'deleted', summary(row))
     return c.json({ ok: true })
   })
 `
@@ -1033,11 +1035,11 @@ ${
 export function visitRoutes(N, moveRoute) {
   const { B } = N
   return `  // The client's own booking, by the private link /#/${N.path}/visit/<token>: see it, cancel it, move it
-  .get('/visit/:token', rateLimit({ max: 60, windowSec: 600 }), (c) => c.json(visitOf(byLink(c.req.param('token')))))
-  .post('/visit/:token/cancel', rateLimit({ max: 10, windowSec: 600 }), (c) => {
-    const row = byLink(c.req.param('token'))
+  .get('/visit/:token', rateLimit({ max: 60, windowSec: 600 }), async (c) => c.json(visitOf(await byLink(c.req.param('token')))))
+  .post('/visit/:token/cancel', rateLimit({ max: 10, windowSec: 600 }), async (c) => {
+    const row = await byLink(c.req.param('token'))
     if (row.startsAt <= new Date()) throw new HTTPException(409, { message: 'this booking has already started' })
-    const done = db.update(${B}).set({ status: 'cancelled' }).where(eq(${B}.id, row.id)).returning().get()
+    const [done] = await db.update(${B}).set({ status: 'cancelled' }).where(eq(${B}.id, row.id)).returning()
     return c.json(visitOf(done ?? row))
   })
 ${moveRoute}`
@@ -1047,13 +1049,13 @@ function publicApi(N) {
   const { R, S, cap } = N
   const rk = R.key
   const sk = S?.key
-  const minutes = S ? `minutesOf(q.${sk})` : 'SLOT_MINUTES'
-  const capacity = (id) => (cap ? `capacity: capacityOf(${id}${S ? `, q.${sk}` : ''}), ` : '')
+  const minutes = S ? `await minutesOf(q.${sk})` : 'SLOT_MINUTES'
+  const capacity = (id) => (cap ? `capacity: await capacityOf(${id}${S ? `, q.${sk}` : ''}), ` : '')
   const helpers = ['DAYS_AHEAD', 'anyFreeSlots', `assert${pascal(R.singular)}`, 'byLink', ...(cap ? ['capacityOf'] : []), N.free, 'issueLink', ...(S ? ['minutesOf', `${S.table}Of`] : ['SLOT_MINUTES']), N.save, 'sendConfirmation']
-  const move = `  .post('/visit/:token/move', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ startsAt: z.coerce.date() })), (c) => {
-    const row = byLink(c.req.param('token'))
+  const move = `  .post('/visit/:token/move', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ startsAt: z.coerce.date() })), async (c) => {
+    const row = await byLink(c.req.param('token'))
     if (row.status === 'cancelled' || row.startsAt <= new Date()) throw new HTTPException(409, { message: 'this booking can no longer be moved' })
-    const moved = ${N.save}({ ...row, startsAt: c.req.valid('json').startsAt }, { onlyFreeSlots: true, id: row.id })
+    const moved = await ${N.save}({ ...row, startsAt: c.req.valid('json').startsAt }, { onlyFreeSlots: true, id: row.id })
     return c.json(visitOf(moved ?? row))
   })
 `
@@ -1095,38 +1097,38 @@ function visitOf(row: typeof ${N.B}.$inferSelect) {
 }
 
 export const ${N.publicRouter} = new Hono()
-  .get('/options', (c) =>
-    c.json({
+  .get('/options', async (c) => {
+    const people = await db
+      .select({ id: ${R.table}.id, name: ${R.table}.${R.label} })
+      .from(${R.table})
+      .orderBy(asc(${R.table}.id))
+    return c.json({
       ...bookable(),
-      ${R.table}: db
-        .select({ id: ${R.table}.id, name: ${R.table}.${R.label} })
-        .from(${R.table})
-        .orderBy(asc(${R.table}.id))
-        .all()${S ? `\n        .map((r) => ({ ...r, ${sk}s: ${S.table}Of(r.id) })), // null = does every ${words(S.singular)}` : ','}
-${S ? `      ${S.table}: db.select({ id: ${S.table}.id, name: ${S.table}.${S.label}, minutes: ${S.table}.${S.minutes} }).from(${S.table}).orderBy(asc(${S.table}.id)).all(),\n` : ''}    }),
-  )
+      ${R.table}: ${S ? `await Promise.all(people.map(async (r) => ({ ...r, ${sk}s: await ${S.table}Of(r.id) }))), // null = does every ${words(S.singular)}` : 'people,'}
+${S ? `      ${S.table}: await db.select({ id: ${S.table}.id, name: ${S.table}.${S.label}, minutes: ${S.table}.${S.minutes} }).from(${S.table}).orderBy(asc(${S.table}.id)),\n` : ''}    })
+  })
   // Free start times only: { date, slots: [{ startsAt, time${cap ? ', left' : ''} }] }; without ${rk}, the times of anyone free
   .get(
     '/slots',
     rateLimit({ max: 300, windowSec: 600 }),
     query(z.object({ date: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/), ${rk}: z.coerce.number().int().optional()${S ? `, ${sk}: z.coerce.number().int()` : ''}${cap ? ', seats: z.coerce.number().int().min(1).optional()' : ''} })),
-    (c) => {
+    async (c) => {
       const q = c.req.valid('query')
       const { today, last } = bookable()
       const minutes = ${minutes}
       if (q.date < today || q.date > last) return c.json({ date: q.date, slots: [] })
-      if (q.${rk} === undefined) return c.json({ date: q.date, slots: anyFreeSlots(q.date${S ? `, q.${sk}` : ''}${cap ? ', q.seats' : ''}) })
-      assert${pascal(R.singular)}(q.${rk})
-${S ? `      if (!(${S.table}Of(q.${rk})?.includes(q.${sk}) ?? true)) return c.json({ date: q.date, slots: [] })\n` : ''}      return c.json({ date: q.date, slots: ${N.free}(q.${rk}, q.date, minutes${cap ? `, { ${capacity(`q.${rk}`)}seats: q.seats }` : ''}) })
+      if (q.${rk} === undefined) return c.json({ date: q.date, slots: await anyFreeSlots(q.date${S ? `, q.${sk}` : ''}${cap ? ', q.seats' : ''}) })
+      await assert${pascal(R.singular)}(q.${rk})
+${S ? `      if (!((await ${S.table}Of(q.${rk}))?.includes(q.${sk}) ?? true)) return c.json({ date: q.date, slots: [] })\n` : ''}      return c.json({ date: q.date, slots: await ${N.free}(q.${rk}, q.date, minutes${cap ? `, { ${capacity(`q.${rk}`)}seats: q.seats }` : ''}) })
     },
   )
-  .post('/', rateLimit({ max: 5, windowSec: 600 }), body(visit), (c) => {
+  .post('/', rateLimit({ max: 5, windowSec: 600 }), body(visit), async (c) => {
     const { website, name, phone, email, note, ...when } = c.req.valid('json')
     const answer = { ok: true, date: localDate(when.startsAt), time: localTime(when.startsAt) }
     if (website) return c.json({ ...answer, link: appLink(\`/${N.path}/visit/\${newToken().token}\`) }) // a bot: the same answer, nothing stored
-    const row = ${N.save}({ ...when, clientName: name, clientPhone: phone, clientEmail: email || null, note: note || null, createdBy: null }, { onlyFreeSlots: true })
-    const link = issueLink(row.id)
-    sendConfirmation(row, link)
+    const row = await ${N.save}({ ...when, clientName: name, clientPhone: phone, clientEmail: email || null, note: note || null, createdBy: null }, { onlyFreeSlots: true })
+    const link = await issueLink(row.id)
+    await sendConfirmation(row, link)
     return c.json({ ...answer, link })
   })
 ${visitRoutes(N, move)}`
@@ -1801,7 +1803,7 @@ test('the client sees, moves and cancels their own booking by the private link, 
   expect(sent.status).toBe(200)
   const link: string = sent.body.link
   const token = link.split('/').pop()
-  const mail = db.select().from(mailOutbox).where(eq(mailOutbox.to, email)).all()
+  const mail = await db.select().from(mailOutbox).where(eq(mailOutbox.to, email))
   expect(mail.length).toBe(1)
   expect(mail[0].text).toContain(link)
   expect((await anon().request('GET', \`\${url}/visit/not-a-token\`)).status).toBe(404)

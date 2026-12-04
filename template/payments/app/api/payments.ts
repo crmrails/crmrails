@@ -23,8 +23,8 @@ const listQuery = z.object({
 const rowInput = z.object({ table: z.string().min(1).max(60), id: z.number().int() })
 
 /** Charge `id`, if this user may see it; else 404. */
-function visiblePayment(user: SessionUser, id: number) {
-  const row = db.select().from(payments).where(and(eq(payments.id, id), visibleTo(user, payments.ownerId))).get()
+async function visiblePayment(user: SessionUser, id: number) {
+  const [row] = await db.select().from(payments).where(and(eq(payments.id, id), visibleTo(user, payments.ownerId)))
   if (!row) notFound('payment')
   return row
 }
@@ -34,7 +34,7 @@ const rowFor = (user: SessionUser, table: string, id: number) => payableRow(tabl
 
 export const paymentRoutes = new Hono<Env>()
   .use('*', requireUser)
-  .get('/', query(listQuery), (c) => {
+  .get('/', query(listQuery), async (c) => {
     const f = c.req.valid('query')
     const where = and(
       visibleTo(c.get('user'), payments.ownerId),
@@ -42,8 +42,8 @@ export const paymentRoutes = new Hono<Env>()
       f.rowId === undefined ? undefined : eq(payments.paidId, f.rowId),
       f.status === undefined ? undefined : eq(payments.status, f.status),
     )
-    const rows = db.select().from(payments).where(where).orderBy(desc(payments.id)).limit(f.limit).offset(f.offset).all()
-    const total = db.select({ n: count() }).from(payments).where(where).get()?.n ?? 0
+    const rows = await db.select().from(payments).where(where).orderBy(desc(payments.id)).limit(f.limit).offset(f.offset)
+    const [{ total }] = await db.select({ total: count() }).from(payments).where(where)
     return c.json({ rows, total })
   })
   // Which provider takes payments now, for the buttons on the pages.
@@ -51,40 +51,40 @@ export const paymentRoutes = new Hono<Env>()
     const p = activeProvider()
     return c.json({ provider: p.name, online: p.name !== 'manual', subscriptions: !!p.createSubscription })
   })
-  .get('/:id', (c) => c.json(visiblePayment(c.get('user'), Number(c.req.param('id')))))
+  .get('/:id', async (c) => c.json(await visiblePayment(c.get('user'), Number(c.req.param('id')))))
   // The charge of a row (made with the row's amount if there is none); a subscription row: this month's.
-  .post('/charge', body(rowInput), (c) => {
+  .post('/charge', body(rowInput), async (c) => {
     const { table, id } = c.req.valid('json')
-    return c.json(chargeFor(table, rowFor(c.get('user'), table, id)))
+    return c.json(await chargeFor(table, await rowFor(c.get('user'), table, id)))
   })
   // Pay a charge online now (at the desk, or for the payer); answers where to send the browser.
   .post('/:id/pay', async (c) => {
-    const payment = visiblePayment(c.get('user'), Number(c.req.param('id')))
+    const payment = await visiblePayment(c.get('user'), Number(c.req.param('id')))
     return c.json(await startPayment(payment, returnUrl(`/${payment.paidTable}/${payment.paidId}`)))
   })
   // A card subscription at the provider for a subscription row: it pays each month's charge by itself.
   .post('/subscribe', body(rowInput), async (c) => {
     const { table, id } = c.req.valid('json')
-    const payment = chargeFor(table, rowFor(c.get('user'), table, id))
+    const payment = await chargeFor(table, await rowFor(c.get('user'), table, id))
     return c.json(await startPayment(payment, returnUrl(`/${table}/${id}`), { subscription: true }))
   })
   // A secret link anyone can pay by (an invoice sent by e-mail); a new one replaces the old.
-  .post('/:id/link', (c) => {
-    const payment = visiblePayment(c.get('user'), Number(c.req.param('id')))
+  .post('/:id/link', async (c) => {
+    const payment = await visiblePayment(c.get('user'), Number(c.req.param('id')))
     if (payment.status === 'paid' || payment.status === 'refunded') throw new HTTPException(409, { message: 'this is paid already' })
-    return c.json({ link: returnUrl(newPayLink(payment.id)) })
+    return c.json({ link: returnUrl(await newPayLink(payment.id)) })
   })
-  .post('/:id/mark-paid', (c) => {
+  .post('/:id/mark-paid', async (c) => {
     const user = c.get('user')
-    const payment = visiblePayment(user, Number(c.req.param('id')))
-    const done = markPaid(payment, user.id)
+    const payment = await visiblePayment(user, Number(c.req.param('id')))
+    const done = await markPaid(payment, user.id)
     if (!done) throw new HTTPException(409, { message: 'this is paid already' })
     return c.json(done)
   })
-  .post('/:id/mark-refunded', (c) => {
+  .post('/:id/mark-refunded', async (c) => {
     const user = c.get('user')
-    const payment = visiblePayment(user, Number(c.req.param('id')))
-    const done = markRefunded(payment, user.id)
+    const payment = await visiblePayment(user, Number(c.req.param('id')))
+    const done = await markRefunded(payment, user.id)
     if (!done) throw new HTTPException(409, { message: 'only a paid payment can be refunded' })
     return c.json(done)
   })

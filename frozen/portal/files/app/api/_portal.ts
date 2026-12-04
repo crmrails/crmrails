@@ -18,20 +18,19 @@ export const PORTAL_SESSION_DAYS = 30
 export type PortalAccount = { id: number; contactId: number; email: string }
 export type PortalEnv = { Variables: { account: PortalAccount } }
 
-export function accountFromSession(psid: string | undefined): PortalAccount | null {
+export async function accountFromSession(psid: string | undefined): Promise<PortalAccount | null> {
   if (!psid) return null
-  const row = db
+  const [row] = await db
     .select({ id: portalAccounts.id, contactId: portalAccounts.contactId, email: portalAccounts.email })
     .from(portalSessions)
     .innerJoin(portalAccounts, eq(portalAccounts.id, portalSessions.accountId))
     .where(and(eq(portalSessions.id, psid), gt(portalSessions.expiresAt, new Date())))
-    .get()
   return row ?? null
 }
 
 /** Signed-in portal account, or 401. Sets c.get('account'). */
 export const requirePortal = createMiddleware<PortalEnv>(async (c, next) => {
-  const account = accountFromSession(getCookie(c, PORTAL_COOKIE))
+  const account = await accountFromSession(getCookie(c, PORTAL_COOKIE))
   if (!account) throw new HTTPException(401, { message: 'sign in to the portal first' })
   c.set('account', account)
   await next()
@@ -42,11 +41,10 @@ export function mine(account: PortalAccount, contactColumn: SQLiteColumn) {
   return eq(contactColumn, account.contactId)
 }
 
-export function startPortalSession(accountId: number) {
+export async function startPortalSession(accountId: number) {
   const id = crypto.randomUUID() + crypto.randomUUID()
-  db.insert(portalSessions)
+  await db.insert(portalSessions)
     .values({ id, accountId, expiresAt: new Date(Date.now() + PORTAL_SESSION_DAYS * 86400_000) })
-    .run()
   return id
 }
 

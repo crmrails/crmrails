@@ -1,13 +1,13 @@
-// The activity log of the user's organization: logActivity(user, 'car', row.id, 'updated', 'Lada → sold') after a change;
-// changesOf(before, row) says what an edit changed.
-import { db } from '../db/client'
+// The activity log of the user's organization: await logActivity(user, 'car', row.id, 'updated', 'Lada → sold') after a
+// change (inside a transaction pass its tx last); changesOf(before, row) says what an edit changed.
+import { db, type Tx } from '../db/client'
 import { activities } from '../db/schema'
 import type { SessionUser } from './_guard'
 
 type Action = (typeof activities.$inferInsert)['action']
 
-export function logActivity(user: Pick<SessionUser, 'id' | 'orgId'>, entity: string, entityId: number, action: Action, summary: string) {
-  db.insert(activities).values({ userId: user.id, orgId: user.orgId, entity, entityId, action, summary }).run()
+export async function logActivity(user: Pick<SessionUser, 'id' | 'orgId'>, entity: string, entityId: number, action: Action, summary: string, tx: Tx | typeof db = db) {
+  await tx.insert(activities).values({ userId: user.id, orgId: user.orgId, entity, entityId, action, summary })
 }
 
 /**

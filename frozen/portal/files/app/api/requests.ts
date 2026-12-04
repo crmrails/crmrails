@@ -12,26 +12,25 @@ const visibleRow = (user: SessionUser, id: number) => and(eq(requests.id, id), v
 
 export const requestRoutes = new Hono<Env>()
   .use('*', requireUser)
-  .get('/', (c) => {
-    const rows = db
+  .get('/', async (c) => {
+    const rows = await db
       .select({ ...getTableColumns(requests), contactName: contacts.name })
       .from(requests)
       .innerJoin(contacts, eq(contacts.id, requests.contactId))
       .where(visibleTo(c.get('user'), requests.ownerId))
       .orderBy(desc(requests.id))
-      .all()
     return c.json(rows)
   })
-  .get('/:id', (c) => {
-    const row = db.select().from(requests).where(visibleRow(c.get('user'), Number(c.req.param('id')))).get()
+  .get('/:id', async (c) => {
+    const [row] = await db.select().from(requests).where(visibleRow(c.get('user'), Number(c.req.param('id'))))
     if (!row) notFound('request')
     return c.json(row)
   })
-  .patch('/:id', body(z.object({ status: z.enum(REQUEST_STATUSES) })), (c) => {
+  .patch('/:id', body(z.object({ status: z.enum(REQUEST_STATUSES) })), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
-    const row = db.update(requests).set(c.req.valid('json')).where(visibleRow(user, id)).returning().get()
+    const [row] = await db.update(requests).set(c.req.valid('json')).where(visibleRow(user, id)).returning()
     if (!row) notFound('request')
-    logActivity(user, 'request', id, 'updated', `${row.title} → ${row.status}`)
+    await logActivity(user, 'request', id, 'updated', `${row.title} → ${row.status}`)
     return c.json(row)
   })

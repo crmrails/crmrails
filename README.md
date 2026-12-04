@@ -9,7 +9,7 @@ npx crmrails create my-app      # or: bunx crmrails create my-app   (requires Bu
 cd my-app && bun run dev        # http://localhost:3000, the first account you create is the admin
 ```
 
-An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page and a UI kit. Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite, React 19, Zod) and is yours to edit.
+An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page and a UI kit. Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite or Postgres, React 19, Zod) and is yours to edit.
 
 > **Status: v0.3, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
 >
@@ -40,7 +40,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 |---|---|
 | An online shop (catalog, cart, card payments) | WooCommerce, Shopify, Medusa |
 | A helpdesk (tickets by e-mail, SLAs) | Zammad, FreeScout, or keep Zendesk / Freshdesk |
-| Dashboards over a database that already exists (e.g. your Postgres) | Metabase (crmrails only reads the SQLite database it created) |
+| Dashboards over a database that already exists (e.g. your Postgres) | Metabase (crmrails only reads the database it created, SQLite or Postgres) |
 | A task or project tracker | Plane |
 | A knowledge base or wiki | BookStack, Outline |
 | Invoicing for a freelancer | Invoice Ninja |
@@ -48,7 +48,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 | Surveys and feedback forms | Formbricks, Typeform |
 | An admin panel next to a Python Telegram bot | Django admin, in the bot's own codebase |
 | A CRM that must match HubSpot or Salesforce on e-mail sync, telephony, many pipelines | Twenty, or stay on the SaaS |
-| A high-scale, multi-server SaaS | Rails, Laravel, Django or Next.js on Postgres (crmrails is SQLite on one server) |
+| A high-scale, multi-server SaaS | Rails, Laravel, Django or Next.js (crmrails runs one app process per server; Postgres is an option, not a scaling story) |
 | A marketing site or blog | WordPress, Webflow |
 | A mobile app, a game, real-time collaborative editing | Not this |
 | The team already has a stack | Their stack |
@@ -63,6 +63,7 @@ Rule of thumb: if a mature open-source product already *is* the app the person d
 npx crmrails create my-app                 # empty app: sign-in, roles, team, UI kit
 npx crmrails create my-crm --example crm   # a CRM built by eight generator commands
 npx crmrails create my-saas --tenants      # organizations: each company signs up and gets its own space
+npx crmrails create my-app --db postgres   # Postgres instead of SQLite (DATABASE_URL; PGlite locally): crmrails help database
 cd my-app && bun run dev                   # http://localhost:3000
 ```
 
@@ -302,14 +303,14 @@ Things an agent might assume exist, but do not:
 - **A public "status by number and code" page** as a generator (hand-written today, see [recipes](#more-requests-in-a-few-lines)).
 - **SMS, Telegram or push notifications.** Reminders and jobs send e-mail only (through Resend or Postmark, or an outbox table when no provider is set).
 - **E-mail sync and telephony** in the CRM.
-- **Any database but its own SQLite**: no Postgres or MySQL, no connecting to an existing database (planned after 0.3; see BACKLOG item 21).
+- **Databases**: the app's own SQLite (default) or Postgres (`create --db postgres`, `crmrails help database`); no MySQL, no connecting to an existing database (BACKLOG item 21b). Frozen packs stay SQLite-only. Postgres apps are checked on PGlite and the smoke test runs every section but the frozen packs against a real Postgres, but they have had no production traffic yet.
 - **Many-to-many links, links to the same table, unique pairs, bulk grid entry** (attendance for a group): written by hand. Averages and totals over two levels: by hand.
 - **Roles per field or per status move**: rights are per table and action.
 - **Booking**: no buffers between visits, no resource groups, no cancellation cut-off, no prices or payment on the public page, no e-mail to staff about a new booking; "anyone free" takes the first free resource, not the least busy.
 - **`--tenants` apps**: `add booking`, `add classes`, `add accounts`, `add payments`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
 - **Import**: the HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk configs were written from public API docs and **not tested against live accounts**. No ready configs for Salesforce, Zoho CRM, Calendly or Freshdesk (the same JSON format can describe them). No GraphQL APIs. Imported rows skip API rules (stock floors included) and the activity log; rows deleted in the source stay.
 - **Webhook and embed examples** (Typeform, Webflow, Google Forms, WordPress) are text in `crmrails help leads`, not tested against live accounts. Forms with a link to another record (a `ref` field) cannot be embedded yet; choice lists can.
-- **Scale**: SQLite on one server; a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.
+- **Scale**: one app process on one server (SQLite, or Postgres that other tools may also read); a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.
 - **Interface languages**: English, and Russian with `create --lang ru`.
 - **Old hand-written packs** (`crm`, `portal`, `helpdesk`, `shop`) are frozen: kept, not developed. Do not start from them.
 

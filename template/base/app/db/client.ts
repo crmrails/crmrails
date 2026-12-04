@@ -1,15 +1,85 @@
 // Database connection and the migration gate. Do not edit for normal tasks.
+// SQLite through drizzle's async driver: every query is awaited, the same code as on Postgres.
+// db.transaction(async (tx) => …) takes the write lock first (BEGIN IMMEDIATE) and runs alone; queries from other
+// requests wait until it ends, so a check inside it (a total within bounds, a free seat) holds. A helper called inside it
+// that queries db is part of the transaction too.
 import { Database } from 'bun:sqlite'
-import { drizzle } from 'drizzle-orm/bun-sqlite'
+import { drizzle } from 'drizzle-orm/sqlite-proxy'
+import { drizzle as drizzleSync } from 'drizzle-orm/bun-sqlite'
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as schema from './schema'
 
-const sqlite = new Database(process.env.DATABASE_PATH ?? 'data.db', { create: true })
+export const sqlite = new Database(process.env.DATABASE_PATH ?? 'data.db', { create: true })
 sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
 
-export const db = drizzle(sqlite, { schema })
+/** The transaction a piece of code runs in, while it is open. */
+type Slot = { active: boolean; tx?: Tx }
+const current = new AsyncLocalStorage<Slot>()
+let open: Promise<void> | null = null
+
+export const db = drizzle(
+  async (query, params, method) => {
+    // A transaction is running: the queries of other requests wait for it.
+    while (open && !current.getStore()?.active) await open
+    const stmt = sqlite.query(query)
+    if (method === 'run') {
+      stmt.run(...(params as never[]))
+      return { rows: [] }
+    }
+    const rows = stmt.values(...(params as never[]))
+    return { rows: method === 'get' ? rows[0] : rows } as { rows: unknown[] }
+  },
+  { schema },
+)
+
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+const begin = db.transaction.bind(db)
+db.transaction = (async (fn, config) => {
+  const outer = current.getStore()
+  if (outer?.active && outer.tx) return outer.tx.transaction(fn)
+  while (open) await open
+  const slot: Slot = { active: true }
+  const run = current.run(slot, () =>
+    begin(
+      (tx) => {
+        slot.tx = tx
+        return fn(tx)
+      },
+      { behavior: 'immediate', ...config },
+    ),
+  )
+  const mine = run.then(
+    () => {},
+    () => {},
+  )
+  open = mine
+  try {
+    return await run
+  } finally {
+    slot.active = false
+    slot.tx = undefined
+    if (open === mine) open = null
+  }
+}) as typeof db.transaction
+
+const causeOf = (e: unknown) => {
+  let x = e as { cause?: unknown; message?: string } | undefined
+  while (x?.cause) x = x.cause as typeof x
+  return x
+}
+
+/** The columns of the unique rule a failed write broke, as table.column ('deals.title'), or null. */
+export function uniqueViolation(e: unknown): string[] | null {
+  const m = /UNIQUE constraint failed: (.+)$/m.exec(String(causeOf(e)?.message ?? ''))
+  return m ? m[1].split(', ') : null
+}
+
+/** A write refused by a foreign key: a delete of a row that still has linked rows (onDelete: 'restrict'), or a link to a missing row. */
+export const isForeignKeyError = (e: unknown) => /FOREIGN KEY constraint failed/.test(String(causeOf(e)?.message ?? ''))
 
 const MIGRATIONS = './drizzle'
 const ALLOW = '-- crmrails:allow-data-loss'
@@ -24,7 +94,7 @@ function dataLoss(sql: string): string[] {
   return found
 }
 
-export function runMigrations() {
+export async function runMigrations() {
   if (!existsSync(MIGRATIONS)) return
   for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'))) {
     const sql = readFileSync(join(MIGRATIONS, f), 'utf8')
@@ -33,5 +103,10 @@ export function runMigrations() {
       throw new Error(`migration ${f} deletes data (${loss.join(', ')}). Ask the user; if they agree add "${ALLOW}" to the file.`)
     }
   }
-  migrate(db, { migrationsFolder: MIGRATIONS })
+  migrate(drizzleSync(sqlite), { migrationsFolder: MIGRATIONS })
+}
+
+/** Closes the database file. */
+export async function closeDb() {
+  sqlite.close()
 }

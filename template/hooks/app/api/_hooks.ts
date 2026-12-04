@@ -2,7 +2,7 @@
 // crmrails add hook, does this for every delivery:
 //   if (!secretOk(c.req.param('secret'), process.env.HOOK_TYPEFORM_SECRET)) throw new HTTPException(404, ...)
 //   const { payload, raw } = await readPayload(c.req.raw)            — JSON, form-encoded or multipart
-//   receive({ config, entity: 'contacts', columns, payload, raw, ip }, (values, source) => { insert the row })
+//   await receive({ config, entity: 'contacts', columns, payload, raw, ip }, async (values, source, tx) => { insert the row with tx })
 // receive maps the body with "fields" of imports/<source>.json (the code crmrails import uses: _mapping.ts), stores a
 // delivery seen before (same "id", or the same body when there is no id) only once within hook.windowSec, and logs
 // every delivery in hook_deliveries for the admin's page /#/hook-log.
@@ -10,7 +10,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { and, eq, gt, lt } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
-import { db } from '../db/client'
+import { db, type Tx } from '../db/client'
 import { hookDeliveries } from '../db/schema'
 import { coerce, get, valueOf, type ColumnLike, type Spec } from './_mapping'
 import { LEAD_SOURCE_KEYS, type LeadSource } from './_leads'
@@ -106,29 +106,31 @@ export type Delivery = { config: HookConfig; entity: string; columns: Record<str
 
 /**
  * One delivery: skipped (matches hook.skip, e.g. a builder's test ping), a repeat (logged, not stored again), or mapped
- * and handed to `save`, which inserts the row and returns its id. A delivery that cannot be mapped answers 400.
+ * and handed to `save`, which inserts the row with `tx` (one transaction with the log line) and returns its id. A delivery
+ * that cannot be mapped answers 400.
  */
-export function receive(d: Delivery, save: (values: Record<string, unknown>, source: LeadSource) => number): { status: 'stored' | 'duplicate' | 'skipped' } {
+export async function receive(d: Delivery, save: (values: Record<string, unknown>, source: LeadSource, tx: Tx) => Promise<number>): Promise<{ status: 'stored' | 'duplicate' | 'skipped' }> {
   const entity = d.config.entities[d.entity]
   if (!entity) throw new Error(`imports/${d.config.source}.json has no entities.${d.entity}`)
-  const log = (status: (typeof hookDeliveries.$inferInsert)['status'], deliveryKey: string, more: { rowId?: number; error?: string } = {}) =>
-    db.insert(hookDeliveries).values({ source: d.config.source, deliveryKey, status, entity: d.entity, payload: d.raw.slice(0, 4000), ip: d.ip, ...more }).run()
-  db.delete(hookDeliveries).where(lt(hookDeliveries.createdAt, new Date(Date.now() - KEEP_MS))).run()
+  const log = async (status: (typeof hookDeliveries.$inferInsert)['status'], deliveryKey: string, more: { rowId?: number; error?: string } = {}, tx: Tx | typeof db = db) => {
+    await tx.insert(hookDeliveries).values({ source: d.config.source, deliveryKey, status, entity: d.entity, payload: d.raw.slice(0, 4000), ip: d.ip, ...more })
+  }
+  await db.delete(hookDeliveries).where(lt(hookDeliveries.createdAt, new Date(Date.now() - KEEP_MS)))
 
   const key = deliveryKey(entity, d.payload, d.raw)
   const skip = d.config.hook.skip ?? {}
   if (Object.keys(skip).length && Object.entries(skip).every(([path, value]) => String(get(d.payload, path) ?? '') === value)) {
-    log('skipped', key)
+    await log('skipped', key)
     return { status: 'skipped' }
   }
   const windowMs = Math.min(d.config.hook.windowSec ?? DEFAULT_WINDOW_SEC, KEEP_MS / 1000) * 1000
-  const seen = db
+  const [seen] = await db
     .select({ id: hookDeliveries.id })
     .from(hookDeliveries)
     .where(and(eq(hookDeliveries.source, d.config.source), eq(hookDeliveries.deliveryKey, key), eq(hookDeliveries.status, 'stored'), gt(hookDeliveries.createdAt, new Date(Date.now() - windowMs))))
-    .get()
+    .limit(1)
   if (seen) {
-    log('duplicate', key)
+    await log('duplicate', key)
     return { status: 'duplicate' }
   }
   let values: Record<string, unknown>
@@ -136,21 +138,21 @@ export function receive(d: Delivery, save: (values: Record<string, unknown>, sou
     values = mapFields(entity.fields, d.payload, d.columns)
   } catch (e) {
     const error = String((e as Error)?.message ?? e).slice(0, 500)
-    log('rejected', key, { error })
+    await log('rejected', key, { error })
     throw new HTTPException(400, { message: error })
   }
   const source = sourceOf(entity, d.payload)
   try {
-    db.transaction(() => {
-      const rowId = save(values, source)
-      log('stored', key, { rowId })
+    await db.transaction(async (tx) => {
+      const rowId = await save(values, source, tx)
+      await log('stored', key, { rowId }, tx)
     })
   } catch (e) {
     if (e instanceof HTTPException) throw e
     // A database rule refused the row (a unique e-mail, a link to nothing): the reason, without the SQL.
     const cause = (e as { cause?: Error }).cause?.message ?? String((e as Error)?.message ?? e)
     const error = cause.replace(/^Failed query: [\s\S]*?params: [^\n]*\n?/, '').split('\n')[0].slice(0, 500)
-    log('rejected', key, { error })
+    await log('rejected', key, { error })
     // The reason stays in the log: "UNIQUE constraint failed" would tell the sender that someone else's e-mail is here.
     throw new HTTPException(400, { message: 'the delivery was not stored; the reason is in the webhook log' })
   }

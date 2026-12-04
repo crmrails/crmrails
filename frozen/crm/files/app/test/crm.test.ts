@@ -10,9 +10,9 @@ type Row = { id: number }
 
 describe('crm', () => {
   test('a manager sees and changes only their own records', async () => {
-    const a = as('manager')
-    const b = as('manager')
-    const admin = as('admin')
+    const a = await as('manager')
+    const b = await as('manager')
+    const admin = await as('admin')
     const contact = (await a.request('POST', '/contacts', { name: 'Ivan' })).body
     expect(contact.id).toBeGreaterThan(0)
 
@@ -26,8 +26,8 @@ describe('crm', () => {
   })
 
   test('nobody links a record to one they cannot see', async () => {
-    const a = as('manager')
-    const b = as('manager')
+    const a = await as('manager')
+    const b = await as('manager')
     const company = (await a.request('POST', '/companies', { name: 'A Corp' })).body
     const contact = (await a.request('POST', '/contacts', { name: 'Anna', companyId: company.id })).body
     expect(contact.companyId).toBe(company.id)

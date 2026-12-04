@@ -139,7 +139,7 @@ function totalsFile(existing, t) {
     `export const ${t.expr} = ${P ? '() => ' : ''}sql<number>\`coalesce(\${qb`,
     `  .select({ value: sql\`${agg}\` })`,
     `  .from(${C})`,
-    `  .where(${whereExpr})}, 0)\``,
+    `  .where(${whereExpr})}, 0)\`.mapWith(Number)`,
   ].join('\n')
   let text = existing ?? [
     `// Computed values (crmrails add total). Each is one SQL expression for a select from its table, so the list, the`,
@@ -169,7 +169,7 @@ function calcFile(existing, t) {
   const shown = t.parts.map((p, i) => `${i === 0 ? (p.sign < 0 ? '-' : '') : p.sign < 0 ? ' - ' : ' + '}${p.name}`).join('')
   const block = [
     `/** ${t.label} of ${an(words(t.singular))}: ${shown}.${t.call ? ' A function: a total it uses counts a period, taken on every call.' : ''} */`,
-    `export const ${t.expr} = ${t.call ? '() => ' : ''}sql<number>\`${formula}\``,
+    `export const ${t.expr} = ${t.call ? '() => ' : ''}sql<number>\`${formula}\`.mapWith(Number)`,
   ].join('\n')
   let text = existing
   if (t.parts.some((p) => !p.total)) text = ensureImport(text, [t.table], `./${t.table}`)
@@ -211,31 +211,31 @@ function parentApi(text, t, file) {
 
 // ---------------------------------------------------------------------------- the child's API: writes in a transaction that checks the bound
 
-/** `const row = <write>` in a handler → the same write inside db.transaction, with checkTotals after it. */
+/** `const [row] = <write>` in a handler → the same write inside db.transaction, with checkTotals after it. */
 function wrapWrite(h, method, child, file) {
-  const at = h.indexOf('\n    const row = ')
+  const at = h.indexOf('\n    const [row] = ')
   if (at < 0) throw byHand(file, `wrap the ${method.toUpperCase()} write in db.transaction and call checkTotals(tx, row) after it`)
   const rest = h.slice(at + 1)
   const next = rest.slice(1).search(/\n {4}[A-Za-z_]/)
   if (next < 0) throw byHand(file, `wrap the ${method.toUpperCase()} write in db.transaction and call checkTotals(tx, row) after it`)
   const stmt = rest.slice(0, next + 1)
   const write = stmt
-    .replace(/^ {4}const row = /, '')
+    .replace(/^ {4}const \[row\] = /, '')
     .replace(/(^|[^\w.$])db(?=\s*\.)/g, '$1tx')
     .split('\n')
-    .map((l, i) => (i === 0 || !l.trim() ? l : '    ' + l))
+    .map((l, i) => (i === 0 || !l.trim() ? l : '  ' + l))
     .join('\n')
   const body = []
-  if (method === 'patch') body.push(`        const old = tx.select().from(${child}).where(eq(${child}.id, id)).get()`)
-  body.push(`        const row = ${write}`)
-  if (method === 'post') body.push(`        checkTotals(tx, row)`)
+  if (method === 'patch') body.push(`      const [old] = await tx.select().from(${child}).where(eq(${child}.id, id))`)
+  body.push(`      const [row] = ${write}`)
+  if (method === 'post') body.push(`      await checkTotals(tx, row)`)
   if (method === 'patch') {
-    body.push(`        // A changed row can move the totals of its old parent and of its new one.`)
-    body.push(`        if (row && old) {`, `          checkTotals(tx, old)`, `          checkTotals(tx, row)`, `        }`)
+    body.push(`      // A changed row can move the totals of its old parent and of its new one.`)
+    body.push(`      if (row && old) {`, `        await checkTotals(tx, old)`, `        await checkTotals(tx, row)`, `      }`)
   }
-  if (method === 'delete') body.push(`        if (row) checkTotals(tx, row)`)
-  body.push(`        return row`)
-  const wrapped = [`    const row = db.transaction(`, `      (tx) => {`, ...body, `      },`, `      { behavior: 'immediate' },`, `    )`].join('\n')
+  if (method === 'delete') body.push(`      if (row) await checkTotals(tx, row)`)
+  body.push(`      return row`)
+  const wrapped = [`    const row = await db.transaction(async (tx) => {`, ...body, `    })`].join('\n')
   return h.slice(0, at + 1) + wrapped + rest.slice(next + 1)
 }
 
@@ -266,10 +266,10 @@ function childApi(text, t, file) {
       ``,
       `/**`,
       ` * Bounds on totals that ${words(C)} change (crmrails add total). Called inside the transaction of every write to ${words(C)},`,
-      ` * after the write: a throw undoes it. The transaction takes the write lock first ('immediate'), so two requests at once`,
-      ` * cannot both pass the check.`,
+      ` * after the write: a throw undoes it. db.transaction takes the write lock first (app/db/client.ts), so two requests at`,
+      ` * once cannot both pass the check.`,
       ` */`,
-      `function checkTotals(tx: Tx, row: typeof ${C}.$inferSelect) {`,
+      `async function checkTotals(tx: Tx, row: typeof ${C}.$inferSelect) {`,
       `  ${marker}`,
       `}`,
       ``,
@@ -278,7 +278,7 @@ function childApi(text, t, file) {
   }
   const L = t.link.key
   const v = `${t.expr}Now`
-  const lines = [`const ${v} = tx.select({ value: ${t.ref} }).from(${t.table}).where(eq(${t.table}.id, row.${L})).get()?.value ?? 0`]
+  const lines = [`const ${v} = (await tx.select({ value: ${t.ref} }).from(${t.table}).where(eq(${t.table}.id, row.${L})))[0]?.value ?? 0`]
   if (t.min !== null) lines.push(`if (${v} < ${t.min}) throw new HTTPException(409, { message: ${lit(t.messages.min)} })`)
   if (t.max !== null) lines.push(`if (${v} > ${t.max}) throw new HTTPException(409, { message: ${lit(t.messages.max)} })`)
   const block = t.link.required ? lines : [`if (row.${L} != null) {`, ...lines.map((l) => '  ' + l), `}`]

@@ -1,5 +1,5 @@
 // Who gets a new record that nobody on the team created (a web-form lead, a ticket, an order).
-//   const owner = pickAssignee(assignMode(process.env.FORM_ASSIGN, 'first-admin'), { orgId: org.id, ownerColumn: leads.ownerId })
+//   const owner = await pickAssignee(assignMode(process.env.FORM_ASSIGN, 'first-admin'), { orgId: org.id, ownerColumn: leads.ownerId })
 // Only people of organization orgId are picked. Modes:
 //   first-admin   — the organization's first admin (lowest id).
 //   round-robin   — the manager with the fewest open rows (counted by ownerColumn, rows matching openWhere);
@@ -8,7 +8,7 @@
 import { and, asc, count, eq, inArray, type SQL } from 'drizzle-orm'
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { HTTPException } from 'hono/http-exception'
-import { db } from '../db/client'
+import { db, type Tx } from '../db/client'
 import { users } from '../db/schema'
 import type { SessionUser } from './_guard'
 
@@ -22,31 +22,31 @@ export function assignMode(value: string | undefined, fallback: AssignMode): Ass
 
 const person = { id: users.id, email: users.email, name: users.name, role: users.role, orgId: users.orgId }
 
-export function pickAssignee(
+export async function pickAssignee(
   mode: AssignMode,
-  { orgId, ownerColumn, openWhere, contactOwnerId, candidates }: { orgId: number; ownerColumn: SQLiteColumn; openWhere?: SQL; contactOwnerId?: number | null; candidates?: SessionUser[] },
-): SessionUser {
+  { orgId, ownerColumn, openWhere, contactOwnerId, candidates, tx = db }: { orgId: number; ownerColumn: SQLiteColumn; openWhere?: SQL; contactOwnerId?: number | null; candidates?: SessionUser[]; tx?: Tx | typeof db },
+): Promise<SessionUser> {
   const inOrg = eq(users.orgId, orgId)
   if (mode === 'contact-owner' && contactOwnerId != null) {
-    const owner = db.select(person).from(users).where(and(inOrg, eq(users.id, contactOwnerId))).get()
+    const [owner] = await tx.select(person).from(users).where(and(inOrg, eq(users.id, contactOwnerId)))
     if (owner) return owner
   }
   if (mode === 'first-admin') {
-    const admin = db.select(person).from(users).where(and(inOrg, eq(users.role, 'admin'))).orderBy(asc(users.id)).get()
+    const [admin] = await tx.select(person).from(users).where(and(inOrg, eq(users.role, 'admin'))).orderBy(asc(users.id)).limit(1)
     if (admin) return admin
   }
-  let pool = (candidates ?? db.select(person).from(users).where(and(inOrg, eq(users.role, 'manager'))).orderBy(asc(users.id)).all()).filter((u) => u.orgId === orgId)
-  if (!pool.length) pool = db.select(person).from(users).where(inOrg).orderBy(asc(users.id)).all()
+  let pool = (candidates ?? (await tx.select(person).from(users).where(and(inOrg, eq(users.role, 'manager'))).orderBy(asc(users.id)))).filter((u) => u.orgId === orgId)
+  if (!pool.length) pool = await tx.select(person).from(users).where(inOrg).orderBy(asc(users.id))
   if (!pool.length) throw new HTTPException(503, { message: 'nobody can take this yet: the organization has no people' })
   pool = [...pool].sort((a, b) => a.id - b.id)
   const open = new Map(
-    db
-      .select({ ownerId: ownerColumn, n: count() })
-      .from(ownerColumn.table)
-      .where(and(inArray(ownerColumn, pool.map((u) => u.id)), openWhere))
-      .groupBy(ownerColumn)
-      .all()
-      .map((r) => [Number(r.ownerId), r.n]),
+    (
+      await tx
+        .select({ ownerId: ownerColumn, n: count() })
+        .from(ownerColumn.table)
+        .where(and(inArray(ownerColumn, pool.map((u) => u.id)), openWhere))
+        .groupBy(ownerColumn)
+    ).map((r) => [Number(r.ownerId), r.n]),
   )
   return pool.reduce((best, u) => ((open.get(u.id) ?? 0) < (open.get(best.id) ?? 0) ? u : best))
 }

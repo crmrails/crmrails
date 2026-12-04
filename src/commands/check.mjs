@@ -7,6 +7,7 @@ import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { unapprovedDataLoss, ALLOW_MARKER } from './db.mjs'
 import { SECRET_PATTERNS } from '../lib/secrets.mjs'
 import { importConfigProblems, lineOfKey } from '../import/config.mjs'
+import { TABLE_FN, dialectOf } from '../lib/dialect.mjs'
 
 const MAX_ERRORS = 25
 
@@ -157,7 +158,7 @@ function tenantTables(root, config) {
   const errors = []
   for (const f of listFiles(join(root, 'app', 'db')).filter((f) => f.endsWith('.ts') && f !== 'client.ts' && f !== 'schema.ts')) {
     const text = readFileSync(join(root, 'app', 'db', f), 'utf8')
-    for (const m of text.matchAll(/export const (\w+)\s*=\s*sqliteTable\(/g)) {
+    for (const m of text.matchAll(new RegExp(`export const (\\w+)\\s*=\\s*${TABLE_FN}\\(`, 'g'))) {
       if (ORG_FREE_TABLES.has(m[1])) continue
       const block = text.slice(m.index, m.index + 4000)
       const end = block.search(/\n\)/)
@@ -266,7 +267,8 @@ function migrationDrift(root) {
     if (existsSync(src)) cpSync(src, tmp, { recursive: true })
     else mkdirSync(tmp, { recursive: true })
     const before = readdirSync(tmp).filter((f) => f.endsWith('.sql')).length
-    const r = run(localBin(root, 'drizzle-kit'), ['generate', '--dialect', 'sqlite', '--schema', './app/db/schema.ts', '--out', `./${rel}`], { cwd: root })
+    const dialect = dialectOf(root) === 'postgres' ? 'postgresql' : 'sqlite'
+    const r = run(localBin(root, 'drizzle-kit'), ['generate', '--dialect', dialect, '--schema', './app/db/schema.ts', '--out', `./${rel}`], { cwd: root })
     const output = (r.stdout + r.stderr).trim()
     // drizzle-kit can exit 0 after an exception, so look at the output too.
     if (r.status !== 0 || /\bError\b|ENOENT|errno/.test(output)) {
@@ -329,7 +331,7 @@ function correlatedSql(root) {
         file: rel,
         line: lineOf(text, m.index),
         message: `a subquery in sql\`\` reads \${${outside[0]}} from outside it; in a select from one table drizzle prints it as "${outside[2]}" without the table, and inside the subquery that names the subquery's own column: wrong values, no error`,
-        fix: 'build the subquery with QueryBuilder from drizzle-orm/sqlite-core, as bunx crmrails add total does in app/db/totals.ts (bunx crmrails help totals)',
+        fix: `build the subquery with QueryBuilder from drizzle-orm/${dialectOf(root) === 'postgres' ? 'pg' : 'sqlite'}-core, as bunx crmrails add total does in app/db/totals.ts (bunx crmrails help totals)`,
       })
     }
   }
@@ -381,6 +383,32 @@ function translations(root, config) {
   return warnings
 }
 
+/**
+ * The app has one database (crmrails.json "db"): code written for the other one compiles, but its tables are not in the
+ * migrations and its queries fail at run time.
+ */
+function dialectCode(root) {
+  const postgres = dialectOf(root) === 'postgres'
+  const wrong = postgres ? /['"](drizzle-orm\/sqlite-core|drizzle-orm\/bun-sqlite|drizzle-orm\/sqlite-proxy|bun:sqlite)['"]/ : /['"](drizzle-orm\/pg-core|drizzle-orm\/node-postgres|drizzle-orm\/pglite|pg|@electric-sql\/pglite)['"]/
+  const errors = []
+  for (const rel of listFiles(join(root, 'app'), (r, name) => name === 'node_modules').map((f) => `app/${f}`)) {
+    if (!/\.tsx?$/.test(rel) || rel === 'app/db/client.ts') continue
+    const text = readFileSync(join(root, rel), 'utf8')
+    const m = text.match(new RegExp(`(?:from|import)\\s*${wrong.source}`))
+    if (!m) continue
+    errors.push({
+      check: 'database',
+      file: rel,
+      line: lineOf(text, m.index),
+      message: postgres ? `imports ${m[1]} in a Postgres app (crmrails.json "db": "postgres")` : `imports ${m[1]} in a SQLite app`,
+      fix: postgres
+        ? "define tables with pgTable from 'drizzle-orm/pg-core' (serial, text, integer, boolean, timestamp, jsonb) and query through db from app/db/client (bunx crmrails help database)"
+        : "define tables with sqliteTable from 'drizzle-orm/sqlite-core' and query through db from app/db/client",
+    })
+  }
+  return errors
+}
+
 const PROBE_MARK = '@@crmrails-probe@@'
 
 /**
@@ -392,7 +420,7 @@ function routeProbe(root) {
     cwd: root,
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, DATABASE_PATH: ':memory:', NODE_ENV: 'test' },
+    env: { ...process.env, DATABASE_PATH: ':memory:', DATABASE_URL: 'pglite:memory', NODE_ENV: 'test' },
   })
   const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith(PROBE_MARK))
   if (!line) {
@@ -410,7 +438,7 @@ function appTests(root) {
     cwd: root,
     encoding: 'utf8',
     timeout: 120_000,
-    env: { ...process.env, DATABASE_PATH: ':memory:', NODE_ENV: 'test', FORCE_COLOR: '0', NO_COLOR: '1' },
+    env: { ...process.env, DATABASE_PATH: ':memory:', DATABASE_URL: 'pglite:memory', NODE_ENV: 'test', FORCE_COLOR: '0', NO_COLOR: '1' },
   })
   const out = ((r.stdout ?? '') + '\n' + (r.stderr ?? '')).replace(/\x1b\[[0-9;]*m/g, '')
   const errors = []
@@ -455,6 +483,7 @@ export function runCheck(root) {
     ...apiMounted(root),
     ...jobsWired(root),
     ...tenantTables(root, config),
+    ...dialectCode(root),
     ...apiGuards(root, { probed: !!probe?.stats }),
     ...crossOrigin(root),
     ...(probe?.errors ?? []),

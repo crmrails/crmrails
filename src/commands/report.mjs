@@ -98,14 +98,14 @@ function apiFile(r) {
   if (G.unit && !G.field.required) conds.push(`isNotNull(${T}.${G.field.key})`)
   conds.push(`f.from ? gte(${T}.${r.period.key}, dayStart(f.from${r.period.local ? ', true' : ''})) : undefined`)
   conds.push(`f.to ? lte(${T}.${r.period.key}, dayEnd(f.to${r.period.local ? ', true' : ''})) : undefined`)
-  const value = r.count ? 'count()' : `sql<number>\`coalesce(sum(\${${T}.${r.sum.key}}), 0)\``
+  const value = r.count ? 'count()' : `sql<number>\`coalesce(sum(\${${T}.${r.sum.key}}), 0)\`.mapWith(Number)`
   const L = []
   L.push(`/** ?from=2026-01-01&to=2026-03-31: days of ${words(r.period.name)}, both included; without them, all time. */`)
   L.push(`const period = z.object({ from: z.iso.date().optional(), to: z.iso.date().optional() })`)
   L.push('')
   L.push(`export const ${r.routes} = new Hono<Env>()`)
   L.push(`  .use('*', requireUser)`)
-  L.push(`  .get('/', query(period), (c) => {`)
+  L.push(`  .get('/', query(period), async (c) => {`)
   L.push(`    const user = c.get('user')`)
   L.push(`    const f = c.req.valid('query')`)
   const select = []
@@ -115,7 +115,8 @@ function apiFile(r) {
   } else select.push(`key: ${T}.${G.field.key}`)
   if (G.link?.label) select.push(`label: ${G.link.table}.${G.link.label}`)
   select.push(`value: ${value}`)
-  L.push(`    const rows = db`)
+  L.push(`    const rows = (`)
+  L.push(`      await db`)
   L.push(`      .select({ ${select.join(', ')} })`)
   L.push(`      .from(${T})`)
   if (G.link?.label) {
@@ -130,7 +131,7 @@ function apiFile(r) {
   const groupBy = G.unit ? 'key' : G.link?.label ? `${T}.${G.field.key}, ${G.link.table}.${G.link.label}` : `${T}.${G.field.key}`
   L.push(`      .groupBy(${groupBy})`)
   L.push(G.unit ? `      .orderBy(key)` : `      .orderBy(desc(${value}))`)
-  L.push(`      .all()`)
+  L.push(`    )`)
   const label = G.link?.label ? `r.label ?? ''` : `String(r.key ?? '')`
   L.push(`      .map((r): ReportRow => ({ key: String(r.key ?? ''), label: ${label}, value: r.value }))`)
   L.push(`    const total = rows.reduce((sum, r) => sum + r.value, 0)`)

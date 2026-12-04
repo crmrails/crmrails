@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TEMPLATE_DIR, TENANTS_DIR } from '../lib/paths.mjs'
+import { dialectOf, toPostgres } from '../lib/dialect.mjs'
 import { copyDir, findRoot, listFiles, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker, renderAgents } from '../lib/packs.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -52,10 +53,12 @@ export async function addTenants() {
     )
   }
   // The tenant files replace base files; refuse when those were edited, so nothing written by hand is lost.
+  // In a Postgres app the files as create wrote them: the template through toPostgres.
+  const asMade = (text) => (dialectOf(root) === 'postgres' ? toPostgres(text) : text)
   const edited = listFiles(join(TENANTS_DIR, 'base')).filter((rel) => {
     const mine = join(root, rel)
     const base = join(TEMPLATE_DIR, rel)
-    return existsSync(mine) && (!existsSync(base) || readFileSync(mine, 'utf8') !== readFileSync(base, 'utf8'))
+    return existsSync(mine) && (!existsSync(base) || readFileSync(mine, 'utf8') !== asMade(readFileSync(base, 'utf8')))
   })
   if (edited.length) throw new Error(`add tenants replaces ${edited.join(', ')}, which changed since crmrails create; put them back as they were (git, or bunx crmrails undo) and run it again`)
 

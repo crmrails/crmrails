@@ -7,18 +7,18 @@ import { assertVisible } from './_owned'
 export { visibleTo, notFound, assertVisible } from './_owned'
 
 /** A linked company must exist and be visible to the user. */
-export function assertCompany(user: SessionUser, id: number | null | undefined) {
-  assertVisible(user, companies, id, 'company')
+export async function assertCompany(user: SessionUser, id: number | null | undefined) {
+  await assertVisible(user, companies, id, 'company')
 }
 
 /** A linked contact must exist and be visible to the user. */
-export function assertContact(user: SessionUser, id: number | null | undefined) {
-  assertVisible(user, contacts, id, 'contact')
+export async function assertContact(user: SessionUser, id: number | null | undefined) {
+  await assertVisible(user, contacts, id, 'contact')
 }
 
 type Action = (typeof activities.$inferInsert)['action']
 
 /** entity: the singular name of what changed — 'contact', 'deal', 'car'… */
-export function logActivity(user: SessionUser, entity: string, entityId: number, action: Action, summary: string) {
-  db.insert(activities).values({ userId: user.id, entity, entityId, action, summary }).run()
+export async function logActivity(user: SessionUser, entity: string, entityId: number, action: Action, summary: string) {
+  await db.insert(activities).values({ userId: user.id, entity, entityId, action, summary })
 }

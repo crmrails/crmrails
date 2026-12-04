@@ -6,8 +6,8 @@ import { runMigrations } from './app/db/client'
 import { retryFailedMail } from './app/api/_mail'
 // crmrails:server-imports
 
-runMigrations()
-retryFailedMail()
+await runMigrations()
+void retryFailedMail()
 // crmrails:server-start
 
 const port = Number(process.env.PORT ?? 3000)

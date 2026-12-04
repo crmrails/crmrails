@@ -1,6 +1,7 @@
 // crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger] [--kanban] [--flow ...] [--owner-from <link>|creator]
 // Writes plain Drizzle/Hono/React files (and a test) for a new kind of record and wires them in at the markers.
 // What it wrote is recorded in crmrails.json ("entities"), so `crmrails add form` knows the fields.
+import { TABLE_FN, dialectOf } from '../lib/dialect.mjs'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { copyDir, findRoot, listFiles, loadConfig, saveConfig } from '../lib/project.mjs'
@@ -263,12 +264,12 @@ function parseArgs(argv) {
   return out
 }
 
-/** Find `export const <name> = sqliteTable(` in app/db/*.ts. */
+/** Find `export const <name> = sqliteTable(` (or pgTable) in app/db/*.ts. */
 export function findTable(root, name) {
   const dir = join(root, 'app', 'db')
   for (const f of readdirSync(dir).filter((f) => f.endsWith('.ts'))) {
     const text = readFileSync(join(dir, f), 'utf8')
-    const at = text.search(new RegExp(`export const ${name}\\s*=\\s*sqliteTable\\(`))
+    const at = text.search(new RegExp(`export const ${name}\\s*=\\s*${TABLE_FN}\\(`))
     if (at >= 0) {
       const block = text.slice(at, at + 3000)
       const end = block.search(/\n\)/)
@@ -464,8 +465,8 @@ function apiFile(e) {
   const uniques = e.fields.filter((f) => f.unique)
   const St = e.status
   const label = e.labelField ? `String(row.${e.labelField.key} ?? '#' + row.id)` : '`#${row.id}`'
-  const log = (action, summary = label) => `\n    logActivity(user, '${S}', row.id, '${action}', ${summary})`
-  const write = (expr) => (uniques.length ? `refuseDuplicates(() =>\n      ${expr.replace(/\n/g, '\n  ')},\n    )` : expr)
+  const log = (action, summary = label) => `\n    await logActivity(user, '${S}', row.id, '${action}', ${summary})`
+  const write = (expr) => `await ${uniques.length ? `refuseDuplicates(() =>\n      ${expr.replace(/\n/g, '\n  ')},\n    )` : expr}`
   const ownerFn = O ? `ownerOf${pascal(O.name)}` : ''
   // Links that are checked with assertVisible before saving (the owner link is checked by ownerOf).
   const asserted = e.links.filter((L) => L !== O)
@@ -494,7 +495,7 @@ function apiFile(e) {
   L_.push(`/**`)
   L_.push(` * GET / takes these; every one is optional. limit/offset page through the rows (newest first),`)
   L_.push(` * and the answer is { rows, total }, total counting every match.`)
-  if (searched.length) L_.push(` * q: a part of ${searched.map((f) => words(f.name)).join(', ')} (SQLite LIKE: case is ignored for Latin letters only).`)
+  if (searched.length) L_.push(` * q: a part of ${searched.map((f) => words(f.name)).join(', ')} (${e.dialect === 'postgres' ? 'ILIKE: any case' : 'SQLite LIKE: case is ignored for Latin letters only'}).`)
   if (dates.length) {
     L_.push(` * <field>From / <field>To: from and to that moment, both included.`)
     L_.push(` * <field>Before / <field>After: before / after that day: today, today+7d, today-30d, week, month, year, now or 2026-05-01.`)
@@ -562,8 +563,8 @@ function apiFile(e) {
   }
   if (!owned && !e.ledger) {
     L_.push(`/** The row, if it exists and this user may change it (its creator or an admin). */`)
-    L_.push(`function editable(user: SessionUser, id: number) {`)
-    L_.push(`  const row = db.select().from(${T}).where(${byId('user', 'id')}).get()`)
+    L_.push(`async function editable(user: SessionUser, id: number) {`)
+    L_.push(`  const [row] = await db.select().from(${T}).where(${byId('user', 'id')})`)
     L_.push(`  if (!row) notFound('${words(S)}')`)
     L_.push(`  if (user.role !== 'admin' && row.createdBy !== user.id) throw new HTTPException(403, { message: 'only the person who added it or an admin can change this' })`)
     L_.push(`  return row`)
@@ -593,12 +594,11 @@ function apiFile(e) {
     L_.push(` * New ${words(T)} belong to their ${words(O.name)}'s owner, not to whoever typed them in: when an admin`)
     L_.push(` * adds one to a manager's ${words(O.singular)}, that manager sees it. (\`--owner-from creator\` generates the other way.)`)
     L_.push(` */`)
-    L_.push(`function ${ownerFn}(user: SessionUser, id: number) {`)
-    L_.push(`  const linked = db`)
+    L_.push(`async function ${ownerFn}(user: SessionUser, id: number) {`)
+    L_.push(`  const [linked] = await db`)
     L_.push(`    .select({ ownerId: ${O.table}.ownerId })`)
     L_.push(`    .from(${O.table})`)
     L_.push(`    .where(and(eq(${O.table}.id, id), visibleTo(user, ${O.table}.ownerId)))`)
-    L_.push(`    .get()`)
     L_.push(`  if (!linked) notFound('${words(O.singular)}')`)
     L_.push(`  return linked.ownerId`)
     L_.push(`}`)
@@ -619,13 +619,13 @@ function apiFile(e) {
     L_.push(` * A second row with the same ${uniques.map((f) => words(f.name)).join(' or ')} answers 409 instead of a server error (unique ${scope}).`)
     L_.push(` * The message names only the field: never the other row, its id or its owner.`)
     L_.push(` */`)
-    L_.push(`function refuseDuplicates<T>(save: () => T): T {`)
+    L_.push(`async function refuseDuplicates<T>(save: () => PromiseLike<T>): Promise<T> {`)
     L_.push(`  try {`)
-    L_.push(`    return save()`)
+    L_.push(`    return await save()`)
     L_.push(`  } catch (e) {`)
-    L_.push(`    const text = \`\${(e as Error).message} \${String((e as { cause?: unknown }).cause ?? '')}\``)
+    L_.push(`    const broke = uniqueViolation(e)`)
     for (const f of uniques) {
-      L_.push(`    if (text.includes('UNIQUE constraint failed') && text.includes('${e.sql}.${f.column}')) throw new HTTPException(409, { message: '${words(f.name)} already exists' })`)
+      L_.push(`    if (broke?.includes('${e.sql}.${f.column}')) throw new HTTPException(409, { message: '${words(f.name)} already exists' })`)
     }
     L_.push(`    throw e`)
     L_.push(`  }`)
@@ -635,46 +635,46 @@ function apiFile(e) {
   L_.push(`export const ${e.routes} = new Hono<Env>()`)
   // With staff roles (crmrails add role) a role gets only the tables app/db/roles.ts gives it.
   L_.push(e.roles ? `  .use('*', requireUser, allow('${T}'))` : `  .use('*', requireUser)`)
-  L_.push(`  .get('/', query(listQuery), (c) => {`)
+  L_.push(`  .get('/', query(listQuery), async (c) => {`)
   if (joined.length || owned || e.tenants) L_.push(`    const user = c.get('user')`)
   L_.push(`    const f = c.req.valid('query')`)
   L_.push(`    const where = ${whereOf('user')}`)
-  L_.push(`    const rows = ${from}.where(where).orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset).all()`)
-  L_.push(`    const total = db.select({ n: count() }).from(${T}).where(where).get()?.n ?? 0`)
+  L_.push(`    const rows = await ${from}.where(where).orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset)`)
+  L_.push(`    const [{ total }] = await db.select({ total: count() }).from(${T}).where(where)`)
   L_.push(`    return c.json({ rows, total })`)
   L_.push(`  })`)
   L_.push(`  // The list as a file (?format=csv or xlsx) with the same filters and owner filter as GET /; at most EXPORT_MAX rows.`)
-  L_.push(`  .get('/export', query(exportQuery), (c) => {`)
+  L_.push(`  .get('/export', query(exportQuery), async (c) => {`)
   if (joined.length || whereNeedsUser) L_.push(`    const user = c.get('user')`)
   L_.push(`    const f = c.req.valid('query')`)
-  L_.push(`    const rows = ${from}.where(${whereOf('user')}).orderBy(desc(${T}.id)).limit(EXPORT_MAX).all()`)
+  L_.push(`    const rows = await ${from}.where(${whereOf('user')}).orderBy(desc(${T}.id)).limit(EXPORT_MAX)`)
   L_.push(`    return sendTable(c, f.format, '${T}', rows, [`)
   for (const col of exportColumns(e)) L_.push(`      ${col},`)
   L_.push(`    ])`)
   L_.push(`  })`)
-  L_.push(`  .get('/:id', (c) => {`)
+  L_.push(`  .get('/:id', async (c) => {`)
   if (joined.length) L_.push(`    const user = c.get('user')`)
   const userExpr = joined.length ? 'user' : `c.get('user')`
-  L_.push(owned ? `    const row = ${from}.where(visibleRow(${userExpr}, Number(c.req.param('id')))).get()` : `    const row = ${from}.where(${byId(userExpr, "Number(c.req.param('id'))")}).get()`)
+  L_.push(owned ? `    const [row] = await ${from}.where(visibleRow(${userExpr}, Number(c.req.param('id'))))` : `    const [row] = await ${from}.where(${byId(userExpr, "Number(c.req.param('id'))")})`)
   L_.push(`    if (!row) notFound('${words(S)}')`)
   L_.push(`    return c.json(row)`)
   L_.push(`  })`)
-  const assertLines = (src) => asserted.map((L) => `    assertVisible(user, ${L.table}, ${src}.${L.key}, '${words(L.singular)}')`)
+  const assertLines = (src) => asserted.map((L) => `    await assertVisible(user, ${L.table}, ${src}.${L.key}, '${words(L.singular)}')`)
   const org = e.tenants ? ', orgId: user.orgId' : ''
-  L_.push(`  .post('/', body(input), (c) => {`)
+  L_.push(`  .post('/', body(input), async (c) => {`)
   L_.push(`    const user = c.get('user')`)
   L_.push(`    const data = c.req.valid('json')`)
   L_.push(...assertLines('data'))
   if (O) {
-    L_.push(`    const ownerId = ${ownerFn}(user, data.${O.key})`)
-    L_.push(`    const row = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId${org} })\n      .returning()\n      .get()`)}${log('created')}`)
+    L_.push(`    const ownerId = await ${ownerFn}(user, data.${O.key})`)
+    L_.push(`    const [row] = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId${org} })\n      .returning()`)}${log('created')}`)
   } else if (e.assign) {
     L_.push(`    // Handed to someone on the team (a manager may give it to a colleague), or kept by whoever adds it.`)
     L_.push(`    const ownerId = data.ownerId ?? user.id`)
-    L_.push(`    assertTeamMember(user, ownerId)`)
-    L_.push(`    const row = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId${org} })\n      .returning()\n      .get()`)}${log('created')}`)
+    L_.push(`    await assertTeamMember(user, ownerId)`)
+    L_.push(`    const [row] = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId${org} })\n      .returning()`)}${log('created')}`)
   } else {
-    L_.push(`    const row = ${write(`db\n      .insert(${T})\n      .values({ ...data, ${e.ownerKey}: user.id${org} })\n      .returning()\n      .get()`)}${log('created')}`)
+    L_.push(`    const [row] = ${write(`db\n      .insert(${T})\n      .values({ ...data, ${e.ownerKey}: user.id${org} })\n      .returning()`)}${log('created')}`)
   }
   L_.push(`    return c.json(row)`)
   L_.push(`  })`)
@@ -682,42 +682,42 @@ function apiFile(e) {
     // changesOf (app/api/_activity.ts) writes what the edit changed: "stage lead → won, amount 100.00 → 250.00".
     const moved = e.changes ? `${label} + changesOf(before, row)` : St ? `${label} + (row.${St.key} !== before.${St.key} ? \` → \${row.${St.key}}\` : '')` : label
     const needBefore = !!St || e.changes
-    L_.push(`  .patch('/:id', body(${patchInput}), (c) => {`)
+    L_.push(`  .patch('/:id', body(${patchInput}), async (c) => {`)
     L_.push(`    const user = c.get('user')`)
     L_.push(`    const id = Number(c.req.param('id'))`)
     L_.push(`    const data = c.req.valid('json')`)
     L_.push(`    if (!Object.keys(data).length) throw new HTTPException(400, { message: 'nothing to change: send at least one field' })`)
     L_.push(...assertLines('data'))
-    if (e.assign) L_.push(`    if (data.ownerId !== undefined) assertTeamMember(user, data.ownerId)`)
+    if (e.assign) L_.push(`    if (data.ownerId !== undefined) await assertTeamMember(user, data.ownerId)`)
     if (owned) {
       if (needBefore) {
-        L_.push(`    const before = db.select().from(${T}).where(visibleRow(user, id)).get()`)
+        L_.push(`    const [before] = await db.select().from(${T}).where(visibleRow(user, id))`)
         L_.push(`    if (!before) notFound('${words(S)}')`)
         if (e.flow) L_.push(`    checkMove(before.${St.key}, data.${St.key})`)
       }
       if (O) {
         L_.push(`    // Moved to another ${words(O.name)}: it now belongs to that ${words(O.name)}'s owner.`)
-        L_.push(`    const owner = data.${O.key} === undefined ? {} : { ownerId: ${ownerFn}(user, data.${O.key}) }`)
-        L_.push(`    const row = ${write(`db.update(${T}).set({ ...data, ...owner }).where(visibleRow(user, id)).returning().get()`)}`)
+        L_.push(`    const owner = data.${O.key} === undefined ? {} : { ownerId: await ${ownerFn}(user, data.${O.key}) }`)
+        L_.push(`    const [row] = ${write(`db.update(${T}).set({ ...data, ...owner }).where(visibleRow(user, id)).returning()`)}`)
       } else {
-        L_.push(`    const row = ${write(`db.update(${T}).set(data).where(visibleRow(user, id)).returning().get()`)}`)
+        L_.push(`    const [row] = ${write(`db.update(${T}).set(data).where(visibleRow(user, id)).returning()`)}`)
       }
     } else {
-      L_.push(`    ${needBefore ? 'const before = ' : ''}editable(user, id)`)
+      L_.push(`    ${needBefore ? 'const before = ' : ''}await editable(user, id)`)
       if (e.flow) L_.push(`    checkMove(before.${St.key}, data.${St.key})`)
-      L_.push(`    const row = ${write(`db.update(${T}).set(data).where(${byId('user', 'id')}).returning().get()`)}`)
+      L_.push(`    const [row] = ${write(`db.update(${T}).set(data).where(${byId('user', 'id')}).returning()`)}`)
     }
     L_.push(`    if (!row) notFound('${words(S)}')${log('updated', moved)}`)
     L_.push(`    return c.json(row)`)
     L_.push(`  })`)
-    L_.push(`  .delete('/:id', (c) => {`)
+    L_.push(`  .delete('/:id', async (c) => {`)
     L_.push(`    const user = c.get('user')`)
     L_.push(`    const id = Number(c.req.param('id'))`)
     if (owned) {
-      L_.push(`    const row = db.delete(${T}).where(visibleRow(user, id)).returning().get()`)
+      L_.push(`    const [row] = await db.delete(${T}).where(visibleRow(user, id)).returning()`)
     } else {
-      L_.push(`    editable(user, id)`)
-      L_.push(`    const row = db.delete(${T}).where(${byId('user', 'id')}).returning().get()`)
+      L_.push(`    await editable(user, id)`)
+      L_.push(`    const [row] = await db.delete(${T}).where(${byId('user', 'id')}).returning()`)
     }
     L_.push(`    if (!row) notFound('${words(S)}')${log('deleted')}`)
     for (const f of files) {
@@ -746,7 +746,7 @@ function apiFile(e) {
   H.push(`import { z } from 'zod'`)
   if (files.length) H.push(`import { zValidator } from '@hono/zod-validator'`)
   H.push(`import { ${['and', 'count', 'desc', 'eq', 'getTableColumns', 'gte', 'like', 'lte', 'or'].filter((n) => new RegExp(`(^|[^\\w.$]|\\.\\.\\.)${n}\\(`).test(bare)).join(', ')} } from 'drizzle-orm'`)
-  H.push(`import { db } from '../db/client'`)
+  H.push(`import { ${used(bare, ['db', 'uniqueViolation']).join(', ')} } from '../db/client'`)
   H.push(`import { ${schemaImports.join(', ')} } from '../db/schema'`)
   H.push(`import { ${used(bare, ['requireUser', 'Env', 'SessionUser']).map((n) => (n === 'requireUser' ? n : `type ${n}`)).join(', ')} } from './_guard'`)
   H.push(`import { ${used(bare, ['body', 'query']).join(', ')} } from './_validate'`)
@@ -772,9 +772,9 @@ function fileRoutes(e, { owned, byId, label }) {
   const out = []
   const read = (user) => (owned ? `visibleRow(${user}, id)` : byId(user, 'id'))
   // Shared rows: everyone signed in reads; editable() returns the row only to its creator or an admin (403 otherwise).
-  const editRow = (name) => (owned ? [`    const ${name} = db.select().from(${T}).where(visibleRow(user, id)).get()`, `    if (!${name}) notFound('${S}')`] : [`    const ${name} = editable(user, id)`])
-  const mayEdit = owned ? [`    if (!db.select({ id: ${T}.id }).from(${T}).where(visibleRow(user, id)).get()) notFound('${S}')`] : [`    editable(user, id)`]
-  const log = (summary) => `    logActivity(user, '${e.singular}', id, 'updated', ${label} + ${summary})`
+  const editRow = (name) => (owned ? [`    const [${name}] = await db.select().from(${T}).where(visibleRow(user, id))`, `    if (!${name}) notFound('${S}')`] : [`    const ${name} = await editable(user, id)`])
+  const mayEdit = owned ? [`    if (!(await db.select({ id: ${T}.id }).from(${T}).where(visibleRow(user, id))).length) notFound('${S}')`] : [`    await editable(user, id)`]
+  const log = (summary) => `    await logActivity(user, '${e.singular}', id, 'updated', ${label} + ${summary})`
   const head = [`    const user = c.get('user')`, `    const id = Number(c.req.param('id'))`]
   // A shared table outside an app with organizations reads a row by id alone: no user needed.
   const readHead = /\buser\b/.test(read('user')) ? head : head.slice(1)
@@ -782,9 +782,9 @@ function fileRoutes(e, { owned, byId, label }) {
     const base = `/:id/${f.key}`
     const one = f.many ? `${base}/:n` : base
     out.push(`  // ${pascal(words(f.name))}: sent only to whoever may see the ${S}.`)
-    out.push(`  .get('${one}', (c) => {`)
+    out.push(`  .get('${one}', async (c) => {`)
     out.push(...readHead)
-    out.push(`    const row = db.select({ files: ${T}.${f.key} }).from(${T}).where(${read('user')}).get()`)
+    out.push(`    const [row] = await db.select({ files: ${T}.${f.key} }).from(${T}).where(${read('user')})`)
     out.push(f.many ? `    const file = row?.files?.[Number(c.req.param('n'))]` : `    const file = row?.files`)
     out.push(`    if (!file) notFound('file')`)
     out.push(`    return sendStored(c, file.path, { name: file.name, mime: file.mime, inline: true })`)
@@ -796,31 +796,31 @@ function fileRoutes(e, { owned, byId, label }) {
       out.push(`    if ((before.${f.key} ?? []).length >= MAX_FILES) throw new HTTPException(409, { message: \`no more than \${MAX_FILES} files here\` })`)
     } else out.push(...mayEdit)
     out.push(`    const stored = await saveUpload(c.req.valid('form').file, ${f.uploadConst})`)
-    out.push(`    const row = db.select().from(${T}).where(${read('user')}).get()`)
+    out.push(`    const [row] = await db.select().from(${T}).where(${read('user')})`)
     out.push(`    if (!row) {`)
     out.push(`      removeStored(stored.path)`)
     out.push(`      notFound('${S}')`)
     out.push(`    }`)
     if (f.many) {
-      out.push(`    db.update(${T}).set({ ${f.key}: [...(row.${f.key} ?? []), stored] }).where(eq(${T}.id, id)).run()`)
+      out.push(`    await db.update(${T}).set({ ${f.key}: [...(row.${f.key} ?? []), stored] }).where(eq(${T}.id, id))`)
     } else {
-      out.push(`    db.update(${T}).set({ ${f.key}: stored }).where(eq(${T}.id, id)).run()`)
+      out.push(`    await db.update(${T}).set({ ${f.key}: stored }).where(eq(${T}.id, id))`)
       out.push(`    if (row.${f.key}) removeStored(row.${f.key}.path)`)
     }
     out.push(log(`' · + ' + stored.name`))
     out.push(`    return c.json(stored)`)
     out.push(`  })`)
-    out.push(`  .delete('${one}', (c) => {`)
+    out.push(`  .delete('${one}', async (c) => {`)
     out.push(...head, ...editRow('row'))
     if (f.many) {
       out.push(`    const n = Number(c.req.param('n'))`)
       out.push(`    const file = row.${f.key}?.[n]`)
       out.push(`    if (!file) notFound('file')`)
-      out.push(`    db.update(${T}).set({ ${f.key}: (row.${f.key} ?? []).filter((_, i) => i !== n) }).where(eq(${T}.id, id)).run()`)
+      out.push(`    await db.update(${T}).set({ ${f.key}: (row.${f.key} ?? []).filter((_, i) => i !== n) }).where(eq(${T}.id, id))`)
     } else {
       out.push(`    const file = row.${f.key}`)
       out.push(`    if (!file) notFound('file')`)
-      out.push(`    db.update(${T}).set({ ${f.key}: null }).where(eq(${T}.id, id)).run()`)
+      out.push(`    await db.update(${T}).set({ ${f.key}: null }).where(eq(${T}.id, id))`)
     }
     out.push(`    removeStored(file.path)`)
     out.push(log(`' · − ' + file.name`))
@@ -1758,19 +1758,18 @@ export function ensureTeamFile(root) {
     path,
     [
       `// Handing a row to someone (crmrails add entity --assign, add bulk): the person must be on the team${tenants ? ' of the same organization' : ''}.`,
-      `//   assertTeamMember(c.get('user'), data.ownerId)   — 404 'user not found' otherwise`,
+      `//   await assertTeamMember(c.get('user'), data.ownerId)   — 404 'user not found' otherwise`,
       `import { and, eq } from 'drizzle-orm'`,
       `import { db } from '../db/client'`,
       `import { users } from '../db/schema'`,
       `import type { SessionUser } from './_guard'`,
       `import { notFound } from './_owned'`,
       ``,
-      `export function assertTeamMember(user: SessionUser, id: number) {`,
-      `  const person = db`,
+      `export async function assertTeamMember(user: SessionUser, id: number) {`,
+      `  const [person] = await db`,
       `    .select({ id: users.id })`,
       `    .from(users)`,
       `    .where(and(eq(users.id, id)${tenants ? ', eq(users.orgId, user.orgId)' : ''}))`,
-      `    .get()`,
       `  if (!person) notFound('user')`,
       `}`,
       ``,
@@ -1896,6 +1895,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     routes: `${singular}Routes`,
     shared: opts.shared,
     tenants: !!config.tenants,
+    dialect: dialectOf(root),
     roles: existsSync(join(root, 'app', 'api', '_roles.ts')),
     ownerKey: opts.shared ? 'createdBy' : 'ownerId',
     ledger: opts.ledger,

@@ -75,7 +75,8 @@ export async function tryApp({ root = findRoot() } = {}) {
   // NODE_ENV=test: mail stays in the outbox, uploads go to a temp folder (see app/api/_mail.ts, _files.ts).
   const server = spawn('bun', ['server.ts'], {
     cwd: root,
-    env: { ...process.env, PORT: String(port), DATABASE_PATH: join(tmp, 'try.db'), UPLOADS_DIR: join(tmp, 'uploads'), NODE_ENV: 'test', MAIL_PROVIDER: '' },
+    // A Postgres app gets PGlite in memory: Postgres inside the server process, gone when it stops.
+    env: { ...process.env, PORT: String(port), DATABASE_PATH: join(tmp, 'try.db'), DATABASE_URL: 'pglite:memory', UPLOADS_DIR: join(tmp, 'uploads'), NODE_ENV: 'test', MAIL_PROVIDER: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let exited = null
@@ -1021,7 +1022,7 @@ export async function tryApp({ root = findRoot() } = {}) {
       // The app's own lines of each stack, paths relative to the app.
       const errs = [...new Set(log.filter((l) => /error|Error|^\s*at /.test(l) && !l.includes('node_modules') && !l.includes('(bun:')).map((l) => l.split(root + '/').join('').trim()))]
       if (errs.length) lines.push('server log:', ...errs.slice(0, 8).map((l) => `    ${l.slice(0, 200)}`))
-      if (up && log.some((l) => /no such table|no such column|has no column named/.test(l))) lines.push('a table or column is missing from the database: run bunx crmrails db, then try again')
+      if (up && log.some((l) => /no such table|no such column|has no column named|column "[^"]*" (of relation "[^"]*" )?does not exist|relation "[^"]*" does not exist/.test(l))) lines.push('a table or column is missing from the database: run bunx crmrails db, then try again')
     }
     lines.push(failed ? `${failed} failed` : 'all passed')
     console.log(lines.join('\n'))

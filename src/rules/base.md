@@ -1,6 +1,6 @@
 # AGENTS.md — crmrails app (crmrails {{VERSION}})
 
-Bun + Hono + Drizzle (SQLite) + React. The person you work for rarely reads code: talk about what the app does.
+Bun + Hono + Drizzle ({{db}}) + React. The person you work for rarely reads code: talk about what the app does.
 
 ## The usual path
 
@@ -10,15 +10,15 @@ Bun + Hono + Drizzle (SQLite) + React. The person you work for rarely reads code
     bunx crmrails check
     bunx crmrails try
 
-Each `add` prints what it wrote and where business rules go. `check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
+Each `add` prints what it wrote and where rules go. `check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
 
 ## Commands
 
 - `bunx crmrails db` after editing `app/db/` (writes the migration, applied on next start; `--redo` replaces the newest unapplied one).
-- `bunx crmrails snapshot` before a risky change; `undo` puts code and local data back (`--code` keeps the data).
-- `bun run dev` (http://localhost:3000) is for the person to look at the app.
-- `bunx crmrails ship` puts the app online (rolls back on failure); `import` brings data from a file or another service.
-- Details: `bunx crmrails help deploy|import|lists|owners|public|tests`.
+- `bunx crmrails snapshot` before a risky change; `undo` restores code and local data (`--code`: code only).
+- `bun run dev` (http://localhost:3000) is for the person.
+- `bunx crmrails ship` puts the app online (rolls back on failure); `import` brings data from a file or a service.
+- Details: `bunx crmrails help database|deploy|import|lists|owners|public|tests`.
 
 ## Generators: one command per step, then edit what they wrote
 
@@ -44,7 +44,7 @@ Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, saved views, bulk edit
 | Endpoints | `app/api/<area>.ts` (Hono, chained), mounted in `app/api/index.ts`; input via `body()` / `query()` from `_validate.ts` |
 | Access | `_guard.ts`: `requireUser`, `requireRole('admin')`, `rateLimit()`; `_owned.ts`: `visibleTo`, `assertVisible`, `notFound` |
 | Pages | `app/ui/pages/<Name>.tsx`, listed in `app/ui/pages.ts` (`public: true` = no sign-in); blocks in `app/ui/kit.tsx`; data via `call(client.api.<area>.$get(...))` |
-| Tests | `app/test/<area>.test.ts`: `as('manager')`, `anon()`, `seed(table)` from `app/test/harness.ts` |
+| Tests | `app/test/<area>.test.ts`: `await as('manager')`, `anon()`, `await seed(table)` from `app/test/harness.ts` |
 | E-mail, files, assignee, activity log | `_mail.ts` `sendMail`, `_files.ts` `saveUpload` / `sendStored`, `_assign.ts` `pickAssignee`, `_activity.ts` `logActivity`: usage atop each file |
 | Server-rendered public pages | `app/site/<area>.ts`, wired in `server.ts` |
 | Text people see | `t('English text')` from `app/i18n.ts`; Russian in `app/locales/ru.ts` |
@@ -66,4 +66,4 @@ It calls every route on an in-memory database (never `data.db`):
 - Migrations: a new required column needs `.default(...)`. If `crmrails db` says `NOT created: this schema change deletes data`, ask the user in plain words; only after a yes run `bunx crmrails db --allow-data-loss`. Never edit `drizzle/`.
 - No secrets in code, no env in `app/ui`; every API file mounted; types pass without `any` or `@ts-ignore`.
 
-Errors: `throw new HTTPException(400, { message })`. Money in integer cents (`money()` shows it), dates as timestamps. Ask before making customer data shared.
+Errors: `throw new HTTPException(400, { message })`. Queries are awaited. Money in integer cents (`money()` shows it), dates as timestamps. Ask before making customer data shared.

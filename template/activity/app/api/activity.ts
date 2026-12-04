@@ -11,9 +11,9 @@ import { visibleTo } from './_owned'
 
 export const activityRoutes = new Hono<Env>()
   .use('*', requireUser)
-  .get('/', query(z.object({ entity: z.string().optional(), entityId: z.coerce.number().int().optional() })), (c) => {
+  .get('/', query(z.object({ entity: z.string().optional(), entityId: z.coerce.number().int().optional() })), async (c) => {
     const { entity, entityId } = c.req.valid('query')
-    const rows = db
+    const rows = await db
       .select({
         id: activities.id,
         entity: activities.entity,
@@ -34,6 +34,5 @@ export const activityRoutes = new Hono<Env>()
       )
       .orderBy(desc(activities.id))
       .limit(200)
-      .all()
     return c.json(rows)
   })

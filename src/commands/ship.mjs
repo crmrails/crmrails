@@ -12,16 +12,17 @@ import { runCheck } from './check.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { makeTransport, parseHost } from '../deploy/transport.mjs'
 import * as plan from '../deploy/plan.mjs'
+import { dialectOf } from '../lib/dialect.mjs'
 
 const USAGE = `usage:
-  crmrails ship init <user@host | local:/abs/path> [--domain d] [--port n] [--name prod]
+  crmrails ship init <user@host | local:/abs/path> [--domain d] [--port n] [--name prod] [--with-postgres]
   crmrails ship [--name prod] [--dry-run]
   crmrails ship rollback [--data] [--name prod]
   crmrails ship backup [--pull] [--name prod]
   crmrails ship status [--name prod]`
 
 function parseArgs(argv) {
-  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, domain: null, port: null }
+  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, domain: null, port: null, withPostgres: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const value = () => {
@@ -35,6 +36,7 @@ function parseArgs(argv) {
     else if (a === '--dry-run') out.dry = true
     else if (a === '--data') out.data = true
     else if (a === '--pull') out.pull = true
+    else if (a === '--with-postgres') out.withPostgres = true
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}\n${USAGE}`)
     else if (!out.sub && ['init', 'rollback', 'backup', 'status'].includes(a)) out.sub = a
     else out.args.push(a)
@@ -55,7 +57,7 @@ function targetOf(root, name) {
   const d = config.deploy?.[name]
   if (!d) throw new Error(`no deploy target "${name}" in crmrails.json; first run: crmrails ship init root@<server ip> --domain <domain>${name === 'prod' ? '' : ` --name ${name}`}`)
   const where = parseHost(d.host)
-  return { name, app: appName(root), host: d.host, domain: d.domain ?? null, dir: d.dir, port: d.port ?? 3000, keep: d.keep ?? 14, local: where.local }
+  return { name, app: appName(root), host: d.host, domain: d.domain ?? null, dir: d.dir, port: d.port ?? 3000, keep: d.keep ?? 14, local: where.local, db: dialectOf(root), withPostgres: !!d.withPostgres }
 }
 
 /** 20261203T101530Z — sorts by time, which is how "previous release" is found. */
@@ -115,9 +117,25 @@ function verifyHealth(h, id) {
   return { ok: true, health, warnings }
 }
 
+/**
+ * A Postgres app needs a Postgres server in production: DATABASE_URL=postgres://… in .env.production (a managed one: Neon,
+ * Supabase, Railway…), or ship init --with-postgres. PGlite (pglite:…) is for this machine only: pg_dump cannot back it up.
+ * Answers the reason it cannot be shipped, or null.
+ */
+function postgresProblem(root, t) {
+  if (t.db !== 'postgres' || t.withPostgres) return null
+  const path = join(root, '.env.production')
+  const url = existsSync(path) ? readFileSync(path, 'utf8').match(/^\s*(?:export\s+)?DATABASE_URL\s*=\s*["']?([^"'\s]*)/m)?.[1] : undefined
+  if (!url) return 'this app keeps its data in Postgres: put DATABASE_URL=postgres://user:password@host:5432/name in .env.production (a managed Postgres: Neon, Supabase, Railway), or run crmrails ship init <host> --with-postgres to put Postgres on the server (crmrails help database)'
+  if (!/^postgres(ql)?:\/\//.test(url)) return `DATABASE_URL in .env.production is ${url.split(':')[0]}:…; on a server it must be postgres://user:password@host:5432/name (PGlite is for this machine only; crmrails help database)`
+  return null
+}
+
 async function init(root, o) {
   const host = o.args[0]
   const where = parseHost(host)
+  if (o.withPostgres && dialectOf(root) !== 'postgres') throw new Error('--with-postgres is for apps made with --db postgres; this app keeps its data in SQLite (data.db)')
+  if (o.withPostgres && where.local) throw new Error('--with-postgres installs Postgres on a Debian/Ubuntu server; a local: target uses the DATABASE_URL in .env.production')
   const app = appName(root)
   const config = loadConfig(root)
   const prev = config.deploy?.[o.name] ?? {}
@@ -127,6 +145,7 @@ async function init(root, o) {
     dir: where.local ? where.dir : (prev.dir ?? `/srv/${app}`),
     port: o.port ?? prev.port ?? 3000,
     keep: prev.keep ?? 14,
+    ...(o.withPostgres || prev.withPostgres ? { withPostgres: true } : {}),
   }
   config.deploy = { ...(config.deploy ?? {}), [o.name]: entry }
   saveConfig(root, config)
@@ -150,6 +169,13 @@ async function deploy(root, o) {
   const t = targetOf(root, o.name)
   const tr = makeTransport(t, { dry: o.dry })
   const out = { ok: false, release: null, step: null, rolledBack: false, error: null, logTail: [] }
+
+  // 0. Postgres apps: a database the server can reach and back up.
+  const pgProblem = postgresProblem(root, t)
+  if (pgProblem) {
+    print({ ...out, step: 'database', error: `${pgProblem}. Nothing was uploaded.` })
+    return 1
+  }
 
   // 1. CHECK — nothing leaves this machine unless the full check passes.
   if (o.dry) log('dry run: check and snapshot are skipped; printing what would run')

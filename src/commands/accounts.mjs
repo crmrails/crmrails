@@ -11,6 +11,7 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
+import { awaitHelpers } from '../lib/awaits.mjs'
 import { ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { totalIsMoney, totalRef } from '../lib/totalrows.mjs'
 import { ensureImport } from './total.mjs'
@@ -327,20 +328,19 @@ const SESSION_DAYS = 30
 export type Account = { id: number; ${R}: number; email: string; name: string }
 export type AccountEnv = { Variables: { account: Account } }
 
-export function accountFromSession(sid: string | undefined): Account | null {
+export async function accountFromSession(sid: string | undefined): Promise<Account | null> {
   if (!sid) return null
-  const row = db
+  const [row] = await db
     .select({ id: ${k}Accounts.id, ${R}: ${k}Accounts.${R}, email: ${k}Accounts.email, name: ${k}Accounts.name })
     .from(${k}Sessions)
     .innerJoin(${k}Accounts, eq(${k}Accounts.id, ${k}Sessions.accountId))
     .where(and(eq(${k}Sessions.id, sid), gt(${k}Sessions.expiresAt, new Date())))
-    .get()
   return row ?? null
 }
 
 /** A signed-in ${words(k)}, or 401. Sets c.get('account'). */
 export const requireAccount = createMiddleware<AccountEnv>(async (c, next) => {
-  const account = accountFromSession(getCookie(c, COOKIE))
+  const account = await accountFromSession(getCookie(c, COOKIE))
   if (!account) throw new HTTPException(401, { message: 'sign in first' })
   c.set('account', account)
   await next()
@@ -351,11 +351,9 @@ export function mine(account: Account, column: SQLiteColumn) {
   return eq(column, account.${R})
 }
 
-export function startSession(accountId: number) {
+export async function startSession(accountId: number) {
   const id = crypto.randomUUID() + crypto.randomUUID()
-  db.insert(${k}Sessions)
-    .values({ id, accountId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400_000) })
-    .run()
+  await db.insert(${k}Sessions).values({ id, accountId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400_000) })
   return id
 }
 
@@ -376,8 +374,8 @@ function teamOwner({ k, rec }, { forRecord = false } = {}) {
   if (!rec.shared && !forRecord) {
     return [
       `/** Who on the team owns what ${an(words(k))} adds: the owner of their ${words(rec.singular)}. */`,
-      `function teamOwner(account: Account) {`,
-      `  const linked = db.select({ ownerId: ${rec.plural}.ownerId }).from(${rec.plural}).where(eq(${rec.plural}.id, account.${rec.key})).get()`,
+      `async function teamOwner(account: Account) {`,
+      `  const [linked] = await db.select({ ownerId: ${rec.plural}.ownerId }).from(${rec.plural}).where(eq(${rec.plural}.id, account.${rec.key}))`,
       `  if (!linked) notFound('${words(rec.singular)}')`,
       `  return linked.ownerId`,
       `}`,
@@ -385,8 +383,8 @@ function teamOwner({ k, rec }, { forRecord = false } = {}) {
   }
   return [
     `/** Who on the team owns what ${an(words(k))} ${forRecord ? 'signs up with' : 'adds'}: the first admin${rec.shared ? ` (${rec.plural} are shared, nobody owns one)` : ''}. */`,
-    `function teamOwner() {`,
-    `  const admin = db.select({ id: users.id }).from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).get()`,
+    `async function teamOwner() {`,
+    `  const [admin] = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).limit(1)`,
     `  if (!admin) throw new HTTPException(503, { message: 'nobody can take this yet: the first account is not created' })`,
     `  return admin.id`,
     `}`,
@@ -405,46 +403,46 @@ function authFile(a) {
   body.push('')
   if (signup) body.push(...teamOwner(a, { forRecord: true }), '')
   body.push(`export const ${k}AuthRoutes = new Hono()`)
-  body.push(`  .get('/me', (c) => {`)
-  body.push(`    const account = accountFromSession(getCookie(c, COOKIE))`)
+  body.push(`  .get('/me', async (c) => {`)
+  body.push(`    const account = await accountFromSession(getCookie(c, COOKIE))`)
   if (label) {
-    body.push(`    const linked = account ? db.select({ label: ${rec.plural}.${label.key} }).from(${rec.plural}).where(eq(${rec.plural}.id, account.${R})).get() : undefined`)
+    body.push(`    const [linked] = account ? await db.select({ label: ${rec.plural}.${label.key} }).from(${rec.plural}).where(eq(${rec.plural}.id, account.${R})) : []`)
     body.push(`    return c.json({ account: account ? { name: account.name, email: account.email, record: String(linked?.label ?? '') } : null, signup: ${signup} })`)
   } else body.push(`    return c.json({ account: account ? { name: account.name, email: account.email, record: '' } : null, signup: ${signup} })`)
   body.push(`  })`)
   body.push(`  // An invite link: set a password, get signed in. Each link works once, for 7 days.`)
   body.push(`  .post('/join', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ token: z.string().min(10), password })), async (c) => {`)
   body.push(`    const { token, password } = c.req.valid('json')`)
-  body.push(`    const invite = db`)
+  body.push(`    const [invite] = await db`)
   body.push(`      .select()`)
   body.push(`      .from(${k}Invites)`)
   body.push(`      .where(and(eq(${k}Invites.tokenHash, hashToken(token)), isNull(${k}Invites.usedAt), gt(${k}Invites.expiresAt, new Date())))`)
-  body.push(`      .get()`)
   body.push(`    if (!invite) throw new HTTPException(410, { message: 'this invite link was already used or has expired; ask for a new one' })`)
   body.push(`    const passwordHash = await hashPassword(password)`)
-  body.push(`    const accountId = db.transaction((tx) => {`)
-  body.push(`      tx.update(${k}Invites).set({ usedAt: new Date() }).where(eq(${k}Invites.tokenHash, invite.tokenHash)).run()`)
-  body.push(`      const existing = tx.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email)).get()`)
+  body.push(`    const accountId = await db.transaction(async (tx) => {`)
+  body.push(`      await tx.update(${k}Invites).set({ usedAt: new Date() }).where(eq(${k}Invites.tokenHash, invite.tokenHash))`)
+  body.push(`      const [existing] = await tx.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email))`)
   body.push(`      // A new invite or a forgot-password link for an e-mail that has an account: a new password, the ${words(rec.singular)} of the link, and every other session ends.`)
   body.push(`      if (existing) {`)
-  body.push(`        tx.update(${k}Accounts).set({ passwordHash, ${R}: invite.${R} }).where(eq(${k}Accounts.id, existing.id)).run()`)
-  body.push(`        tx.delete(${k}Sessions).where(eq(${k}Sessions.accountId, existing.id)).run()`)
+  body.push(`        await tx.update(${k}Accounts).set({ passwordHash, ${R}: invite.${R} }).where(eq(${k}Accounts.id, existing.id))`)
+  body.push(`        await tx.delete(${k}Sessions).where(eq(${k}Sessions.accountId, existing.id))`)
   body.push(`        return existing.id`)
   body.push(`      }`)
-  body.push(`      return tx.insert(${k}Accounts).values({ ${R}: invite.${R}, email: invite.email, name: invite.name, passwordHash }).returning({ id: ${k}Accounts.id }).get().id`)
+  body.push(`      const [created] = await tx.insert(${k}Accounts).values({ ${R}: invite.${R}, email: invite.email, name: invite.name, passwordHash }).returning({ id: ${k}Accounts.id })`)
+  body.push(`      return created.id`)
   body.push(`    })`)
-  body.push(`    setCookie(c, COOKIE, startSession(accountId), cookieOptions)`)
+  body.push(`    setCookie(c, COOKIE, await startSession(accountId), cookieOptions)`)
   body.push(`    return c.json({ ok: true })`)
   body.push(`  })`)
   body.push(`  // Forgot password: the same answer for any address; an account gets a one-time link (30 minutes) to /join, which sets a new password.`)
-  body.push(`  .post('/forgot', rateLimit({ max: 5, windowSec: 600 }), body(z.object({ email: z.email().toLowerCase() })), (c) => {`)
+  body.push(`  .post('/forgot', rateLimit({ max: 5, windowSec: 600 }), body(z.object({ email: z.email().toLowerCase() })), async (c) => {`)
   body.push(`    const { email } = c.req.valid('json')`)
-  body.push(`    const account = db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email)).get()`)
+  body.push(`    const [account] = await db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email))`)
   body.push(`    if (account) {`)
   body.push(`      const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')`)
-  body.push(`      db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}: account.${R}, email, name: account.name, expiresAt: new Date(Date.now() + 30 * 60_000) }).run()`)
+  body.push(`      await db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}: account.${R}, email, name: account.name, expiresAt: new Date(Date.now() + 30 * 60_000) })`)
   body.push(`      const link = \`\${(process.env.APP_URL ?? new URL(c.req.url).origin).replace(/\\/$/, '')}/#/${k}/join/\${token}\``)
-  body.push(`      sendMail({`)
+  body.push(`      await sendMail({`)
   body.push(`        to: email,`)
   body.push(`        subject: t('Set a new password'),`)
   body.push(`        text: t('Hello, {name}. To set a new password, open this link within 30 minutes: {link} If you did not ask for it, ignore this message.', { name: account.name, link }),`)
@@ -454,14 +452,14 @@ function authFile(a) {
   body.push(`  })`)
   body.push(`  .post('/login', rateLimit({ max: 10, windowSec: 300 }), body(z.object({ email: z.email().toLowerCase(), password })), async (c) => {`)
   body.push(`    const { email, password } = c.req.valid('json')`)
-  body.push(`    const account = db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email)).get()`)
+  body.push(`    const [account] = await db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email))`)
   body.push(`    if (!account || !(await verifyPassword(password, account.passwordHash))) throw new HTTPException(401, { message: 'wrong email or password' })`)
-  body.push(`    setCookie(c, COOKIE, startSession(account.id), cookieOptions)`)
+  body.push(`    setCookie(c, COOKIE, await startSession(account.id), cookieOptions)`)
   body.push(`    return c.json({ ok: true })`)
   body.push(`  })`)
-  body.push(`  .post('/logout', rateLimit({ max: 30, windowSec: 60 }), (c) => {`)
+  body.push(`  .post('/logout', rateLimit({ max: 30, windowSec: 60 }), async (c) => {`)
   body.push(`    const sid = getCookie(c, COOKIE)`)
-  body.push(`    if (sid) db.delete(${k}Sessions).where(eq(${k}Sessions.id, sid)).run()`)
+  body.push(`    if (sid) await db.delete(${k}Sessions).where(eq(${k}Sessions.id, sid))`)
   body.push(`    deleteCookie(c, COOKIE, { path: '/' })`)
   body.push(`    return c.json({ ok: true })`)
   body.push(`  })`)
@@ -470,16 +468,17 @@ function authFile(a) {
     body.push(`  // Anyone may sign up (crmrails add accounts --signup): a new ${words(rec.singular)} named after them, owned by the first admin.`)
     body.push(`  .post('/signup', rateLimit({ max: 5, windowSec: 3600 }), body(z.object({ name: z.string().trim().min(1).max(200), email: z.email().toLowerCase(), password })), async (c) => {`)
     body.push(`    const { name, email, password } = c.req.valid('json')`)
-    body.push(`    if (db.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, email)).get()) {`)
+    body.push(`    if ((await db.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, email))).length) {`)
     body.push(`      throw new HTTPException(409, { message: 'this email already has an account; sign in instead' })`)
     body.push(`    }`)
-    body.push(`    const owner = teamOwner()`)
+    body.push(`    const owner = await teamOwner()`)
     body.push(`    const passwordHash = await hashPassword(password)`)
-    body.push(`    const accountId = db.transaction((tx) => {`)
-    body.push(`      const linked = tx.insert(${rec.plural}).values({ ${label.key}: name, ${owner}: owner }).returning({ id: ${rec.plural}.id }).get()`)
-    body.push(`      return tx.insert(${k}Accounts).values({ ${R}: linked.id, email, name, passwordHash }).returning({ id: ${k}Accounts.id }).get().id`)
+    body.push(`    const accountId = await db.transaction(async (tx) => {`)
+    body.push(`      const [linked] = await tx.insert(${rec.plural}).values({ ${label.key}: name, ${owner}: owner }).returning({ id: ${rec.plural}.id })`)
+    body.push(`      const [created] = await tx.insert(${k}Accounts).values({ ${R}: linked.id, email, name, passwordHash }).returning({ id: ${k}Accounts.id })`)
+    body.push(`      return created.id`)
     body.push(`    })`)
-    body.push(`    setCookie(c, COOKIE, startSession(accountId), cookieOptions)`)
+    body.push(`    setCookie(c, COOKIE, await startSession(accountId), cookieOptions)`)
     body.push(`    return c.json({ ok: true })`)
     body.push(`  })`)
   }
@@ -521,37 +520,36 @@ const INVITE_DAYS = 7
 export const ${k}AccessRoutes = new Hono<Env>()
   .use('*', requireUser${roles ? `, allow('${rec.plural}')` : ''})
   // ?${R}=5: who has access to that ${words(rec.singular)}.
-  .get('/', query(z.object({ ${R}: z.coerce.number().int() })), (c) => {
+  .get('/', query(z.object({ ${R}: z.coerce.number().int() })), async (c) => {
     const { ${R} } = c.req.valid('query')
-    assertVisible(c.get('user'), ${rec.plural}, ${R}, '${words(rec.singular)}')
+    await assertVisible(c.get('user'), ${rec.plural}, ${R}, '${words(rec.singular)}')
     return c.json(
-      db
+      await db
         .select({ id: ${k}Accounts.id, name: ${k}Accounts.name, email: ${k}Accounts.email, createdAt: ${k}Accounts.createdAt })
         .from(${k}Accounts)
-        .where(eq(${k}Accounts.${R}, ${R}))
-        .all(),
+        .where(eq(${k}Accounts.${R}, ${R})),
     )
   })
-  .post('/', body(z.object({ ${R}: z.number().int(), email: z.email().toLowerCase(), name: z.string().trim().min(1).max(200) })), (c) => {
+  .post('/', body(z.object({ ${R}: z.number().int(), email: z.email().toLowerCase(), name: z.string().trim().min(1).max(200) })), async (c) => {
     const { ${R}, email, name } = c.req.valid('json')
-    assertVisible(c.get('user'), ${rec.plural}, ${R}, '${words(rec.singular)}')
+    await assertVisible(c.get('user'), ${rec.plural}, ${R}, '${words(rec.singular)}')
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
     const expiresAt = new Date(Date.now() + INVITE_DAYS * 86400_000)
-    db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}, email, name, expiresAt }).run()
+    await db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}, email, name, expiresAt })
     // The same link by e-mail (mail_outbox; delivered only when MAIL_PROVIDER is set). APP_URL makes it absolute.
     const url = \`\${(process.env.APP_URL ?? new URL(c.req.url).origin).replace(/\\/$/, '')}/#/${k}/join/\${token}\`
-    sendMail({
+    await sendMail({
       to: email,
       subject: t('Your sign-in link'),
       text: [t('Hello, {name}!', { name }), t('Open this link to set your password: {url}', { url }), t('The link works once and expires in {days} days.', { days: INVITE_DAYS })].join('\\n\\n'),
     })
     return c.json({ link: \`/#/${k}/join/\${token}\`, expiresAt })
   })
-  .delete('/:id', (c) => {
-    const account = db.select({ ${R}: ${k}Accounts.${R} }).from(${k}Accounts).where(eq(${k}Accounts.id, Number(c.req.param('id')))).get()
+  .delete('/:id', async (c) => {
+    const [account] = await db.select({ ${R}: ${k}Accounts.${R} }).from(${k}Accounts).where(eq(${k}Accounts.id, Number(c.req.param('id'))))
     if (!account) notFound('account')
-    assertVisible(c.get('user'), ${rec.plural}, account.${R}, 'account')
-    db.delete(${k}Accounts).where(eq(${k}Accounts.id, Number(c.req.param('id')))).run()
+    await assertVisible(c.get('user'), ${rec.plural}, account.${R}, 'account')
+    await db.delete(${k}Accounts).where(eq(${k}Accounts.id, Number(c.req.param('id'))))
     return c.json({ ok: true })
   })
 `
@@ -584,8 +582,8 @@ function downloads(e, where) {
   for (const f of e.fields.filter((x) => x.type === 'file')) {
     const id = `eq(${T}.id, Number(c.req.param('id')))`
     out.push(`  // ${pascal(words(f.name))}: sent only when the ${words(e.singular)} is ${where ? 'theirs' : 'readable'}, as on the staff route.`)
-    out.push(`  .get('/${T}/:id/${f.key}${f.many ? '/:n' : ''}', (c) => {`)
-    out.push(`    const row = db.select({ files: ${T}.${f.key} }).from(${T}).where(${where ? `and(${id}, ${where})` : id}).get()`)
+    out.push(`  .get('/${T}/:id/${f.key}${f.many ? '/:n' : ''}', async (c) => {`)
+    out.push(`    const [row] = await db.select({ files: ${T}.${f.key} }).from(${T}).where(${where ? `and(${id}, ${where})` : id})`)
     out.push(f.many ? `    const file = row?.files?.[Number(c.req.param('n'))]` : `    const file = row?.files`)
     out.push(`    if (!file) notFound('file')`)
     out.push(`    return sendStored(c, file.path, { name: file.name, mime: file.mime, inline: true })`)
@@ -626,11 +624,11 @@ function routesFile(a) {
   const uniqueInput = sees.some((e) => e.create && e.input.some((f) => f.unique))
   if (uniqueInput) {
     B.push(`/** A duplicate of a unique value answers 409, naming only the field. */`)
-    B.push(`function refuseDuplicates<T>(save: () => T): T {`)
+    B.push(`async function refuseDuplicates<T>(save: () => PromiseLike<T>): Promise<T> {`)
     B.push(`  try {`)
-    B.push(`    return save()`)
+    B.push(`    return await save()`)
     B.push(`  } catch (e) {`)
-    B.push(`    if (String((e as Error).message + String((e as { cause?: unknown }).cause ?? '')).includes('UNIQUE constraint failed')) throw new HTTPException(409, { message: 'this value already exists' })`)
+    B.push(`    if (uniqueViolation(e)) throw new HTTPException(409, { message: 'this value already exists' })`)
     B.push(`    throw e`)
     B.push(`  }`)
     B.push(`}`)
@@ -651,8 +649,8 @@ function routesFile(a) {
   B.push(`export const ${k}CabinetRoutes = new Hono<AccountEnv>()`)
   B.push(`  .use('*', requireAccount)`)
   B.push(`  // Their own ${words(rec.singular)} only: its id is the account's ${R}.`)
-  B.push(`  .get('/summary', (c) => {`)
-  B.push(`    const row = db.select(summaryFields()).from(${rt}).where(mine(c.get('account'), ${rt}.id)).get()`)
+  B.push(`  .get('/summary', async (c) => {`)
+  B.push(`    const [row] = await db.select(summaryFields()).from(${rt}).where(mine(c.get('account'), ${rt}.id))`)
   B.push(`    if (!row) notFound('${words(rec.singular)}')`)
   B.push(`    return c.json(row)`)
   B.push(`  })`)
@@ -660,15 +658,15 @@ function routesFile(a) {
     const T = e.plural
     const joins = joinsOf(e, a)
     const from = (where) => `db.select(${e.singular}Fields).from(${T})${joins.map((j) => `.leftJoin(${j.table}, eq(${j.table}.id, ${T}.${j.key}))`).join('')}.where(${where})`
-    B.push(`  .get('/${T}', query(page), (c) => {`)
+    B.push(`  .get('/${T}', query(page), async (c) => {`)
     B.push(`    const f = c.req.valid('query')`)
     B.push(`    const where = mine(c.get('account'), ${T}.${e.by.key})`)
-    B.push(`    const rows = ${from('where')}.orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset).all()`)
-    B.push(`    const total = db.select({ n: count() }).from(${T}).where(where).get()?.n ?? 0`)
+    B.push(`    const rows = await ${from('where')}.orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset)`)
+    B.push(`    const [{ total }] = await db.select({ total: count() }).from(${T}).where(where)`)
     B.push(`    return c.json({ rows, total })`)
     B.push(`  })`)
-    B.push(`  .get('/${T}/:id', (c) => {`)
-    B.push(`    const row = ${from(`and(eq(${T}.id, Number(c.req.param('id'))), mine(c.get('account'), ${T}.${e.by.key}))`)}.get()`)
+    B.push(`  .get('/${T}/:id', async (c) => {`)
+    B.push(`    const [row] = await ${from(`and(eq(${T}.id, Number(c.req.param('id'))), mine(c.get('account'), ${T}.${e.by.key}))`)}`)
     B.push(`    if (!row) notFound('${words(e.singular)}')`)
     B.push(`    return c.json(row)`)
     B.push(`  })`)
@@ -676,28 +674,29 @@ function routesFile(a) {
     if (e.create) {
       const owner = e.shared ? 'createdBy' : 'ownerId'
       B.push(`  // A new ${words(e.singular)} is always linked to the account's own ${words(rec.singular)}, whatever the body says.`)
-      B.push(`  .post('/${T}', body(new${e.Singular}), (c) => {`)
+      B.push(`  .post('/${T}', body(new${e.Singular}), async (c) => {`)
       B.push(`    const account = c.get('account')`)
       B.push(`    const data = c.req.valid('json')`)
       for (const f of e.input.filter((f) => f.type === 'ref')) {
-        B.push(`    if (data.${f.key} != null && !db.select({ id: ${f.ref}.id }).from(${f.ref}).where(eq(${f.ref}.id, data.${f.key})).get()) notFound('${words(f.name)}')`)
+        B.push(`    if (data.${f.key} != null && !(await db.select({ id: ${f.ref}.id }).from(${f.ref}).where(eq(${f.ref}.id, data.${f.key}))).length) notFound('${words(f.name)}')`)
       }
-      const insert = `db.insert(${T}).values({ ...data, ${e.by.key}: account.${R}, ${owner}: teamOwner(${rec.shared ? '' : 'account'}) }).returning({ id: ${T}.id }).get()`
-      B.push(`    const { id } = ${e.input.some((f) => f.unique) ? `refuseDuplicates(() => ${insert})` : insert}`)
-      B.push(`    return c.json(${from(`eq(${T}.id, id)`)}.get())`)
+      B.push(`    const owner = await teamOwner(${rec.shared ? '' : 'account'})`)
+      const insert = `db.insert(${T}).values({ ...data, ${e.by.key}: account.${R}, ${owner}: owner }).returning({ id: ${T}.id })`
+      B.push(`    const [{ id }] = await ${e.input.some((f) => f.unique) ? `refuseDuplicates(() => ${insert})` : insert}`)
+      B.push(`    return c.json((await ${from(`eq(${T}.id, id)`)})[0])`)
       B.push(`  })`)
     }
   }
   for (const r of reads) {
     const T = r.plural
-    B.push(`  .get('/${T}', query(page), (c) => {`)
+    B.push(`  .get('/${T}', query(page), async (c) => {`)
     B.push(`    const f = c.req.valid('query')`)
-    B.push(`    const rows = db.select(${r.singular}Fields).from(${T}).orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset).all()`)
-    B.push(`    const total = db.select({ n: count() }).from(${T}).get()?.n ?? 0`)
+    B.push(`    const rows = await db.select(${r.singular}Fields).from(${T}).orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset)`)
+    B.push(`    const [{ total }] = await db.select({ total: count() }).from(${T})`)
     B.push(`    return c.json({ rows, total })`)
     B.push(`  })`)
-    B.push(`  .get('/${T}/:id', (c) => {`)
-    B.push(`    const row = db.select(${r.singular}Fields).from(${T}).where(eq(${T}.id, Number(c.req.param('id')))).get()`)
+    B.push(`  .get('/${T}/:id', async (c) => {`)
+    B.push(`    const [row] = await db.select(${r.singular}Fields).from(${T}).where(eq(${T}.id, Number(c.req.param('id'))))`)
     B.push(`    if (!row) notFound('${words(r.singular)}')`)
     B.push(`    return c.json(row)`)
     B.push(`  })`)
@@ -714,7 +713,7 @@ function routesFile(a) {
   if (code.includes('HTTPException')) H.push(`import { HTTPException } from 'hono/http-exception'`)
   H.push(`import { z } from 'zod'`)
   H.push(`import { ${used(code, ['and', 'asc', 'count', 'desc', 'eq']).join(', ')} } from 'drizzle-orm'`)
-  H.push(`import { db } from '../db/client'`)
+  H.push(`import { ${used(code, ['db', 'uniqueViolation']).join(', ')} } from '../db/client'`)
   H.push(`import { ${[...tables, ...used(code, ['users']), ...[...consts].filter((c) => used(code, [c]).length)].join(', ')} } from '../db/schema'`)
   if (a.totals.length) H.push(`import { ${a.totals.map((x) => x.expr).join(', ')} } from '../db/totals'`)
   H.push(`import { ${used(code, ['body', 'query']).join(', ')} } from './_validate'`)
@@ -1103,10 +1102,10 @@ function testFile(a) {
   const owned = !rec.shared
   const T = []
   T.push(`/** A ${words(k)} of ${words(rec.singular)} \`${R}\`, signed in: request(method, '/${k}/...', json?) calls /api with their cookie. */`)
-  T.push(`function ${k}(${R}: number) {`)
-  T.push(`  const account = db.insert(${k}Accounts).values({ ${R}, email: \`${k}-\${crypto.randomUUID()}@example.test\`, name: 'Test ${words(k)}', passwordHash: 'x' }).returning().get()`)
+  T.push(`async function ${k}(${R}: number) {`)
+  T.push(`  const [account] = await db.insert(${k}Accounts).values({ ${R}, email: \`${k}-\${crypto.randomUUID()}@example.test\`, name: 'Test ${words(k)}', passwordHash: 'x' }).returning()`)
   T.push(`  const sid = crypto.randomUUID()`)
-  T.push(`  db.insert(${k}Sessions).values({ id: sid, accountId: account.id, expiresAt: new Date(Date.now() + 86400_000) }).run()`)
+  T.push(`  await db.insert(${k}Sessions).values({ id: sid, accountId: account.id, expiresAt: new Date(Date.now() + 86400_000) })`)
   T.push(`  return { account, request: (method: string, path: string, json?: unknown) => send(\`\${COOKIE}=\${sid}\`, method, path, json) }`)
   T.push(`}`)
   T.push('')
@@ -1207,7 +1206,7 @@ function testFile(a) {
   T.push(`  const unknown = await send('', 'POST', '/${k}-auth/forgot', { email: 'nobody-${k}@example.test' })`)
   T.push(`  const known = await send('', 'POST', '/${k}-auth/forgot', { email: a.account.email })`)
   T.push(`  expect([known.status, known.body]).toEqual([unknown.status, unknown.body])`)
-  T.push(`  const mail = db.select().from(mailOutbox).where(eq(mailOutbox.to, a.account.email)).orderBy(desc(mailOutbox.id)).get()`)
+  T.push(`  const [mail] = await db.select().from(mailOutbox).where(eq(mailOutbox.to, a.account.email)).orderBy(desc(mailOutbox.id)).limit(1)`)
   T.push(`  const token = String(mail?.text.match(/#\\/${k}\\/join\\/([\\w-]+)/)?.[1])`)
   T.push(`  const joined = await send('', 'POST', '/${k}-auth/join', { token, password: 'new-secret-123' })`)
   T.push(`  expect(joined.status).toBe(200)`)
@@ -1228,5 +1227,5 @@ function testFile(a) {
   H.push(`import { api } from '../api'`)
   H.push(`import { COOKIE } from '../api/_${k}'`)
   H.push(`import { as, seed } from './harness'`)
-  return H.join('\n') + '\n\n' + code + '\n'
+  return H.join('\n') + '\n\n' + awaitHelpers(code, ['as', 'seed', 'newOrg', k]) + '\n'
 }

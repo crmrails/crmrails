@@ -76,7 +76,7 @@ type Author = { kind: 'staff'; user: SessionUser } | { kind: 'customer' } | { ki
 const appUrl = () => (process.env.APP_URL ?? 'http://localhost:3000').replace(/\/$/, '')
 
 /** Open a ticket for a contact. The assignee comes from HELPDESK_ASSIGN (default contact-owner). */
-export function createTicket(input: {
+export async function createTicket(input: {
   contactId: number
   subject: string
   body: string
@@ -85,14 +85,14 @@ export function createTicket(input: {
   author: Author
   externalId?: string | null
   files?: Stored[]
-}): Ticket {
-  const contact = db.select({ id: contacts.id, name: contacts.name, ownerId: contacts.ownerId }).from(contacts).where(eq(contacts.id, input.contactId)).get()
+}): Promise<Ticket> {
+  const [contact] = await db.select({ id: contacts.id, name: contacts.name, ownerId: contacts.ownerId }).from(contacts).where(eq(contacts.id, input.contactId))
   if (!contact) throw new HTTPException(404, { message: 'contact not found' })
-  const assignee = pickAssignee(assignMode(process.env.HELPDESK_ASSIGN, 'contact-owner'), { ownerColumn: tickets.ownerId, openWhere: openTickets, contactOwnerId: contact.ownerId })
+  const assignee = await pickAssignee(assignMode(process.env.HELPDESK_ASSIGN, 'contact-owner'), { ownerColumn: tickets.ownerId, openWhere: openTickets, contactOwnerId: contact.ownerId })
   const now = clock.now()
   const priority = input.priority ?? 'normal'
-  const ticket = db.transaction((tx) => {
-    const t = tx
+  const ticket = await db.transaction(async (tx) => {
+    const [t] = await tx
       .insert(tickets)
       .values({
         contactId: contact.id,
@@ -106,18 +106,16 @@ export function createTicket(input: {
         updatedAt: now,
       })
       .returning()
-      .get()
-    const m = tx
+    const [m] = await tx
       .insert(ticketMessages)
       .values({ ticketId: t.id, author: input.author.kind, userId: input.author.kind === 'staff' ? input.author.user.id : null, body: input.body, externalId: input.externalId ?? null, createdAt: now })
       .returning()
-      .get()
-    for (const f of input.files ?? []) tx.insert(ticketAttachments).values({ ticketId: t.id, messageId: m.id, ...f }).run()
+    for (const f of input.files ?? []) await tx.insert(ticketAttachments).values({ ticketId: t.id, messageId: m.id, ...f })
     return t
   })
-  logActivity(input.author.kind === 'staff' ? input.author.user : assignee, 'contact', contact.id, 'updated', `ticket #${ticket.id} opened: ${ticket.subject}`)
+  await logActivity(input.author.kind === 'staff' ? input.author.user : assignee, 'contact', contact.id, 'updated', `ticket #${ticket.id} opened: ${ticket.subject}`)
   if (input.author.kind !== 'staff' || input.author.user.id !== assignee.id) {
-    sendMail({
+    await sendMail({
       to: assignee.email,
       subject: t('New ticket #{id}: {subject}', { id: ticket.id, subject: ticket.subject }),
       text: `${t('{name} — {priority} priority.', { name: contact.name, priority: t(priority) })}\n\n${input.body}\n\n${appUrl()}/#/tickets/${ticket.id}`,
@@ -130,10 +128,10 @@ export function createTicket(input: {
  * Add a message. A first public staff reply sets firstRespondedAt and moves new → open; a customer reply
  * reopens pending or solved tickets. A public staff reply is e-mailed to the contact.
  */
-export function addMessage(
+export async function addMessage(
   ticket: Ticket,
   input: { author: Author; body: string; internal?: boolean; externalId?: string | null; files?: Stored[] },
-): typeof ticketMessages.$inferSelect {
+): Promise<typeof ticketMessages.$inferSelect> {
   if (ticket.status === 'closed') throw new HTTPException(400, { message: 'this ticket is closed; open a new one' })
   const internal = input.author.kind === 'staff' && !!input.internal
   const now = clock.now()
@@ -146,20 +144,19 @@ export function addMessage(
     change.status = 'open'
     change.solvedAt = null
   }
-  const message = db.transaction((tx) => {
-    const m = tx
+  const message = await db.transaction(async (tx) => {
+    const [m] = await tx
       .insert(ticketMessages)
       .values({ ticketId: ticket.id, author: input.author.kind, userId: input.author.kind === 'staff' ? input.author.user.id : null, body: input.body, internal, externalId: input.externalId ?? null, createdAt: now })
       .returning()
-      .get()
-    for (const f of input.files ?? []) tx.insert(ticketAttachments).values({ ticketId: ticket.id, messageId: m.id, ...f }).run()
-    tx.update(tickets).set(change).where(eq(tickets.id, ticket.id)).run()
+    for (const f of input.files ?? []) await tx.insert(ticketAttachments).values({ ticketId: ticket.id, messageId: m.id, ...f })
+    await tx.update(tickets).set(change).where(eq(tickets.id, ticket.id))
     return m
   })
   if (input.author.kind === 'staff' && !internal) {
-    const contact = db.select({ email: contacts.email }).from(contacts).where(eq(contacts.id, ticket.contactId)).get()
+    const [contact] = await db.select({ email: contacts.email }).from(contacts).where(eq(contacts.id, ticket.contactId))
     if (contact?.email) {
-      sendMail({
+      await sendMail({
         to: contact.email,
         subject: `[#${ticket.id}] ${ticket.subject}`,
         text: `${input.body}\n\n—\n${t('Reply to this e-mail or open {url}', { url: `${appUrl()}/#/portal/tickets/${ticket.id}` })}`,

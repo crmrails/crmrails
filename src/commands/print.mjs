@@ -75,7 +75,7 @@ function apiFile(p) {
   L.push('')
   L.push(`export const ${p.routes} = new Hono<Env>()`)
   L.push(`  .use('*', requireUser)`)
-  L.push(`  .get('/:id', (c) => {`)
+  L.push(`  .get('/:id', async (c) => {`)
   L.push(`    const user = c.get('user')`)
   L.push(`    const id = Number(c.req.param('id'))`)
   const access = (table, owned) => (owned ? `visibleTo(user, ${table}.ownerId)` : p.tenants ? `inOrg(user, ${table}.orgId)` : null)
@@ -83,7 +83,7 @@ function apiFile(p) {
   const own = access(T, p.owned)
   const byId = own ? `and(eq(${T}.id, id), ${own})` : `eq(${T}.id, id)`
   if (joined.length) {
-    L.push(`    const r = db`)
+    L.push(`    const [r] = await db`)
     L.push(`      .select({ ...getTableColumns(${T}), ${joined.map((l) => `${l.alias}: ${l.table}.${l.nameKey}`).join(', ')} })`)
     L.push(`      .from(${T})`)
     for (const l of joined) {
@@ -92,18 +92,16 @@ function apiFile(p) {
       L.push(`      .leftJoin(${l.table}, ${guard ? `and(${on}, ${guard})` : on})`)
     }
     L.push(`      .where(${byId})`)
-    L.push(`      .get()`)
-  } else L.push(`    const r = db.select().from(${T}).where(${byId}).get()`)
+  } else L.push(`    const [r] = await db.select().from(${T}).where(${byId})`)
   L.push(`    if (!r) notFound('${words(p.singular)}')`)
   if (C) {
     const guard = access(C.table, C.owned)
     const on = `eq(${C.table}.${C.link}, r.id)`
-    L.push(`    const lineRows = db`)
+    L.push(`    const lineRows = await db`)
     L.push(`      .select()`)
     L.push(`      .from(${C.table})`)
     L.push(`      .where(${guard ? `and(${on}, ${guard})` : on})`)
     L.push(`      .orderBy(asc(${C.table}.id))`)
-    L.push(`      .all()`)
   }
   L.push(`    return c.html(`)
   L.push(`      printPage({`)

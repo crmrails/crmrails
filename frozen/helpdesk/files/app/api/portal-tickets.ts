@@ -14,12 +14,11 @@ import { mine, requirePortal, type PortalAccount, type PortalEnv } from './_port
 
 const fields = { id: tickets.id, subject: tickets.subject, status: tickets.status, priority: tickets.priority, createdAt: tickets.createdAt, updatedAt: tickets.updatedAt }
 
-function myTicket(account: PortalAccount, id: number) {
-  const row = db
+async function myTicket(account: PortalAccount, id: number) {
+  const [row] = await db
     .select()
     .from(tickets)
     .where(and(eq(tickets.id, id), mine(account, tickets.contactId)))
-    .get()
   if (!row) notFound('ticket')
   return row
 }
@@ -28,35 +27,32 @@ const newTicket = z.object({ subject: z.string().trim().min(1).max(300) })
 
 export const portalTicketRoutes = new Hono<PortalEnv>()
   .use('*', requirePortal)
-  .get('/', (c) => {
-    const rows = db.select(fields).from(tickets).where(mine(c.get('account'), tickets.contactId)).orderBy(desc(tickets.id)).all()
+  .get('/', async (c) => {
+    const rows = await db.select(fields).from(tickets).where(mine(c.get('account'), tickets.contactId)).orderBy(desc(tickets.id))
     return c.json(rows)
   })
-  .get('/:id', (c) => {
-    const ticket = myTicket(c.get('account'), Number(c.req.param('id')))
-    const messages = db
+  .get('/:id', async (c) => {
+    const ticket = await myTicket(c.get('account'), Number(c.req.param('id')))
+    const messages = await db
       .select({ id: ticketMessages.id, author: ticketMessages.author, body: ticketMessages.body, createdAt: ticketMessages.createdAt, staffName: users.name })
       .from(ticketMessages)
       .leftJoin(users, eq(users.id, ticketMessages.userId))
       .where(and(eq(ticketMessages.ticketId, ticket.id), eq(ticketMessages.internal, false)))
       .orderBy(asc(ticketMessages.id))
-      .all()
-    const attachments = db
+    const attachments = await db
       .select({ id: ticketAttachments.id, messageId: ticketAttachments.messageId, name: ticketAttachments.name, mime: ticketAttachments.mime, size: ticketAttachments.size })
       .from(ticketAttachments)
       .innerJoin(ticketMessages, eq(ticketMessages.id, ticketAttachments.messageId))
       .where(and(eq(ticketAttachments.ticketId, ticket.id), eq(ticketMessages.internal, false)))
-      .all()
     return c.json({ id: ticket.id, subject: ticket.subject, status: ticket.status, priority: ticket.priority, createdAt: ticket.createdAt, messages, attachments })
   })
-  .get('/:id/files/:fileId', (c) => {
-    const ticket = myTicket(c.get('account'), Number(c.req.param('id')))
-    const file = db
+  .get('/:id/files/:fileId', async (c) => {
+    const ticket = await myTicket(c.get('account'), Number(c.req.param('id')))
+    const [file] = await db
       .select({ path: ticketAttachments.path, name: ticketAttachments.name, mime: ticketAttachments.mime })
       .from(ticketAttachments)
       .innerJoin(ticketMessages, eq(ticketMessages.id, ticketAttachments.messageId))
       .where(and(eq(ticketAttachments.id, Number(c.req.param('fileId'))), eq(ticketAttachments.ticketId, ticket.id), eq(ticketMessages.internal, false)))
-      .get()
     if (!file) notFound('file')
     return sendStored(c, file.path, { name: file.name, mime: file.mime, inline: true })
   })
@@ -68,25 +64,24 @@ export const portalTicketRoutes = new Hono<PortalEnv>()
     const head = newTicket.safeParse(raw)
     if (!head.success) throw new HTTPException(400, { message: 'subject: write what the problem is about' })
     const message = await readMessage(c.req)
-    const ticket = createTicket({ contactId: account.contactId, subject: head.data.subject, body: message.body, files: message.files, channel: 'portal', author: { kind: 'customer' } })
+    const ticket = await createTicket({ contactId: account.contactId, subject: head.data.subject, body: message.body, files: message.files, channel: 'portal', author: { kind: 'customer' } })
     return c.json({ id: ticket.id, subject: ticket.subject, status: ticket.status })
   })
   .post('/:id/messages', rateLimit({ max: 10, windowSec: 600 }), async (c) => {
-    const ticket = myTicket(c.get('account'), Number(c.req.param('id')))
+    const ticket = await myTicket(c.get('account'), Number(c.req.param('id')))
     const { body, files } = await readMessage(c.req)
-    const m = addMessage(ticket, { author: { kind: 'customer' }, body, files })
+    const m = await addMessage(ticket, { author: { kind: 'customer' }, body, files })
     return c.json({ id: m.id, author: m.author, body: m.body, createdAt: m.createdAt })
   })
   // The customer may only mark their ticket solved.
   .patch('/:id', async (c) => {
-    const ticket = myTicket(c.get('account'), Number(c.req.param('id')))
+    const ticket = await myTicket(c.get('account'), Number(c.req.param('id')))
     const parsed = z.object({ status: z.literal('solved') }).safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) throw new HTTPException(400, { message: 'status: only "solved" can be set here' })
-    const row = db
+    const [row] = await db
       .update(tickets)
       .set({ status: nextStatus(ticket.status, 'solved'), solvedAt: new Date() })
       .where(eq(tickets.id, ticket.id))
       .returning(fields)
-      .get()
     return c.json(row)
   })

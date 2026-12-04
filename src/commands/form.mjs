@@ -133,48 +133,46 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
   A.push(`})`)
   A.push('')
   // In an app with organizations the path names the organization (/:org, its slug); an unknown slug answers 404.
-  const orgLine = `  const org = db.select({ id: organizations.id }).from(organizations).where(eq(organizations.slug, c.req.param('org'))).get()`
+  const orgLine = `  const [org] = await db.select({ id: organizations.id }).from(organizations).where(eq(organizations.slug, c.req.param('org')))`
   const orgMissing = `  if (!org) throw new HTTPException(404, { message: 'organization not found' })`
   const route = tenants ? '/:org' : '/'
   if (picks.length) {
     A.push(`export const ${router} = new Hono()`)
     A.push(`  // What visitors pick from: id and name only (${picks.map((p) => p.table).join(', ')} marked crmrails:public-read in app/db)${tenants ? ", of the form's organization" : ''}`)
-    A.push(`  .get('${tenants ? '/:org/options' : '/options'}', rateLimit({ max: 60, windowSec: 60 }), (c) => {`)
+    A.push(`  .get('${tenants ? '/:org/options' : '/options'}', rateLimit({ max: 60, windowSec: 60 }), async (c) => {`)
     if (tenants) A.push('  ' + orgLine, '  ' + orgMissing)
     A.push(`    return c.json({`)
-    for (const p of picks) A.push(`      ${p.name}: db.select({ id: ${p.table}.id, name: ${p.table}.${p.label} }).from(${p.table})${tenants ? `.where(eq(${p.table}.orgId, org.id))` : ''}.orderBy(asc(${p.table}.id)).all(),`)
+    for (const p of picks) A.push(`      ${p.name}: await db.select({ id: ${p.table}.id, name: ${p.table}.${p.label} }).from(${p.table})${tenants ? `.where(eq(${p.table}.orgId, org.id))` : ''}.orderBy(asc(${p.table}.id)),`)
     A.push(`    })`)
     A.push(`  })`)
-    A.push(`  .post('${route}', rateLimit({ max: 5, windowSec: 600 }), body(form), (c) => {`)
-  } else A.push(`export const ${router} = new Hono().post('${route}', rateLimit({ max: 5, windowSec: 600 }), body(form), (c) => {`)
+    A.push(`  .post('${route}', rateLimit({ max: 5, windowSec: 600 }), body(form), async (c) => {`)
+  } else A.push(`export const ${router} = new Hono().post('${route}', rateLimit({ max: 5, windowSec: 600 }), body(form), async (c) => {`)
   A.push(`  const { website, ...data } = c.req.valid('json')`)
   A.push(`  if (website) return c.json({ ok: true }) // a bot: pretend success, store nothing`)
   if (tenants) A.push(orgLine, orgMissing)
   for (const p of picks) {
     const id = `eq(${p.table}.id, data.${p.key})`
-    const has = `db.select({ id: ${p.table}.id }).from(${p.table}).where(${tenants ? `and(${id}, eq(${p.table}.orgId, org.id))` : id}).get()`
+    const has = `(await db.select({ id: ${p.table}.id }).from(${p.table}).where(${tenants ? `and(${id}, eq(${p.table}.orgId, org.id))` : id})).length`
     A.push(`  if (${p.required ? '' : `data.${p.key} != null && `}!${has}) throw new HTTPException(400, { message: 'pick ${an(p.singular)} from the list' })`)
   }
-  if (tenants) A.push(`  const owner = pickAssignee(assignMode(process.env.FORM_ASSIGN, '${opts.assign}'), { orgId: org.id, ownerColumn: ${opts.plural}.${ownerKey} })`)
+  if (tenants) A.push(`  const owner = await pickAssignee(assignMode(process.env.FORM_ASSIGN, '${opts.assign}'), { orgId: org.id, ownerColumn: ${opts.plural}.${ownerKey} })`)
   else {
-    A.push(`  if (!db.select({ id: users.id }).from(users).get()) return c.json({ ok: false })`)
-    A.push(`  const owner = pickAssignee(assignMode(process.env.FORM_ASSIGN, '${opts.assign}'), { ownerColumn: ${opts.plural}.${ownerKey} })`)
+    A.push(`  if (!(await db.select({ id: users.id }).from(users).limit(1)).length) return c.json({ ok: false })`)
+    A.push(`  const owner = await pickAssignee(assignMode(process.env.FORM_ASSIGN, '${opts.assign}'), { ownerColumn: ${opts.plural}.${ownerKey} })`)
   }
-  A.push(`  db.transaction((tx) => {`)
-  A.push(`    const row = tx`)
+  A.push(`  await db.transaction(async (tx) => {`)
+  A.push(`    const [row] = await tx`)
   A.push(`      .insert(${opts.plural})`)
   A.push(`      .values({ ...data, ${ownerKey}: owner.id${orgValue} })`)
   A.push(`      .returning()`)
-  A.push(`      .get()`)
-  A.push(`    logActivity(owner, '${singular}', row.id, 'created', ${summary})`)
+  A.push(`    await logActivity(owner, '${singular}', row.id, 'created', ${summary}, tx)`)
   if (also) {
     const values = [...(also.labelKey ? [`${also.labelKey}: ${summary}`] : []), `${also.linkKey}: row.id`, `${also.ownerKey}: owner.id`, ...(tenants ? ['orgId: org.id'] : [])]
-    A.push(`    const ${also.singular} = tx`)
+    A.push(`    const [${also.singular}] = await tx`)
     A.push(`      .insert(${also.plural})`)
     A.push(`      .values({ ${values.join(', ')} })`)
     A.push(`      .returning()`)
-    A.push(`      .get()`)
-    A.push(`    logActivity(owner, '${also.singular}', ${also.singular}.id, 'created', ${summary})`)
+    A.push(`    await logActivity(owner, '${also.singular}', ${also.singular}.id, 'created', ${summary}, tx)`)
   }
   A.push(`  })`)
   A.push(`  return c.json({ ok: true })`)
@@ -210,48 +208,46 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
     S.push(`})`)
     S.push('')
     S.push(`/** A visitor's request → a ${singular}${also ? ` and a ${also.singular}` : ''}. false when nobody can take it yet (no account). */`)
-    S.push(`export function ${save}({ website, source, ...data }: z.infer<typeof ${Fields}>, via = 'form:${path}') {`)
+    S.push(`export async function ${save}({ website, source, ...data }: z.infer<typeof ${Fields}>, via = 'form:${path}') {`)
     S.push(`  if (website) return true // a bot: pretend success, store nothing`)
     for (const p of picks) {
-      const has = `db.select({ id: ${p.table}.id }).from(${p.table}).where(eq(${p.table}.id, data.${p.key})).get()`
+      const has = `(await db.select({ id: ${p.table}.id }).from(${p.table}).where(eq(${p.table}.id, data.${p.key}))).length`
       S.push(`  if (${p.required ? '' : `data.${p.key} != null && `}!${has}) throw new HTTPException(400, { message: 'pick a ${p.singular} from the list' })`)
     }
-    S.push(`  if (!db.select({ id: users.id }).from(users).get()) return false`)
-    S.push(`  const owner = assignLead({ entity: '${opts.plural}', ownerColumn: ${opts.plural}.${ownerKey}, values: data, source, mode: assignMode(process.env.FORM_ASSIGN, '${opts.assign}') })`)
-    S.push(`  const row = db.transaction((tx) => {`)
-    S.push(`    const row = tx`)
+    S.push(`  if (!(await db.select({ id: users.id }).from(users).limit(1)).length) return false`)
+    S.push(`  const owner = await assignLead({ entity: '${opts.plural}', ownerColumn: ${opts.plural}.${ownerKey}, values: data, source, mode: assignMode(process.env.FORM_ASSIGN, '${opts.assign}') })`)
+    S.push(`  const row = await db.transaction(async (tx) => {`)
+    S.push(`    const [row] = await tx`)
     S.push(`      .insert(${opts.plural})`)
     S.push(`      .values({ ...data, ${ownerKey}: owner.id })`)
     S.push(`      .returning()`)
-    S.push(`      .get()`)
-    S.push(`    logActivity(owner, '${singular}', row.id, 'created', ${summary})`)
-    S.push(`    recordSource('${opts.plural}', row.id, via, source)`)
+    S.push(`    await logActivity(owner, '${singular}', row.id, 'created', ${summary}, tx)`)
+    S.push(`    await recordSource('${opts.plural}', row.id, via, source, tx)`)
     if (also) {
       const values = [...(also.labelKey ? [`${also.labelKey}: ${summary}`] : []), `${also.linkKey}: row.id`, `${also.ownerKey}: owner.id`]
-      S.push(`    const ${also.singular} = tx`)
+      S.push(`    const [${also.singular}] = await tx`)
       S.push(`      .insert(${also.plural})`)
       S.push(`      .values({ ${values.join(', ')} })`)
       S.push(`      .returning()`)
-      S.push(`      .get()`)
-      S.push(`    logActivity(owner, '${also.singular}', ${also.singular}.id, 'created', ${summary})`)
-      S.push(`    recordSource('${also.plural}', ${also.singular}.id, via, source)`)
+      S.push(`    await logActivity(owner, '${also.singular}', ${also.singular}.id, 'created', ${summary}, tx)`)
+      S.push(`    await recordSource('${also.plural}', ${also.singular}.id, via, source, tx)`)
     }
     S.push(`    return row`)
     S.push(`  })`)
-    S.push(`  notifyOwner(owner, ${summary}, \`/${opts.plural}/\${row.id}\`, source)`)
+    S.push(`  await notifyOwner(owner, ${summary}, \`/${opts.plural}/\${row.id}\`, source)`)
     S.push(`  return true`)
     S.push(`}`)
     S.push('')
     if (picks.length) {
       S.push(`export const ${router} = new Hono()`)
       S.push(`  // What visitors pick from: id and name only (${picks.map((p) => p.table).join(', ')} marked crmrails:public-read in app/db)`)
-      S.push(`  .get('/options', rateLimit({ max: 60, windowSec: 60 }), (c) => {`)
+      S.push(`  .get('/options', rateLimit({ max: 60, windowSec: 60 }), async (c) => {`)
       S.push(`    return c.json({`)
-      for (const p of picks) S.push(`      ${p.name}: db.select({ id: ${p.table}.id, name: ${p.table}.${p.label} }).from(${p.table}).orderBy(asc(${p.table}.id)).all(),`)
+      for (const p of picks) S.push(`      ${p.name}: await db.select({ id: ${p.table}.id, name: ${p.table}.${p.label} }).from(${p.table}).orderBy(asc(${p.table}.id)),`)
       S.push(`    })`)
       S.push(`  })`)
-      S.push(`  .post('/', rateLimit({ max: 5, windowSec: 600 }), body(${Fields}), (c) => c.json({ ok: ${save}(c.req.valid('json')) }))`)
-    } else S.push(`export const ${router} = new Hono().post('/', rateLimit({ max: 5, windowSec: 600 }), body(${Fields}), (c) => c.json({ ok: ${save}(c.req.valid('json')) }))`)
+      S.push(`  .post('/', rateLimit({ max: 5, windowSec: 600 }), body(${Fields}), async (c) => c.json({ ok: await ${save}(c.req.valid('json')) }))`)
+    } else S.push(`export const ${router} = new Hono().post('/', rateLimit({ max: 5, windowSec: 600 }), body(${Fields}), async (c) => c.json({ ok: await ${save}(c.req.valid('json')) }))`)
     apiCode = S.join('\n')
     apiHead = [
       `// crmrails:public — the form at /#/${path}: a visitor's request becomes a ${singular}${also ? ` and a ${also.singular}` : ''}. Generated by \`crmrails add form\`.`,
@@ -364,24 +360,24 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
   const inForm = tenants ? ', { orgId: org.id }' : ''
   for (const p of picks.filter((p) => p.required)) T.push(`const ${p.name}Row = seed(${p.table}${inForm})`)
   T.push(`const visitor = ${visitorCode}`)
-  T.push(`const newest = () => db.select().from(${opts.plural}).orderBy(desc(${opts.plural}.id)).get()`)
+  T.push(`const newest = async () => (await db.select().from(${opts.plural}).orderBy(desc(${opts.plural}.id)).limit(1))[0]`)
   T.push('')
   T.push(`test('a visitor sends the form; ${opts.assign === 'first-admin' ? 'an admin owns the new row' : 'a team member owns the new row'}, other managers do not see it', async () => {`)
   T.push(`  ${tenants ? `as('admin', { org: org.id })` : `as('admin')`}`)
   T.push(`  const b = as('manager'${tenants ? ', { org: org.id }' : ''})`)
   T.push(`  expect((await anon().request('POST', \`${url}\`, ${leads ? "{ ...visitor(), source: { utm_source: 'test-ads', utm_campaign: 'spring' } }" : 'visitor()'})).body).toEqual({ ok: true })`)
-  T.push(`  const row = newest()!`)
-  T.push(`  const owner = db.select().from(users).where(eq(users.id, row.${ownerKey})).get()!`)
+  T.push(`  const row = (await newest())!`)
+  T.push(`  const [owner] = await db.select().from(users).where(eq(users.id, row.${ownerKey}))`)
   if (opts.assign === 'first-admin') T.push(`  expect(owner.role).toBe('admin')`)
   else T.push(`  expect(owner.id).toBeGreaterThan(0)`)
   if (!entity.shared) T.push(`  expect((await b.request('GET', \`/${opts.plural}/\${row.id}\`)).status).toBe(404)`)
   if (tenants) T.push(`  expect(row.orgId).toBe(org.id)`)
-  if (also) T.push(`  expect(db.select().from(${also.plural}).where(eq(${also.plural}.${also.linkKey}, row.id)).get()?.${also.ownerKey}).toBe(owner.id)`)
+  if (also) T.push(`  expect((await db.select().from(${also.plural}).where(eq(${also.plural}.${also.linkKey}, row.id)))[0]?.${also.ownerKey}).toBe(owner.id)`)
   if (leads) {
     T.push(`  // Where the visitor came from is kept with the row, and the owner got an e-mail about it.`)
-    T.push(`  const source = db.select().from(leadSources).where(and(eq(leadSources.entity, '${opts.plural}'), eq(leadSources.rowId, row.id))).get()!`)
+    T.push(`  const [source] = await db.select().from(leadSources).where(and(eq(leadSources.entity, '${opts.plural}'), eq(leadSources.rowId, row.id)))`)
     T.push(`  expect([source.via, source.utmSource, source.utmCampaign]).toEqual(['form:${path}', 'test-ads', 'spring'])`)
-    T.push(`  expect(db.select().from(mailOutbox).where(eq(mailOutbox.to, owner.email)).all().length).toBeGreaterThan(0)`)
+    T.push(`  expect((await db.select().from(mailOutbox).where(eq(mailOutbox.to, owner.email))).length).toBeGreaterThan(0)`)
   }
   T.push(`})`)
   T.push('')
@@ -391,15 +387,15 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
     T.push(`  const other = as('admin', { org: newOrg().id })`)
     T.push(`  expect((await anon().request('POST', '/forms/${path}/no-such-organization', visitor(2))).status).toBe(404)`)
     T.push(`  expect((await anon().request('POST', \`${url}\`, visitor(2))).status).toBe(200)`)
-    T.push(`  expect((await other.request('GET', \`/${opts.plural}/\${newest()!.id}\`)).status).toBe(404)`)
+    T.push(`  expect((await other.request('GET', \`/${opts.plural}/\${(await newest())!.id}\`)).status).toBe(404)`)
     T.push(`})`)
     T.push('')
   }
   T.push(`test('a bot that fills the hidden field gets ok and stores nothing', async () => {`)
   T.push(`  ${tenants ? `as('admin', { org: org.id })` : `as('admin')`}`)
-  T.push(`  const before = newest()?.id`)
+  T.push(`  const before = (await newest())?.id`)
   T.push(`  expect((await anon().request('POST', \`${url}\`, { ...visitor(3), website: 'spam.example' })).body).toEqual({ ok: true })`)
-  T.push(`  expect(newest()?.id).toBe(before)`)
+  T.push(`  expect((await newest())?.id).toBe(before)`)
   T.push(`})`)
   T.push('')
   if (picks.length) {

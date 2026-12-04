@@ -124,20 +124,24 @@ export type ColumnLike = { columnType: string; enumValues?: readonly string[] | 
 export function coerce(col: ColumnLike, key: string, v: unknown): unknown {
   if (v === undefined) return undefined
   if (v === null || v === '') return null
-  switch (col.columnType) {
-    case 'SQLiteTimestamp':
+  // drizzle names column types per database: SQLiteTimestamp, PgTimestamp, PgBigInt53…
+  switch (col.columnType.replace(/^(SQLite|Pg)/, '')) {
+    case 'Timestamp':
       return toDate(v)
-    case 'SQLiteBoolean':
+    case 'Boolean':
       return toBool(v)
-    case 'SQLiteInteger': {
+    case 'Integer':
+    case 'Serial':
+    case 'BigInt53': {
       const n = toNumber(v)
       if (!Number.isInteger(n)) throw new Error(`${key}: ${v} is not a whole number${key.endsWith('Cents') ? ' (add "transform": "cents")' : ''}`)
       return n
     }
-    case 'SQLiteReal':
-    case 'SQLiteNumeric':
+    case 'Real':
+    case 'DoublePrecision':
+    case 'Numeric':
       return toNumber(v)
-    case 'SQLiteText': {
+    case 'Text': {
       const s = typeof v === 'object' ? JSON.stringify(v) : String(v)
       if (col.enumValues?.length && !col.enumValues.includes(s)) throw new Error(`${key}: "${s}" is not one of ${col.enumValues.join(', ')} (add "map" to the field)`)
       return s

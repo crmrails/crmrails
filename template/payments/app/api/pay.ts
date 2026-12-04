@@ -8,11 +8,11 @@ import { providers } from './_payments'
 import { applyWebhook, paymentByLink, publicCharge, returnUrl, startPayment } from './_billing'
 
 export const payRoutes = new Hono()
-  .get('/link/:token', rateLimit({ max: 30, windowSec: 60 }), (c) => c.json(publicCharge(paymentByLink(c.req.param('token')))))
+  .get('/link/:token', rateLimit({ max: 30, windowSec: 60 }), async (c) => c.json(publicCharge(await paymentByLink(c.req.param('token')))))
   // The payer pressed Pay: start a payment of the charge's own amount and send them to the provider.
   .post('/link/:token', rateLimit({ max: 10, windowSec: 600 }), async (c) => {
     const token = c.req.param('token')
-    return c.json(await startPayment(paymentByLink(token), returnUrl(`/pay/${token}`)))
+    return c.json(await startPayment(await paymentByLink(token), returnUrl(`/pay/${token}`)))
   })
   // Payment providers call this: <APP_URL>/api/pay/webhook/<provider>.
   .post('/webhook/:provider', rateLimit({ max: 300, windowSec: 60 }), async (c) => {
@@ -29,6 +29,6 @@ export const payRoutes = new Hono()
       result = null
     }
     if (!result) throw new HTTPException(400, { message: 'webhook not verified' })
-    if (result !== 'ignored') applyWebhook(name, result)
+    if (result !== 'ignored') await applyWebhook(name, result)
     return c.json({ ok: true })
   })

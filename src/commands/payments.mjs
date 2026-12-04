@@ -14,6 +14,7 @@ import { TEMPLATE_DIR } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
+import { awaitHelpers } from '../lib/awaits.mjs'
 import { addEntity, findTable, lit, localeKeys, tr } from './entity.mjs'
 import { addTotal, ensureImport, handlerRange } from './total.mjs'
 import { addJob } from './jobs.mjs'
@@ -189,14 +190,14 @@ const fields = {
 }
 
 /** A row of a table they pay for, if it is theirs; else 404. */
-function theirRow(account: AccountEnv['Variables']['account'], table: string, id: number) {
+async function theirRow(account: AccountEnv['Variables']['account'], table: string, id: number) {
   const link = TABLES.includes(table) ? payableOf(table).payer?.link : undefined
   if (!link) notFound('row')
   return payableRow(table, id, mine(account, link))
 }
 
-function theirPayment(account: AccountEnv['Variables']['account'], id: number) {
-  const row = db.select().from(payments).where(and(eq(payments.id, id), mine(account, payments.${recordKey}))).get()
+async function theirPayment(account: AccountEnv['Variables']['account'], id: number) {
+  const [row] = await db.select().from(payments).where(and(eq(payments.id, id), mine(account, payments.${recordKey})))
   if (!row) notFound('payment')
   return row
 }
@@ -204,23 +205,23 @@ function theirPayment(account: AccountEnv['Variables']['account'], id: number) {
 export const ${k}PaymentRoutes = new Hono<AccountEnv>()
   .use('*', requireAccount)
   // Their charges, what is due, and rows they may pay that have no charge yet (not the months of a subscription).
-  .get('/', (c) => {
+  .get('/', async (c) => {
     const account = c.get('account')
-    const rows = db.select(fields).from(payments).where(mine(account, payments.${recordKey})).orderBy(desc(payments.id)).limit(200).all()
+    const rows = await db.select(fields).from(payments).where(mine(account, payments.${recordKey})).orderBy(desc(payments.id)).limit(200)
     const dueCents = rows.filter((p) => p.status !== 'paid' && p.status !== 'refunded').reduce((s, p) => s + p.amountCents, 0)
     const unbilled: { table: string; id: number; amountCents: number }[] = []
     for (const table of TABLES) {
       const p = payableOf(table)
       if (p.kind === 'subscription' || !p.payer) continue
-      const own = p.rows(mine(account, p.payer.link)).slice(0, 100)
+      const own = (await p.rows(mine(account, p.payer.link))).slice(0, 100)
       const billed = new Set(
         own.length
-          ? db
-              .select({ id: payments.paidId })
-              .from(payments)
-              .where(and(eq(payments.paidTable, table), inArray(payments.paidId, own.map((r) => r.id)), ne(payments.status, 'refunded')))
-              .all()
-              .map((r) => r.id)
+          ? (
+              await db
+                .select({ id: payments.paidId })
+                .from(payments)
+                .where(and(eq(payments.paidTable, table), inArray(payments.paidId, own.map((r) => r.id)), ne(payments.status, 'refunded')))
+            ).map((r) => r.id)
           : [],
       )
       for (const r of own) if (!billed.has(r.id)) unbilled.push({ table, id: r.id, amountCents: r.amountCents })
@@ -234,16 +235,16 @@ export const ${k}PaymentRoutes = new Hono<AccountEnv>()
   // Pay one of their rows: its charge (made with the row's amount if there is none), started with the provider.
   .post('/pay', body(rowInput), async (c) => {
     const { table, id } = c.req.valid('json')
-    const payment = chargeFor(table, theirRow(c.get('account'), table, id))
+    const payment = await chargeFor(table, await theirRow(c.get('account'), table, id))
     return c.json(await startPayment(payment, returnUrl('/${k}/payments')))
   })
   .post('/subscribe', body(rowInput), async (c) => {
     const { table, id } = c.req.valid('json')
-    const payment = chargeFor(table, theirRow(c.get('account'), table, id))
+    const payment = await chargeFor(table, await theirRow(c.get('account'), table, id))
     return c.json(await startPayment(payment, returnUrl('/${k}/payments'), { subscription: true }))
   })
   .post('/:id/pay', async (c) => {
-    const payment = theirPayment(c.get('account'), Number(c.req.param('id')))
+    const payment = await theirPayment(c.get('account'), Number(c.req.param('id')))
     return c.json(await startPayment(payment, returnUrl('/${k}/payments')))
   })
 `
@@ -384,15 +385,15 @@ async function addPackage(root, config, o, e, out) {
   const credit = `credit${pascal(pkgSingular)}`
   const rules = [
     `/** The ${words(count.name)} of ${an(pkgSingular)} go to its ${words(holderSingular)} when paid ('in') and back out when refunded ('out'): rows of ${ledger}. */`,
-    `function ${credit}(tx: Tx, payment: Payment, kind: 'in' | 'out') {`,
-    `  const row = tx.select({ holder: ${o.table}.${holderField.key}, qty: ${o.table}.${count.key} }).from(${o.table}).where(eq(${o.table}.id, payment.paidId)).get()`,
-    `  if (row) tx.insert(${ledger}).values({ ${holderKey}: row.holder, ${pkgKey ? `${pkgKey}: payment.paidId, ` : ''}qty: row.qty, kind, note: \`payment #\${payment.id}\`, ownerId: payment.ownerId }).run()`,
+    `async function ${credit}(tx: Tx, payment: Payment, kind: 'in' | 'out') {`,
+    `  const [row] = await tx.select({ holder: ${o.table}.${holderField.key}, qty: ${o.table}.${count.key} }).from(${o.table}).where(eq(${o.table}.id, payment.paidId))`,
+    `  if (row) await tx.insert(${ledger}).values({ ${holderKey}: row.holder, ${pkgKey ? `${pkgKey}: payment.paidId, ` : ''}qty: row.qty, kind, note: \`payment #\${payment.id}\`, ownerId: payment.ownerId })`,
     `}`,
     ``,
     `/** One use (a visit, a booking): takes 1 from the ${words(holderSingular)}'s ${words(total)} in the caller's transaction; 409 when none is left. */`,
-    `export function ${take}(tx: Tx, ${holderKey}: number, ownerId: number, note: string) {`,
-    `  tx.insert(${ledger}).values({ ${holderKey}, qty: 1, kind: 'out', note, ownerId }).run()`,
-    `  const left = tx.select({ left: ${t.expr} }).from(${holder}).where(eq(${holder}.id, ${holderKey})).get()?.left ?? 0`,
+    `export async function ${take}(tx: Tx, ${holderKey}: number, ownerId: number, note: string) {`,
+    `  await tx.insert(${ledger}).values({ ${holderKey}, qty: 1, kind: 'out', note, ownerId })`,
+    `  const left = (await tx.select({ left: ${t.expr} }).from(${holder}).where(eq(${holder}.id, ${holderKey})))[0]?.left ?? 0`,
     `  if (left < 0) throw new HTTPException(409, { message: ${lit(`no ${words(count.name)} left: pay for ${an(pkgSingular)} first`)} })`,
     `}`,
   ]
@@ -418,7 +419,7 @@ function wireUses(root, config, uses, holder, ledger, holderKey, take, out) {
   const rel = `app/api/${uses}.ts`
   const path = join(root, rel)
   let text = readFileSync(path, 'utf8')
-  const byHand = `by hand: in POST ${rel}, call ${take}(tx, row.${link.key}, row.ownerId, \`${words(ue.singular)} #\${row.id}\`) from ./_payable inside a db.transaction with the insert`
+  const byHand = `by hand: in POST ${rel}, call await ${take}(tx, row.${link.key}, row.ownerId, \`${words(ue.singular)} #\${row.id}\`) from ./_payable inside a db.transaction with the insert`
   const r = handlerRange(text, 'post', '/')
   if (!r || ue.shared) {
     out.push(`  ${byHand}`)
@@ -427,11 +428,11 @@ function wireUses(root, config, uses, holder, ledger, holderKey, take, out) {
   let h = text.slice(r[0], r[1])
   const call = `${take}(tx, row.${link.key}, row.ownerId, \`${words(ue.singular)} #\${row.id}\`)`
   if (h.includes(call)) return uses
-  const plain = new RegExp(`\\n    const row = db\\n      \\.insert\\(${uses}\\)\\n      \\.values\\(([^\\n]*)\\)\\n      \\.returning\\(\\)\\n      \\.get\\(\\)\\n`)
+  const plain = new RegExp(`\\n    const \\[row\\] = await db\\n      \\.insert\\(${uses}\\)\\n      \\.values\\(([^\\n]*)\\)\\n      \\.returning\\(\\)\\n`)
   if (plain.test(h)) {
-    h = h.replace(plain, (_, values) => `\n    // Each new ${words(ue.singular)} takes one of its ${words(config.entities[holder].singular)}'s credits (crmrails add payments --uses); none left: 409, nothing saved.\n    const row = db.transaction(\n      (tx) => {\n        const row = tx.insert(${uses}).values(${values}).returning().get()\n        ${call}\n        return row\n      },\n      { behavior: 'immediate' },\n    )\n`)
-  } else if (/\n {8}return row\n/.test(h) && h.includes('db.transaction(')) {
-    h = h.replace(/\n {8}return row\n/, `\n        ${call}\n        return row\n`)
+    h = h.replace(plain, (_, values) => `\n    // Each new ${words(ue.singular)} takes one of its ${words(config.entities[holder].singular)}'s credits (crmrails add payments --uses); none left: 409, nothing saved.\n    const row = await db.transaction(async (tx) => {\n      const [row] = await tx.insert(${uses}).values(${values}).returning()\n      await ${call}\n      return row\n    })\n`)
+  } else if (/\n {6}return row\n/.test(h) && h.includes('db.transaction(')) {
+    h = h.replace(/\n {6}return row\n/, `\n      await ${call}\n      return row\n`)
   } else {
     out.push(`  ${byHand}`)
     return null
@@ -452,16 +453,17 @@ function creditsInTests(root, config, uses, holder, ledger, holderKey, out) {
   const path = join(root, rel)
   if (!existsSync(path)) return
   let text = readFileSync(path, 'utf8')
-  const re = new RegExp(`(?<!withCredits\\()seed\\(${holder}, (\\{[^{}]*\\})\\)`, 'g')
+  const re = new RegExp(`(?<!withCredits\\()(?:await )?seed\\(${holder}, (\\{[^{}]*\\})\\)`, 'g')
   if (!re.test(text)) return
-  text = text.replace(re, (_, values) => `withCredits(seed(${holder}, ${values}))`)
+  text = text.replace(re, (_, values) => `await withCredits(seed(${holder}, ${values}))`)
   text = ensureImport(text, ['db'], '../db/client')
   text = ensureImport(text, [ledger], '../db/schema')
   const helper = [
     ``,
     `/** A ${words(config.entities[holder].singular)} with credits to use: each new ${words(config.entities[uses].singular)} takes one (crmrails add payments --uses ${uses}). */`,
-    `function withCredits<T extends { id: number; ownerId: number }>(row: T) {`,
-    `  db.insert(${ledger}).values({ ${holderKey}: row.id, qty: 100, kind: 'in', note: 'test credits', ownerId: row.ownerId }).run()`,
+    `async function withCredits<T extends { id: number; ownerId: number }>(pending: T | PromiseLike<T>) {`,
+    `  const row = await pending`,
+    `  await db.insert(${ledger}).values({ ${holderKey}: row.id, qty: 100, kind: 'in', note: 'test credits', ownerId: row.ownerId })`,
     `  return row`,
     `}`,
   ]
@@ -497,7 +499,7 @@ function entryText(o, e, amount, ownerKey, title, payer, pkg) {
   const cols = [`id: ${T}.id`, `ownerId: ${T}.${ownerKey}`, `amountCents: ${T}.${amount.key}`]
   if (payer) cols.push(`payerId: ${T}.${payer.link}`)
   const L = [`${T}: {`, `  kind: ${lit(o.kind)},`, `  title: ${tr(title)},`, `  id: ${T}.id,`, `  owner: ${T}.${ownerKey},`]
-  L.push(`  rows: (where) => db.select({ ${cols.join(', ')} }).from(${T}).where(where).all(),`)
+  L.push(`  rows: (where) => db.select({ ${cols.join(', ')} }).from(${T}).where(where),`)
   if (payer) L.push(`  payer: { kind: ${lit(payer.kind)}, key: ${lit(payer.key)}, link: ${T}.${payer.link} },`)
   if (o.kind === 'subscription') L.push(`  // active: eq(${T}.status, 'active'), — only these rows get a charge each month`)
   if (pkg) L.push(`  onPaid: ${pkg.onPaid},`, `  onRefunded: ${pkg.onRefunded},`)
@@ -519,7 +521,7 @@ function testText(o, e, amount, pkg) {
   L.push(`import { useFakeProvider } from './fake-pay'`)
   L.push(``)
   L.push(`const fake = useFakeProvider()`)
-  L.push(`const paymentRow = (id: number) => db.select().from(payments).where(eq(payments.id, id)).get()!`)
+  L.push(`const paymentRow = async (id: number) => (await db.select().from(payments).where(eq(payments.id, id)))[0]`)
   L.push(``)
   L.push(`test('${T}: the amount comes from the row; only a verified webhook marks it paid, once; manager B sees nothing', async () => {`)
   L.push(`  const a = as('manager')`)
@@ -540,10 +542,10 @@ function testText(o, e, amount, pkg) {
   L.push(`  expect((await fake.deliver(paid)).status).toBe(200)`)
   L.push(`  expect((await fake.deliver(paid)).status).toBe(200)`)
   L.push(`  expect(paymentRow(charge.body.id).status).toBe('paid')`)
-  L.push(`  expect(db.select({ n: count() }).from(paymentEvents).where(and(eq(paymentEvents.provider, 'fake'), eq(paymentEvents.key, 'evt_${T}_1'))).get()?.n).toBe(1)`)
+  L.push(`  expect((await db.select({ n: count() }).from(paymentEvents).where(and(eq(paymentEvents.provider, 'fake'), eq(paymentEvents.key, 'evt_${T}_1'))))[0]?.n).toBe(1)`)
   if (pkg) {
     L.push(`  // Paid once, credited once: the second delivery added nothing.`)
-    L.push(`  expect(db.select({ left: ${pkg.expr} }).from(${pkg.holder}).where(eq(${pkg.holder}.id, row.${pkg.holderKey})).get()?.left).toBe(3)`)
+    L.push(`  expect((await db.select({ left: ${pkg.expr} }).from(${pkg.holder}).where(eq(${pkg.holder}.id, row.${pkg.holderKey})))[0]?.left).toBe(3)`)
   }
   L.push(`  expect((await a.request('POST', \`/payments/\${charge.body.id}/pay\`)).status).toBe(409)`)
   L.push(`  expect((await b.request('GET', \`/payments/\${charge.body.id}\`)).status).toBe(404)`)
@@ -552,10 +554,10 @@ function testText(o, e, amount, pkg) {
   L.push(`})`)
   if (pkg) {
     L.push(``)
-    L.push(`test('${T}: each use takes one credit; with none left it is refused and nothing is saved', () => {`)
+    L.push(`test('${T}: each use takes one credit; with none left it is refused and nothing is saved', async () => {`)
     L.push(`  const a = as('manager')`)
     L.push(`  const holder = seed(${pkg.holder})`)
-    L.push(`  expect(() => db.transaction((tx) => ${pkg.take}(tx, holder.id, a.user.id, 'test'))).toThrow()`)
+    L.push(`  await expect(db.transaction((tx) => ${pkg.take}(tx, holder.id, a.user.id, 'test'))).rejects.toThrow()`)
     L.push(`})`)
   }
   if (o.kind === 'subscription') {
@@ -563,16 +565,16 @@ function testText(o, e, amount, pkg) {
     L.push(`test('${T}: one charge per row and month, however often the job runs; a subscription webhook pays the open month', async () => {`)
     L.push(`  const a = as('manager')`)
     L.push(`  const row = seed(${T}, { ${e.shared ? 'createdBy' : 'ownerId'}: a.user.id, ${amount.key}: 2500 })`)
-    L.push(`  chargeMonth('${T}', '2031-01')`)
-    L.push(`  chargeMonth('${T}', '2031-01')`)
-    L.push(`  const months = db.select().from(payments).where(and(eq(payments.paidTable, '${T}'), eq(payments.paidId, row.id))).all()`)
+    L.push(`  await chargeMonth('${T}', '2031-01')`)
+    L.push(`  await chargeMonth('${T}', '2031-01')`)
+    L.push(`  const months = await db.select().from(payments).where(and(eq(payments.paidTable, '${T}'), eq(payments.paidId, row.id)))`)
     L.push(`  expect(months).toHaveLength(1)`)
     L.push(`  expect(months[0]).toMatchObject({ period: '2031-01', status: 'due', amountCents: 2500 })`)
     L.push(`  await fake.deliver({ ref: \`${T}:\${row.id}\`, paymentId: 'inv_${T}_1', status: 'paid', amountCents: 2500, currency: months[0].currency, eventId: 'evt_${T}_sub' })`)
     L.push(`  expect(paymentRow(months[0].id).status).toBe('paid')`)
     L.push(`})`)
   }
-  return L.join('\n') + '\n'
+  return awaitHelpers(L.join('\n'), ['as', 'seed', 'newOrg', 'paymentRow']) + '\n'
 }
 
 /** Everything that can be refused, before anything is written. */

@@ -1,7 +1,7 @@
 // Sign-in helpers for auth.ts, account.ts and users.ts (recipe: bunx crmrails help signin).
-//   const token = issueToken(user.id, 'reset', RESET_MS)   — a one-time link token; only its hash is stored
+//   const token = await issueToken(user.id, 'reset', RESET_MS)   — a one-time link token; only its hash is stored
 //   appLink(`/reset/${token}`)                             — APP_URL + '/#/reset/…', for e-mails
-//   takeToken('reset', token)                              — the token's row, once; null when unknown, used or expired
+//   await takeToken('reset', token)                              — the token's row, once; null when unknown, used or expired
 //   endSessions(userId, keepSid?)                          — sign the person out everywhere (except this session)
 //   secondFactorOk(user, code)                             — a code from the authenticator app or a recovery code, each once
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -29,31 +29,27 @@ export function appLink(path: string) {
 }
 
 /** A new one-time token for this person; older unused ones of the same purpose stop working. */
-export function issueToken(userId: number, purpose: TokenPurpose, validMs: number) {
+export async function issueToken(userId: number, purpose: TokenPurpose, validMs: number) {
   const { token, tokenHash } = newToken()
-  db.delete(authTokens).where(and(eq(authTokens.userId, userId), eq(authTokens.purpose, purpose), isNull(authTokens.usedAt))).run()
-  db.insert(authTokens).values({ userId, purpose, tokenHash, expiresAt: new Date(Date.now() + validMs) }).run()
+  await db.delete(authTokens).where(and(eq(authTokens.userId, userId), eq(authTokens.purpose, purpose), isNull(authTokens.usedAt)))
+  await db.insert(authTokens).values({ userId, purpose, tokenHash, expiresAt: new Date(Date.now() + validMs) })
   return token
 }
 
 /** Uses up a token: its row when it is known, unused and not expired, else null. One update, so two requests cannot both use it. */
-export function takeToken(purpose: TokenPurpose, token: string) {
+export async function takeToken(purpose: TokenPurpose, token: string) {
   const now = new Date()
-  return (
-    db
-      .update(authTokens)
-      .set({ usedAt: now })
-      .where(and(eq(authTokens.tokenHash, hashToken(token)), eq(authTokens.purpose, purpose), isNull(authTokens.usedAt), gt(authTokens.expiresAt, now)))
-      .returning()
-      .get() ?? null
-  )
+  const [row] = await db
+    .update(authTokens)
+    .set({ usedAt: now })
+    .where(and(eq(authTokens.tokenHash, hashToken(token)), eq(authTokens.purpose, purpose), isNull(authTokens.usedAt), gt(authTokens.expiresAt, now)))
+    .returning()
+  return row ?? null
 }
 
 /** Signs the person out on every device, except the session `keepSid` when given. */
-export function endSessions(userId: number, keepSid?: string) {
-  db.delete(sessions)
-    .where(keepSid ? and(eq(sessions.userId, userId), ne(sessions.id, keepSid)) : eq(sessions.userId, userId))
-    .run()
+export async function endSessions(userId: number, keepSid?: string) {
+  await db.delete(sessions).where(keepSid ? and(eq(sessions.userId, userId), ne(sessions.id, keepSid)) : eq(sessions.userId, userId))
 }
 
 /** verifyPassword (./_password) that answers false (instead of throwing) for a malformed hash. */
@@ -136,25 +132,24 @@ export function newRecoveryCodes() {
 type TwoFactorUser = { id: number; totpSecret: string | null; totpLastStep: number | null; recoveryCodes: string[] | null }
 
 /** The second step of signing in: a code from the app (not one used before) or an unused recovery code, which is then used up. */
-export function secondFactorOk(user: TwoFactorUser, code: string) {
+export async function secondFactorOk(user: TwoFactorUser, code: string) {
   const digits = code.replace(/\s/g, '')
   if (/^\d{6}$/.test(digits)) {
     const step = user.totpSecret ? totpMatch(user.totpSecret, digits, user.totpLastStep) : null
     if (step === null) return false
     // Only if no later code was used meanwhile: the same code in two parallel requests signs in once.
-    const moved = db
+    const moved = await db
       .update(users)
       .set({ totpLastStep: step })
       .where(and(eq(users.id, user.id), or(isNull(users.totpLastStep), lt(users.totpLastStep, step))))
       .returning({ id: users.id })
-      .get()
-    return !!moved
+    return moved.length > 0
   }
   const hash = recoveryHash(code)
   if (!user.recoveryCodes?.includes(hash)) return false
-  db.update(users)
+  await db
+    .update(users)
     .set({ recoveryCodes: user.recoveryCodes.filter((h) => h !== hash) })
     .where(eq(users.id, user.id))
-    .run()
   return true
 }

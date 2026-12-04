@@ -5,7 +5,7 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { body } from './_validate'
 import { and, desc, eq, gt, isNull } from 'drizzle-orm'
-import { db } from '../db/client'
+import { db, isForeignKeyError } from '../db/client'
 import { invites, users, ROLES } from '../db/schema'
 import { requireRole, requireUser, type Env } from './_guard'
 import { sendMail } from './_mail'
@@ -18,47 +18,46 @@ const inviteFields = { id: invites.id, email: invites.email, name: invites.name,
 export const teamRoutes = new Hono<Env>()
   // Names of the team for any signed-in user: pickers, schedules, "assigned to". Registered before the
   // admin-only line below, with its own requireUser; e-mails and roles stay admin-only.
-  .get('/names', requireUser, (c) => c.json(db.select({ id: users.id, name: users.name }).from(users).orderBy(users.name).all()))
+  .get('/names', requireUser, async (c) => c.json(await db.select({ id: users.id, name: users.name }).from(users).orderBy(users.name)))
   .use('*', requireRole('admin'))
-  .get('/', (c) => c.json(db.select(publicFields).from(users).all()))
+  .get('/', async (c) => c.json(await db.select(publicFields).from(users)))
   // Invites nobody has used yet and that have not expired.
-  .get('/invites', (c) =>
-    c.json(db.select(inviteFields).from(invites).where(and(isNull(invites.usedAt), gt(invites.expiresAt, new Date()))).orderBy(desc(invites.createdAt)).all()),
+  .get('/invites', async (c) =>
+    c.json(await db.select(inviteFields).from(invites).where(and(isNull(invites.usedAt), gt(invites.expiresAt, new Date()))).orderBy(desc(invites.createdAt))),
   )
   // Invite a person: an e-mail with a link (7 days, works once) where they set their password. The answer carries the
   // same link, so the admin can pass it on when e-mail is not set up. A new invite to the same address replaces the old one.
-  .post('/invites', body(z.object({ email: z.email().toLowerCase(), name: z.string().trim().min(1), role: z.enum(ROLES) })), (c) => {
+  .post('/invites', body(z.object({ email: z.email().toLowerCase(), name: z.string().trim().min(1), role: z.enum(ROLES) })), async (c) => {
     const data = c.req.valid('json')
-    if (db.select({ id: users.id }).from(users).where(eq(users.email, data.email)).get()) {
+    if ((await db.select({ id: users.id }).from(users).where(eq(users.email, data.email))).length) {
       throw new HTTPException(409, { message: 'this email is already used' })
     }
-    db.delete(invites).where(and(eq(invites.email, data.email), isNull(invites.usedAt))).run()
+    await db.delete(invites).where(and(eq(invites.email, data.email), isNull(invites.usedAt)))
     const { token, tokenHash } = newToken()
-    const invite = db
+    const [invite] = await db
       .insert(invites)
       .values({ ...data, tokenHash, invitedBy: c.get('user').id, expiresAt: new Date(Date.now() + INVITE_MS) })
       .returning(inviteFields)
-      .get()
     const link = appLink(`/invite/${token}`)
-    sendMail({
+    await sendMail({
       to: data.email,
       subject: t('You are invited to {app}', { app: t('CRM') }),
       text: t('Hello, {name}. {who} invited you to the team. To set your password and sign in, open this link within 7 days: {link}', { name: data.name, who: c.get('user').name, link }),
     })
     return c.json({ ...invite, link })
   })
-  .delete('/invites/:id', (c) => {
-    const removed = db.delete(invites).where(eq(invites.id, Number(c.req.param('id')))).returning({ id: invites.id }).get()
+  .delete('/invites/:id', async (c) => {
+    const [removed] = await db.delete(invites).where(eq(invites.id, Number(c.req.param('id')))).returning({ id: invites.id })
     if (!removed) throw new HTTPException(404, { message: 'invite not found' })
     return c.json({ ok: true })
   })
-  .delete('/:id', (c) => {
+  .delete('/:id', async (c) => {
     const id = Number(c.req.param('id'))
     if (id === c.get('user').id) throw new HTTPException(400, { message: 'you cannot remove yourself' })
     try {
-      db.delete(users).where(eq(users.id, id)).run()
+      await db.delete(users).where(eq(users.id, id))
     } catch (e) {
-      if (String(e).includes('FOREIGN KEY')) throw new HTTPException(409, { message: 'this person still owns records; reassign them first' })
+      if (isForeignKeyError(e)) throw new HTTPException(409, { message: 'this person still owns records; reassign them first' })
       throw e
     }
     return c.json({ ok: true })

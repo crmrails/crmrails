@@ -11,6 +11,7 @@ import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
+import { awaitHelpers } from '../lib/awaits.mjs'
 import { an, findTable, labelOf, lit, localeKeys, singularOf, tr } from './entity.mjs'
 import { ZONE, bookingAsEntity } from './booking.mjs'
 import { classesAsEntity } from './classes.mjs'
@@ -251,12 +252,11 @@ function reminderFile(r) {
   body.push('')
   body.push(`export const ${r.name}: Reminder = {`)
   body.push(`  name: ${lit(r.title)},`)
-  body.push(`  due(now) {`)
-  body.push(`    const rows = db`)
+  body.push(`  async due(now) {`)
+  body.push(`    const rows = await db`)
   body.push(`      .select({ ${sel.join(', ')} })`)
   body.push(`      ${from}`)
   body.push(`      .where(and(${conds.join(', ')}))`)
-  body.push(`      .all()`)
   body.push(`    return rows.flatMap((r) => {`)
   body.push(`      if (!r.at) return []`)
   if (A) {
@@ -334,7 +334,7 @@ function reminderTest(r, rowValues) {
   L.push(`  else process.env.APP_TZ = tz`)
   L.push(`})`)
   L.push('')
-  L.push(`const mailsTo = (to: string) => db.select().from(mailOutbox).where(eq(mailOutbox.to, to)).all()`)
+  L.push(`const mailsTo = (to: string) => db.select().from(mailOutbox).where(eq(mailOutbox.to, to))`)
   L.push(`const run = (at: string) => sendReminders([${r.name}], new Date(at))`)
   L.push('')
   // The row: owned by a new manager; the recipient is that manager, an address on the row, or the linked row's address.
@@ -359,7 +359,7 @@ function reminderTest(r, rowValues) {
   // A --when field=none value is code already (null, new Date()); other values are literals.
   const code = (w, v) => (w.type === 'none' ? v : typeof v === 'string' ? lit(v) : String(v))
   const good = Object.fromEntries(when.map((w) => [w.key, code(w, allowed[w.key])]))
-  L.push(`test('${r.title} goes out once, ${r.beforeText} ${r.after ? 'after' : 'before'} the ${words(F)}: not earlier, not on the next runs, again for a moved ${words(F)}', () => {`)
+  L.push(`test('${r.title} goes out once, ${r.beforeText} ${r.after ? 'after' : 'before'} the ${words(F)}: not earlier, not on the next runs, again for a moved ${words(F)}', async () => {`)
   L.push(`  const a = as('manager')`)
   L.push(...rowLines('a', { at: fieldValue(dueAt), values: good }))
   L.push(`  run(${iso(sendAt - 60_000)})`)
@@ -369,13 +369,13 @@ function reminderTest(r, rowValues) {
   L.push(`  // Later runs (after a restart too) send nothing more: what went out is in reminders_sent.`)
   L.push(`  run(${iso(sendAt + 3_600_000 < dueAt + (day ? 86_400_000 : 0) ? sendAt + 3_600_000 : sendAt + 120_000)})`)
   L.push(`  expect(mailsTo(to)).toHaveLength(1)`)
-  L.push(`  db.update(${T}).set({ ${F}: ${fieldValue(moved)} }).where(eq(${T}.id, row.id)).run()`)
+  L.push(`  await db.update(${T}).set({ ${F}: ${fieldValue(moved)} }).where(eq(${T}.id, row.id))`)
   L.push(`  run(${iso(movedSend)})`)
   L.push(`  expect(mailsTo(to)).toHaveLength(2)`)
   L.push(`})`)
   if (r.after) {
     L.push('')
-    L.push(`test('${r.title}: a row whose moment passed more than 30 days before the first run gets none', () => {`)
+    L.push(`test('${r.title}: a row whose moment passed more than 30 days before the first run gets none', async () => {`)
     L.push(`  const a = as('manager')`)
     L.push(...rowLines('a', { at: fieldValue(dueAt), values: good }, false))
     L.push(`  run(${iso(sendAt + 31 * 86_400_000)})`)
@@ -387,14 +387,14 @@ function reminderTest(r, rowValues) {
     const v = code(refused.w, refused.v)
     const shown = refused.w.type === 'none' ? (refused.w.not ? 'empty' : 'filled in') : String(refused.v)
     L.push('')
-    L.push(`test('${r.title}: no reminder when ${words(refused.w.key)} is ${shown}', () => {`)
+    L.push(`test('${r.title}: no reminder when ${words(refused.w.key)} is ${shown}', async () => {`)
     L.push(`  const a = as('manager')`)
     L.push(...rowLines('a', { at: fieldValue(dueAt), values: { ...good, [refused.w.key]: v } }, false))
     L.push(`  run(${iso(sendAt)})`)
     L.push(`  expect(mailsTo(to)).toHaveLength(0)`)
     L.push(`})`)
   }
-  return L.join('\n') + '\n'
+  return awaitHelpers(L.join('\n'), ['as', 'seed', 'newOrg', 'mailsTo', 'run']) + '\n'
 }
 
 export async function addReminder(argv, { root = findRoot(), snapshot = true, migrate = true, quiet = false } = {}) {
@@ -493,20 +493,20 @@ import { jobRuns } from '../db/schema'
 import { latestSlot, nextSlot, runJobs } from '../jobs/_scheduler'
 import { ${j.name} } from '../jobs/${j.name}'
 
-const runs = () => db.select().from(jobRuns).where(eq(jobRuns.job, ${lit(j.name)})).all()
+const runs = () => db.select().from(jobRuns).where(eq(jobRuns.job, ${lit(j.name)}))
 const at = (ms: number) => new Date(ms)
 
 test('${j.name} runs on schedule (${j.every}), once per moment, never before it was added', async () => {
   const first = nextSlot(${j.name}, latestSlot(${j.name}, ${j.name}.startsAt))
   await runJobs([${j.name}], at(first.getTime() - 1000))
-  expect(runs()).toHaveLength(0)
+  expect(await runs()).toHaveLength(0)
   await runJobs([${j.name}], at(first.getTime()))
   await runJobs([${j.name}], at(first.getTime() + 1000))
-  expect(runs().map((r) => r.slot.getTime())).toEqual([first.getTime()])
-  expect(runs()[0].error).toBeNull()
+  expect((await runs()).map((r) => r.slot.getTime())).toEqual([first.getTime()])
+  expect((await runs())[0].error).toBeNull()
   const second = nextSlot(${j.name}, first)
   await runJobs([${j.name}], at(second.getTime() + 1000))
-  expect(runs().map((r) => r.slot.getTime())).toEqual([first.getTime(), second.getTime()])
+  expect((await runs()).map((r) => r.slot.getTime())).toEqual([first.getTime(), second.getTime()])
 })
 `
 }

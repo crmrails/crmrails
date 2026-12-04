@@ -14,29 +14,27 @@ const fields = { id: requests.id, title: requests.title, body: requests.body, st
 
 export const portalRequestRoutes = new Hono<PortalEnv>()
   .use('*', requirePortal)
-  .get('/', (c) => {
-    const rows = db.select(fields).from(requests).where(mine(c.get('account'), requests.contactId)).orderBy(desc(requests.id)).all()
+  .get('/', async (c) => {
+    const rows = await db.select(fields).from(requests).where(mine(c.get('account'), requests.contactId)).orderBy(desc(requests.id))
     return c.json(rows)
   })
-  .get('/:id', (c) => {
-    const row = db
+  .get('/:id', async (c) => {
+    const [row] = await db
       .select(fields)
       .from(requests)
       .where(and(eq(requests.id, Number(c.req.param('id'))), mine(c.get('account'), requests.contactId)))
-      .get()
     if (!row) notFound('request')
     return c.json(row)
   })
-  .post('/', rateLimit({ max: 20, windowSec: 3600 }), body(z.object({ title: z.string().trim().min(1).max(200), body: z.string().trim().max(5000).optional() })), (c) => {
+  .post('/', rateLimit({ max: 20, windowSec: 3600 }), body(z.object({ title: z.string().trim().min(1).max(200), body: z.string().trim().max(5000).optional() })), async (c) => {
     const account = c.get('account')
     const { title, body: text } = c.req.valid('json')
     // The request goes to whoever owns the customer's contact record.
-    const contact = db.select({ ownerId: contacts.ownerId }).from(contacts).where(eq(contacts.id, account.contactId)).get()
+    const [contact] = await db.select({ ownerId: contacts.ownerId }).from(contacts).where(eq(contacts.id, account.contactId))
     if (!contact) notFound('contact')
-    const row = db
+    const [row] = await db
       .insert(requests)
       .values({ title, body: text || null, contactId: account.contactId, ownerId: contact.ownerId })
       .returning(fields)
-      .get()
     return c.json(row)
   })

@@ -126,11 +126,11 @@ const STATUS_TEXT: Record<string, string> = {
 
 export const shopSite = new Hono()
   .use('*', async (_c, next) => {
-    expireUnpaid()
+    await expireUnpaid()
     await next()
   })
-  .get('/shop', (c) => {
-    const items = activeProducts()
+  .get('/shop', async (c) => {
+    const items = await activeProducts()
     return c.html(
       page(
         { title: SHOP_NAME, description: t('{shop}: {n} products', { shop: SHOP_NAME, n: items.length }), path: '/shop', image: imageUrl(items[0]?.images[0]) },
@@ -149,8 +149,8 @@ export const shopSite = new Hono()
       ),
     )
   })
-  .get('/shop/p/:slug', (c) => {
-    const p = activeProduct(c.req.param('slug'))
+  .get('/shop/p/:slug', async (c) => {
+    const p = await activeProduct(c.req.param('slug'))
     if (!p) return c.html(page({ title: t('Not found'), path: '/shop' }, html`<h1>${t('Not found')}</h1><p><a href="/shop">${t('Back to the shop')}</a></p>`), 404)
     const path = `/shop/p/${p.slug}`
     const ld = {
@@ -178,8 +178,8 @@ export const shopSite = new Hono()
       ),
     )
   })
-  .get('/shop/cart', (c) => {
-    const catalog = Object.fromEntries(activeProducts().map((p) => [p.id, { name: p.name, priceCents: p.priceCents }]))
+  .get('/shop/cart', async (c) => {
+    const catalog = Object.fromEntries((await activeProducts()).map((p) => [p.id, { name: p.name, priceCents: p.priceCents }]))
     return c.html(
       page(
         { title: `${t('Cart')} — ${SHOP_NAME}`, path: '/shop/cart' },
@@ -204,11 +204,11 @@ export const shopSite = new Hono()
       ),
     )
   })
-  .get('/shop/order/:token', (c) => {
-    const order = db.select().from(orders).where(eq(orders.tokenHash, hashToken(c.req.param('token')))).get()
+  .get('/shop/order/:token', async (c) => {
+    const [order] = await db.select().from(orders).where(eq(orders.tokenHash, hashToken(c.req.param('token'))))
     if (!order) return c.html(page({ title: t('Order not found'), path: '/shop' }, html`<h1>${t('Order not found')}</h1>`), 404)
-    const items = db.select().from(orderItems).where(eq(orderItems.orderId, order.id)).all()
-    const contact = db.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, order.contactId)).get()
+    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id))
+    const [contact] = await db.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, order.contactId))
     const waiting = order.status === 'pending_payment'
     c.header('x-robots-tag', 'noindex')
     return c.html(
@@ -226,7 +226,7 @@ export const shopSite = new Hono()
     )
   })
   .get('/sitemap.xml', async (c) => {
-    const urls = [`${siteUrl()}/shop`, ...activeProducts().map((p) => `${siteUrl()}/shop/p/${encodeURIComponent(p.slug)}`)]
+    const urls = [`${siteUrl()}/shop`, ...(await activeProducts()).map((p) => `${siteUrl()}/shop/p/${encodeURIComponent(p.slug)}`)]
     const body = html`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${urls.map((u) => html`  <url><loc>${u}</loc></url>
