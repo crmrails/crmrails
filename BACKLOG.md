@@ -18,7 +18,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 10 | **Totals, deeper**: a bound against a column of the row (item quantity, tour capacity, visits on a pass), partial sums (issued minus returned), totals grouped by a second key (stock per warehouse) | 3 of 4 | rental, tours, pool passes, warehouse | |
 | 11 | **Data modeling**: many-to-many links, unique pairs (a student once per lesson: 409, not 500), bulk grid entry (attendance for a group), an `add field` generator that updates API, pages and tests, a sensible record label (a lesson is named by its date) | 3 of 4 | school, events, pool, any change after the first build | |
 | 12 | **Public status by number and secret code** as one command (repair receipt, gift certificate, order) | 2 of 4 | repair service, certificates, residents, workshop | the check already covers it; no generator yet |
-| 13 | **Day-one CRM depth**: tasks, calendar, e-mail sync, telephony, saved views, bulk edit | 2 of 4 | moving off amoCRM and Bitrix24 (Twenty wins there) | |
+| 13 | **Day-one CRM depth**: tasks, calendar, e-mail sync, telephony, saved views, bulk edit | 2 of 4 | moving off amoCRM and Bitrix24 (Twenty wins there) | building: tasks, calendars, saved views, bulk edit, comments and history; e-mail sync and telephony not built |
 | 14 | **Warehouse documents**: receipt and write-off documents, barcodes, several warehouses | 2 of 4 | MoySklad move, warehouse, café supplies | |
 | 15 | **Head-office view** across all organizations of a `--tenants` app | 2 of 4 | franchise | |
 | 16 | **Russian done properly**: generators take Russian titles instead of leaving `// TODO translate`; `:label=` reaches page titles and enum values | 2 of 4 | every Russian-language app | |

@@ -10,7 +10,7 @@ Bun + Hono + Drizzle (SQLite) + React. The person you work for usually does not 
     bunx crmrails check
     bunx crmrails try
 
-Each `add` prints what it wrote (routes, JSON fields, pages, files) and where business rules go. `check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers, calls every entity and form; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
+Each `add` prints what it wrote (routes, JSON, pages, files) and where business rules go. `check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers, calls every entity and form; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
 
 ## Commands
 
@@ -32,7 +32,7 @@ Each `add` prints what it wrote (routes, JSON fields, pages, files) and where bu
 
 Bookings (hours, free slots, no double booking, a public page): `add booking <plural> --resource <table> [--service <table>]`; recipe: `crmrails help booking`.
 
-Recipes, `crmrails help <topic>`: `totals` (a warehouse: stock, debts), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees only assigned requests), `accounts` (residents, dealers see only their rows), `reports` (charts, CSV/Excel export, print forms, PDF), `signin` (reset, invites, 2FA: links expire and work once).
+Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, saved views, bulk edit, comments), `totals` (stock, debts), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees only assigned rows), `accounts` (residents, dealers see only their rows), `reports` (charts, export, print, PDF), `signin` (reset, invites, 2FA).
 
 ## Where things go
 
@@ -55,7 +55,7 @@ No other frameworks or ORMs. Leave `server.ts`, `app/db/client.ts`, `drizzle/` a
 
 It calls every route against an in-memory database (never `data.db`):
 - Every route answers 401/403 without a session: register routes after `.use('*', requireUser)`. Files open to visitors: `crmrails help public`.
-- Manager B never reads, edits or deletes manager A's rows: every query on a table with `ownerId` has `visibleTo(c.get('user'), table.ownerId)`; a link is checked with `assertVisible` before saving.
+- Manager B never reads, edits or deletes (bulk too) manager A's rows: every query on a table with `ownerId` has `visibleTo(c.get('user'), table.ownerId)`; a link is checked with `assertVisible` before saving.
 {{tenants}}- Organization B never reads or changes organization A's rows: every table has `orgId` from `c.get('user').orgId` (never the body); shared tables filter with `inOrg`. Read `bunx crmrails help tenants` before writing tables, forms, imports or tests.
 - Public routes: writes start with `rateLimit(...)`; a public GET returns no table rows unless app/db marks the table `// crmrails:public-read: <table>` (only with the user's consent).
 - Shared tables: only the creator or an admin changes a row, in every route (`// crmrails:team-edit: <table>` lifts this; ask the user).

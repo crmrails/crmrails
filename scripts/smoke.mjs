@@ -763,7 +763,7 @@ async function crmSection() {
   ok(check.ok && ['companies', 'contacts', 'deals'].every((t) => check.probe.seeded.includes(t)) && check.tests.failed === 0 && check.tests.passed >= 10, `the CRM passes check: probe seeded companies, contacts, deals; generated tests pass (${JSON.stringify({ errors: check.errors, probe: check.probe, tests: check.tests })})`)
   const crmTry = ccli('try')
   ok(
-    crmTry.status === 0 && ['team', 'companies', 'contacts', 'deals', 'activity', 'form /#/contact-us', 'pages'].every((n) => crmTry.stdout.includes(`✓ ${n}: `)) && crmTry.stdout.trim().endsWith('all passed') && !existsSync(join(capp, 'data.db')),
+    crmTry.status === 0 && ['team', 'companies', 'contacts', 'deals', 'tasks', 'activity', 'form /#/contact-us', 'pages'].every((n) => crmTry.stdout.includes(`✓ ${n}: `)) && crmTry.stdout.trim().endsWith('all passed') && !existsSync(join(capp, 'data.db')),
     `try passes on the crm example: every entity, the contact form, the pages; data.db untouched (${(crmTry.stdout + crmTry.stderr).trim()})`,
   )
   ok(readFileSync(join(capp, 'app', 'ui', 'pages', 'Deals.tsx'), 'utf8').includes('className="kanban"') && readFileSync(join(capp, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes('<DealsOfContact contactId={r.id} />'), 'deals are a kanban; the contact page has a Deals tab')
@@ -779,6 +779,78 @@ async function crmSection() {
   const flow = JSON.parse(ccli('check').stdout)
   ok(flow.errors.some((e) => e.check === 'tests' && e.file?.includes('deals.test.ts')), `allowing lead → proposal fails the generated flow test (${JSON.stringify(flow.errors.map((e) => e.message))})`)
   writeFileSync(dealsDb, dealsDbOriginal)
+
+  // CRM depth: what the example got from add tasks, views, bulk and comments, and the recipe behind them.
+  const helpCrm = spawnSync('node', [CLI, 'help', 'crm'], { encoding: 'utf8' })
+  const pagesTs = readFileSync(join(capp, 'app', 'ui', 'pages.ts'), 'utf8')
+  const dealsPage = readFileSync(join(capp, 'app', 'ui', 'pages', 'Deals.tsx'), 'utf8')
+  const dealCard = readFileSync(join(capp, 'app', 'ui', 'pages', 'DealCard.tsx'), 'utf8')
+  ok(
+    helpCrm.status === 0 && ['add tasks --on deals,contacts', 'POST /api/<plural>/bulk', 'GET /api/views?page=<plural>', 'crmrails:comments:', 'import dealComments'].every((x) => helpCrm.stdout.includes(x)) && pointsTo(agents, 'crm') &&
+      ["'/my-tasks'", "'/tasks-calendar'"].every((x) => pagesTs.includes(x)) && ['<SavedViews', 'page="deals"', '<BulkBar', 'onChange={() => tick(r.id)}'].every((x) => dealsPage.includes(x)) && readFileSync(join(capp, 'app', 'ui', 'pages', 'Tasks.tsx'), 'utf8').includes("key: 'pick'") &&
+      dealCard.includes('<Timeline ') && dealCard.includes('<TasksOfDeal dealId={r.id} />') && existsSync(join(capp, 'app', 'jobs', 'tasksDue1h.ts')),
+    `the example has My tasks, a tasks calendar, saved views, bulk edit, a timeline and a Tasks tab on deals, a reminder before tasks are due; crmrails help crm says how (${helpCrm.stderr.trim()})`,
+  )
+  // Broken on purpose, with the generated tests out of the way so that the probe alone must see it:
+  // a bulk route that does not filter by owner, and a timeline that does not check the deal first.
+  const parked = join(work, 'crm-parked-tests')
+  mkdirSync(parked, { recursive: true })
+  const park = (name) => {
+    writeFileSync(join(parked, name), readFileSync(join(capp, 'app', 'test', name), 'utf8'))
+    rmSync(join(capp, 'app', 'test', name))
+  }
+  const unpark = (name) => writeFileSync(join(capp, 'app', 'test', name), readFileSync(join(parked, name), 'utf8'))
+  park('deals-bulk.test.ts')
+  const dealsApiText = readFileSync(dealsApi, 'utf8')
+  writeFileSync(
+    dealsApi,
+    dealsApiText
+      .replace('and(inArray(deals.id, ids), visibleTo(user, deals.ownerId))', 'inArray(deals.id, ids)')
+      .replace('tx.delete(deals).where(visibleRow(user, before.id))', 'tx.delete(deals).where(eq(deals.id, before.id))')
+      .replace('tx.update(deals).set(set).where(visibleRow(user, before.id))', 'tx.update(deals).set(set).where(eq(deals.id, before.id))'),
+  )
+  const bulkLeak = JSON.parse(ccli('check').stdout)
+  ok(
+    bulkLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.message.includes('POST /deals/bulk') && e.message.includes("manager A's rows (table deals)") && e.fix.includes('visibleTo')),
+    `a bulk route that skips the owner filter is caught by the probe alone, tests removed (${JSON.stringify(bulkLeak.errors.map((e) => e.message))})`,
+  )
+  writeFileSync(dealsApi, dealsApiText)
+  unpark('deals-bulk.test.ts')
+  park('deals-comments.test.ts')
+  edit(dealsApi, "    if (!db.select({ id: deals.id }).from(deals).where(visibleRow(user, id)).get()) notFound('deal')\n    const comments = db", '    const comments = db')
+  const notesLeak = JSON.parse(ccli('check').stdout)
+  ok(
+    notesLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.message.includes('GET /deals/:id/timeline') && e.fix.includes('deals.ownerId')),
+    `a timeline that does not check the deal first hands manager A's comments to manager B: the probe alone fails it (${JSON.stringify(notesLeak.errors.map((e) => e.message))})`,
+  )
+  writeFileSync(dealsApi, dealsApiText)
+  unpark('deals-comments.test.ts')
+  ok(check.probe.bulk?.length === 4 && check.probe.seeded.includes('deal_comments') && check.probe.seeded.includes('saved_views'), `check probed four bulk routes, comments on deals and saved views (${JSON.stringify(check.probe)})`)
+
+  // Any entity with a date gets a calendar; the generators refuse what they cannot do.
+  const meetings = ccli('add', 'entity', 'meetings', 'topic:text:required', 'startsAt:datetime:required', 'contact:ref:contacts', '--calendar', 'startsAt')
+  const closeOn = [ccli('add', 'entity', 'offers', 'title:text:required', 'validTo:date'), ccli('add', 'calendar', 'offers.validTo')]
+  ok(
+    meetings.status === 0 && meetings.stdout.includes('/#/meetings-calendar') && closeOn.every((r) => r.status === 0) && closeOn[1].stdout.includes('/#/offers-calendar') &&
+      readFileSync(join(capp, 'app', 'ui', 'pages', 'OffersCalendar.tsx'), 'utf8').includes("monthRange(month, 'date')") && readFileSync(join(capp, 'app', 'ui', 'pages', 'Meetings.tsx'), 'utf8').includes("link('/meetings-calendar')"),
+    `add entity --calendar and add calendar write month pages (${(meetings.stderr + closeOn.map((r) => r.stderr).join(' ')).trim()})`,
+  )
+  const refusals = [
+    ccli('add', 'calendar', 'offers.title'),
+    ccli('add', 'calendar', 'offers.validTo'),
+    ccli('add', 'bulk', 'nosuch'),
+    ccli('add', 'tasks', '--on', 'deals'),
+    ccli('add', 'comments', 'deals'),
+    ccli('add', 'views'),
+    ccli('add', 'entity', 'notes', 'body:text', '--assign', '--shared'),
+    ccli('add', 'entity', 'visits', 'added:date'),
+  ]
+  ok(
+    refusals.every((r) => r.status !== 0) && refusals[0].stderr.includes('date or datetime field') && refusals[1].stderr.includes('already') && refusals[2].stderr.includes('no entity') && refusals[3].stderr.includes('tasks already exist') && refusals[4].stderr.includes('already exists') && refusals[5].stderr.includes('usage') && refusals[6].stderr.includes('--assign') && refusals[7].stderr.includes('addedFrom'),
+    `wrong fields, missing entities, second runs and --assign on a shared table are refused (${refusals.map((r) => r.stderr.trim().split('\n')[0]).join(' | ')})`,
+  )
+  const calendarCheck = JSON.parse(ccli('check').stdout)
+  ok(calendarCheck.ok && calendarCheck.tests.failed === 0, `the calendars pass check and their tests (${JSON.stringify({ errors: calendarCheck.errors, tests: calendarCheck.tests })})`)
 
   const CPORT = await freePort()
   await startServer({}, { cwd: capp, port: CPORT })
@@ -819,6 +891,56 @@ async function crmSection() {
     ok(history.length >= 1 && history.every((a) => a.entity === 'contact' && a.entityId === ivan.id), 'activity filters by entity and entityId')
     const mgrId = (await admin('GET', '/users')).body.find((u) => u.email === 'mgr@example.com').id
     ok((await admin('DELETE', `/users/${mgrId}`)).status === 409, 'cannot delete a user who still owns records')
+    const mgr2Id = (await admin('GET', '/users')).body.find((u) => u.email === 'mgr2@example.com').id
+
+    // Tasks: a task belongs to its assignee. Due an hour ago, so it is in My tasks whatever the time of day.
+    const hoursFromNow = (h) => new Date(Date.now() + h * 3600_000).toISOString()
+    const task = await admin('POST', '/tasks', { title: 'Call Ivan', due: hoursFromNow(-1), dealId: deal.id, ownerId: mgrId })
+    ok(task.status === 200 && task.body.ownerId === mgrId && task.body.status === 'open', `an admin gives manager A a task on A's deal (${JSON.stringify(task.body)})`)
+    const endOfDay = new Date()
+    endOfDay.setHours(23, 59, 59, 999)
+    const myTasks = (await mgr('GET', `/tasks?ownerId=${mgrId}&status=open&dueTo=${encodeURIComponent(endOfDay.toISOString())}`)).body.rows
+    ok(myTasks.length === 1 && myTasks[0].id === task.body.id && myTasks[0].dealName === 'Big deal', `it is A's only task in My tasks, with the deal's name (${JSON.stringify(myTasks)})`)
+    ok((await mgr('GET', `/tasks?dealId=${deal.id}`)).body.rows.some((t) => t.id === task.body.id), "and on the deal's Tasks tab")
+    ok((await mgr2('GET', `/tasks/${task.body.id}`)).status === 404 && (await mgr2('GET', '/tasks')).body.total === 0 && (await mgr2('PATCH', `/tasks/${task.body.id}`, { status: 'done' })).status === 404, "manager B neither opens, lists nor closes A's task")
+    ok((await mgr2('POST', '/tasks', { title: 'Sneaky', due: hoursFromNow(1), dealId: deal.id })).status === 404, "manager B cannot put a task on A's deal")
+    const handed = await mgr('POST', '/tasks', { title: 'Send the contract', due: hoursFromNow(-1), ownerId: mgr2Id })
+    ok(handed.status === 200 && (await mgr2('GET', `/tasks/${handed.body.id}`)).status === 200 && (await mgr('GET', `/tasks/${handed.body.id}`)).status === 404, "A hands a task to B: it is B's now, and A no longer sees it")
+    ok((await mgr('POST', '/tasks', { title: 'Nobody', due: hoursFromNow(1), ownerId: 999999 })).status === 404, 'a task cannot go to someone outside the team')
+    ok((await mgr('PATCH', `/tasks/${task.body.id}`, { status: 'done' })).status === 200 && (await mgr('GET', `/tasks?ownerId=${mgrId}&status=open`)).body.total === 0, 'A marks it done: My tasks is empty')
+    // The tasks calendar asks the list for one month: A's task is in its month, not in the next, and B's is not in A's.
+    const due = new Date(task.body.due)
+    const monthOf = (m) => `dueFrom=${encodeURIComponent(new Date(due.getFullYear(), due.getMonth() + m, 1).toISOString())}&dueTo=${encodeURIComponent(new Date(new Date(due.getFullYear(), due.getMonth() + m + 1, 1).getTime() - 1).toISOString())}&limit=500`
+    const calendar = (await mgr('GET', `/tasks?${monthOf(0)}`)).body.rows.map((t) => t.id)
+    ok(calendar.includes(task.body.id) && !calendar.includes(handed.body.id) && !(await mgr('GET', `/tasks?${monthOf(1)}`)).body.rows.some((t) => t.id === task.body.id), `the tasks calendar: A's task in its month and not the next; B's task not in A's calendar (${JSON.stringify(calendar)})`)
+
+    // Saved views: personal named filters.
+    const view = await mgr('POST', '/views', { page: 'deals', name: 'Lost ones', filters: { stage: 'lost' } })
+    ok(view.status === 200 && (await mgr('GET', '/views?page=deals')).body.map((v) => v.name).join() === 'Lost ones', 'A saves a view of the deals list')
+    ok((await mgr2('GET', '/views?page=deals')).body.length === 0 && (await admin('GET', '/views?page=deals')).body.length === 0 && (await mgr2('DELETE', `/views/${view.body.id}`)).status === 404, "B and the admin do not see A's view, and B cannot delete it")
+    const viewed = (await mgr('GET', `/deals?${new URLSearchParams(view.body.filters)}`)).body.rows
+    ok(viewed.length === 1 && viewed[0].stage === 'lost', `A's view narrows the deals as saved (${JSON.stringify(viewed.map((d) => d.stage))})`)
+    ok((await admin('GET', `/deals?ownerId=${mgrId}`)).body.rows.every((d) => d.ownerId === mgrId) && (await mgr2('GET', `/deals?ownerId=${mgrId}`)).body.rows.length === 0, "the admin narrows the deals to one manager; B asking for A's deals gets none")
+
+    // Bulk edit: every row or none; another manager's rows never.
+    const [one, two] = [(await mgr('POST', '/deals', { title: 'Bulk one' })).body, (await mgr('POST', '/deals', { title: 'Bulk two' })).body]
+    const moved = await mgr('POST', '/deals/bulk', { ids: [one.id, two.id], set: { stage: 'qualified' } })
+    ok(moved.status === 200 && moved.body.changed === 2 && (await mgr('GET', `/deals/${two.id}`)).body.stage === 'qualified', 'A moves two own deals to qualified at once')
+    ok((await mgr('POST', '/deals/bulk', { ids: [one.id], set: { stage: 'won' } })).status === 409, 'a bulk move the flow does not allow answers 409')
+    const bDeal = (await mgr2('POST', '/deals', { title: 'B deal' })).body
+    const mixed = await mgr2('POST', '/deals/bulk', { ids: [one.id, bDeal.id], delete: true })
+    const foreign = await mgr2('POST', '/deals/bulk', { ids: [one.id], set: { stage: 'lost' } })
+    ok(mixed.status === 404 && foreign.status === 404 && (await mgr('GET', `/deals/${one.id}`)).body.stage === 'qualified' && (await mgr2('GET', `/deals/${bDeal.id}`)).status === 200, `B's bulk edit with A's deal is refused whole: A's deal unchanged, B's own not deleted either (${mixed.status} ${foreign.status})`)
+    ok((await mgr('POST', '/deals/bulk', { ids: [two.id], set: { ownerId: mgr2Id } })).status === 403, 'a manager cannot hand deals to another manager')
+    ok((await admin('POST', '/deals/bulk', { ids: [two.id], set: { ownerId: mgr2Id } })).status === 200 && (await mgr2('GET', `/deals/${two.id}`)).status === 200 && (await mgr('GET', `/deals/${two.id}`)).status === 404, "the admin hands A's deal to B")
+
+    // Comments and history: whoever may see the deal; who changed what.
+    const note = await mgr('POST', `/deals/${one.id}/comments`, { body: 'Budget approved' })
+    const bossNote = await admin('POST', `/deals/${one.id}/comments`, { body: 'Good, push for Friday' })
+    const items = (await mgr('GET', `/deals/${one.id}/timeline`)).body.items
+    ok(note.status === 200 && items.filter((i) => i.kind === 'comment').length === 2 && items.some((i) => i.kind === 'updated' && i.text.includes('stage lead → qualified') && i.who === 'mgr@example.com'), `the deal's timeline has both comments and the bulk stage move, with who made it (${JSON.stringify(items.map((i) => [i.kind, i.who, i.text]))})`)
+    ok((await mgr2('GET', `/deals/${one.id}/timeline`)).status === 404 && (await mgr2('POST', `/deals/${one.id}/comments`, { body: 'Sneaky' })).status === 404, "B neither reads nor writes comments on A's deal")
+    ok((await mgr('DELETE', `/deals/${one.id}/comments/${bossNote.body.id}`)).status === 403 && (await mgr('DELETE', `/deals/${one.id}/comments/${note.body.id}`)).status === 200, "A deletes A's own comment, not the admin's")
 
     // The public form: a visitor becomes a contact and a lead deal owned by the first admin.
     ok((await anon('POST', '/forms/contact-us', { name: 'Visitor One', email: 'v1@example.com', notes: 'call me' })).body.ok === true, 'anonymous visitor submits the public form')
@@ -1136,6 +1258,51 @@ async function importSection() {
     writeFileSync(join(iapp, 'imports', 'fakehook.json'), JSON.stringify(hookConfig, null, 2))
     const wrongItems = out(icli('import', 'comments', 'imports/fakehook.json', '--dry-run'))
     ok(wrongItems.ok === false && wrongItems.error?.includes('no answer had a list at "notes"') && wrongItems.error.includes('comments'), `a wrong "items" path in a per-parent list stops the import instead of reading every deal as empty (${brief(wrongItems)})`)
+
+    // The example's tasks and deal comments (crmrails add tasks, add comments): a task keeps its responsible user, a comment
+    // its author; importing them moves no deal to another owner.
+    const dealsBefore = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(dealOwner)
+    config.entities.tasks = {
+      endpoint: '/tasks',
+      pagination: { style: 'page', param: 'page', sizeParam: 'per_page', size: 4 },
+      items: 'tasks',
+      id: 'id',
+      fields: { title: 'text', due: { path: 'complete_till', transform: 'date' }, status: { path: 'is_completed', map: { true: 'done', false: 'open' } }, dealId: { ref: 'deals', path: 'deal_id' }, ownerId: { path: 'responsible_user_id', usersFrom: { endpoint: '/users', id: 'id', email: 'email' } } },
+    }
+    writeFileSync(join(iapp, 'imports', 'fake.json'), JSON.stringify(config, null, 2) + '\n')
+    const taskRun = out(icli('import', 'tasks', 'imports/fake.json'))
+    const task = (id) => db(`(db) => db.query("SELECT t.owner_id AS o, t.status AS s, t.due AS due, d.external_id AS deal FROM tasks t LEFT JOIN deals d ON d.id = t.deal_id WHERE t.external_id = '${id}'").get()`)
+    const [t1, t2, t3] = ['t1', 't2', 't3'].map(task)
+    ok(
+      taskRun.ok && taskRun.created === 6 && taskRun.owners?.mapped === 6 && t1?.o === annaId && t2?.o === olegId && t1.s === 'open' && t3?.s === 'done' && t1.deal === 'd1' && t1.due === 1767225600 + 86400 && JSON.stringify(['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(dealOwner)) === JSON.stringify(dealsBefore),
+      `tasks come with their responsible user as the assignee, their deal, due moment and done state; the deals keep their owners (${brief(taskRun)} ${JSON.stringify([t1, t2, t3])})`,
+    )
+    writeFileSync(
+      join(iapp, 'imports', 'fakenotes.json'),
+      JSON.stringify({ source: 'fake', baseUrl: `http://127.0.0.1:${FPORT}/hook/{FAKE_HOOK_TOKEN}`, entities: { dealComments: { endpoint: '/deals/{parent}/comments', forEach: 'deals', items: 'comments', id: 'id', fields: { body: 'text', dealId: { ref: 'deals', path: '$parent' }, createdAt: { path: 'created_at', transform: 'date' }, createdBy: { path: 'author_email', users: 'email' } } } } }, null, 2),
+    )
+    const noteRun = out(icli('import', 'dealComments', 'imports/fakenotes.json'))
+    const author = (id) => db(`(db) => db.query("SELECT created_by AS by, created_at AS at FROM deal_comments WHERE external_id = '${id}'").get()`)
+    ok(
+      noteRun.ok && noteRun.created === 10 && author('d6-c1')?.by === olegId && author('d6-c2')?.by === annaId && author('d6-c2').at === 1767232800 && JSON.stringify(['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(dealOwner)) === JSON.stringify(dealsBefore),
+      `deal comments keep their author (createdBy mapped by e-mail) and date (${brief(noteRun)})`,
+    )
+    await startServer({}, { cwd: iapp, port: IPORT })
+    try {
+      const owner = dealOwner('d6')
+      const [ownerEmail, otherEmail] = owner === annaId ? ['anna@example.com', 'oleg@example.com'] : ['oleg@example.com', 'anna@example.com']
+      const [own, other] = [session(IPORT), session(IPORT)]
+      await own('POST', '/auth/login', { email: ownerEmail, password: 'secret123' })
+      await other('POST', '/auth/login', { email: otherEmail, password: 'secret123' })
+      const d6 = db("(db) => db.query(\"SELECT id FROM deals WHERE external_id = 'd6'\").get().id")
+      const items = (await own('GET', `/deals/${d6}/timeline`)).body.items ?? []
+      ok(
+        owner !== bossId && items.filter((i) => i.kind === 'comment').map((i) => i.who).sort().join() === 'anna@example.com,oleg@example.com' && (await other('GET', `/deals/${d6}/timeline`)).status === 404,
+        `the imported comments show on the deal's timeline to its owner with their authors' names, and to nobody else (${JSON.stringify(items.map((i) => [i.kind, i.who]))})`,
+      )
+    } finally {
+      await stopServer()
+    }
 
     // POST lists: the filter and the page in the request body.
     ok(icli('add', 'entity', 'items', 'name:text:required', 'sku:text:required', '--shared', '--external').status === 0 && icli('add', 'entity', 'moves', 'qty:int:required', '--parent', 'items', '--shared', '--ledger', '--kind', 'in,out', '--external').status === 0 && icli('add', 'total', 'items.stock', 'sum:moves.qty').status === 0, 'items, a moves ledger and items.stock for opening balances')
