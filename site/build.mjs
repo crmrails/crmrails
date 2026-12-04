@@ -18,7 +18,7 @@ const REPO = 'https://github.com/crmrails/crmrails'
 const NPM = 'https://www.npmjs.com/package/crmrails'
 
 // Self-tests: the number of ✓ lines `node scripts/smoke.mjs` printed on this version (about 10 minutes to run).
-const SELF_TESTS = 913
+const SELF_TESTS = 937
 const SELF_TESTS_ON = '2026-12-04'
 
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
@@ -503,7 +503,7 @@ page({
   url: '/roadmap',
   order: 91,
   title: 'crmrails roadmap: what is missing and what comes next',
-  description: 'What AI judges named as missing from crmrails, what is done (Postgres and a theme in 0.5.0, deploy in 0.6.0, notifications in 0.7.0) and what comes next: check 2.0, invoices.',
+  description: 'What AI judges named as missing from crmrails, what is done (Postgres, theme, deploy, Telegram and SMS) and what comes next: check 2.0, invoices.',
   h1: 'Roadmap',
   crumbs: [['Home', '/'], ['Roadmap', '/roadmap']],
   source: 'BACKLOG.md',

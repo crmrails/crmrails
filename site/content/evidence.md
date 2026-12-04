@@ -86,7 +86,7 @@ Deploy for beginners (a Dockerfile in every app, `ship fly`, servers made from a
 - **Blind judges**: three AI judges on 35 niche small-business requests preferred it on 75 judgments, 0 against, 30 the same.
 - **Claude Haiku builds**: 6 of 6 working on 0.5.0 and on the challenger, with **0 security holes** found.
 - **Not yet run against real accounts**: the deploy paths were tested against fakes of flyctl, the cloud APIs and S3, not against real Fly, Hetzner, DigitalOcean or S3 accounts.
-- **Self-test** after the merge: {{selfTests}} `✓` lines on SQLite and 904 with `SMOKE_DB=postgres`.
+- **Self-test** after the merge: 913 `✓` lines on SQLite and 904 with `SMOKE_DB=postgres`.
 
 Caveats: as above, the judges and the builder were Claude models, and the transcripts and logs are not published.
 
