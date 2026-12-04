@@ -40,7 +40,10 @@ body { margin: 0; font-family: var(--font-sans); font-size: 14px; line-height: 2
 .cr-btn--icon { width: var(--control-md); padding: 0; }
 .cr-btn--icon.cr-btn--sm { width: var(--control-sm); }
 .cr-btn--block { width: 100%; }
-.cr-btn[disabled], .cr-btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; box-shadow: none; }
+/* Disabled: solid tokens, not opacity (a half-transparent accent fell to 2.7:1 in dark mode). Label 4.9:1 (light) and
+   6.1:1 (dark) on surface-sunken; the edge is border-control, 3.4:1 on surface in both modes. */
+.cr-btn[disabled], .cr-btn[aria-disabled="true"] { opacity: 1; cursor: not-allowed; box-shadow: none; background: var(--surface-sunken); border-color: var(--border-control); color: var(--text-subtle); }
+.cr-btn--ghost[disabled], .cr-btn--ghost[aria-disabled="true"] { background: transparent; border-color: transparent; }
 .cr-btn[aria-busy="true"] { cursor: progress; }
 .cr-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: cr-spin .7s linear infinite; }
 @keyframes cr-spin { to { transform: rotate(360deg); } }
@@ -210,7 +213,8 @@ body { margin: 0; font-family: var(--font-sans); font-size: 14px; line-height: 2
 
 /* ---------- Kanban ---------- */
 .cr-kanban { display: flex; gap: var(--space-3); align-items: flex-start; overflow-x: auto; }
-.cr-lane { width: 272px; flex: none; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-2); display: grid; gap: var(--space-2); }
+/* Lanes share the width (five fit beside the sidebar at 1280px and up); below 200px each the board scrolls sideways. */
+.cr-lane { flex: 1 1 0; min-width: 200px; max-width: 320px; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-2); display: grid; gap: var(--space-2); }
 .cr-lane__head { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 2px; }
 .cr-lane__head .cr-h3 { display: flex; gap: var(--space-2); align-items: center; }
 .cr-lane__sum { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
@@ -520,7 +524,7 @@ dialog.cr-dialog[open] { display: block; }
 .card h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
 .btn { font-size: 14px; font-weight: 500; line-height: 20px; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); cursor: pointer; white-space: nowrap; text-decoration: none; box-shadow: var(--shadow-1); }
 .btn:hover { background: var(--surface-hover); }
-.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn:disabled { opacity: 1; cursor: not-allowed; box-shadow: none; background: var(--surface-sunken); border-color: var(--border-control); color: var(--text-subtle); }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn-danger { background: var(--danger-solid); border-color: var(--danger-solid); color: var(--on-danger); }
@@ -544,7 +548,7 @@ textarea.input { padding: var(--space-2) var(--space-3); min-height: 84px; }
 .tab { font-size: 13px; font-weight: 500; height: 36px; padding: 0 var(--space-2); margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-muted); cursor: pointer; }
 .tab.active { color: var(--text); border-bottom-color: var(--accent); }
 .kanban { display: flex; gap: var(--space-3); align-items: flex-start; overflow-x: auto; }
-.lane { width: 272px; flex: none; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-2); display: grid; gap: var(--space-2); min-height: 120px; align-content: start; }
+.lane { flex: 1 1 0; min-width: 200px; max-width: 320px; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-2); display: grid; gap: var(--space-2); min-height: 120px; align-content: start; }
 .lane.over { border-color: var(--accent); background: var(--accent-soft); }
 .lane-head { display: flex; justify-content: space-between; font-weight: 600; padding: 4px; }
 .kanban-card { display: grid; gap: 6px; padding: 10px var(--space-3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: var(--shadow-1); cursor: grab; }
