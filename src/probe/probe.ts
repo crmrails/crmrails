@@ -1,7 +1,8 @@
 // crmrails route probe. Run by `crmrails check` as: bun <crmrails>/src/probe/probe.ts <app root>
 // with cwd = app root and DATABASE_PATH=':memory:'. Loads the app's routers and calls them for real:
 //   access    — every route of a protected file answers 401/403 without a session (and with the wrong kind of session);
-//   ownership — rows owned by manager A never reach manager B (GET), and B cannot PATCH/DELETE them; planted rows with
+//   ownership — rows owned by manager A never reach manager B (GET), and B cannot PATCH/DELETE them, nor through a join from a
+//               row of B's own linked to A's (planted in the database: tasks given to B, deals an admin moved); planted rows with
 //               dates also get copies dated yesterday, a month, 40 days and a year ago, tomorrow, in 3 days and next month,
 //               so a hand-written filter by a date relative to now (overdue, next 7 days) still meets them;
 //   portal    — rows of portal account A never reach portal account B;
@@ -1245,6 +1246,73 @@ async function main() {
           }
         }
       }
+    }
+  }
+
+  // ---- joined rows: a row of manager B linked to a row of manager A ----
+  // The API refuses such a link (assertVisible), but it still happens: an admin hands B a deal whose contact stays with A,
+  // a contact moves to another manager, an import. So B's row is planted directly in the database, linked to A's planted
+  // row by every link column to an owned table, and B calls every GET route of the staff files (lists, exports, records):
+  // the names a list joins from the linked table must come back empty, as the generated code does with
+  // leftJoin(contacts, and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId))).
+  const joinedRows: { table: any; id: unknown; links: string[] }[] = []
+  for (const [, t] of tables) {
+    const cols = orm.getTableColumns(t) as Record<string, any>
+    if (skipTable(t) || !('ownerId' in cols) || !('id' in cols)) continue
+    const links: string[] = []
+    const overrides: Record<string, unknown> = { ownerId: B.id, ...('createdBy' in cols ? { createdBy: B.id } : {}) }
+    for (const fk of core.getTableConfig(t).foreignKeys) {
+      const ref = fk.reference()
+      if (ref.columns.length !== 1 || ref.foreignTable === users || ref.foreignTable === t) continue
+      const parent = seeded.get(ref.foreignTable)
+      if (!parent || !canaryRows.includes(parent) || !('ownerId' in (orm.getTableColumns(ref.foreignTable) as Record<string, unknown>))) continue
+      const key = Object.entries(cols).find(([, c]) => c === ref.columns[0])?.[0]
+      const parentKey = Object.entries(orm.getTableColumns(ref.foreignTable) as Record<string, any>).find(([, c]) => c === ref.foreignColumns[0])?.[0]
+      if (!key || !parentKey) continue
+      overrides[key] = parent[parentKey]
+      links.push(`${exportNameOfTable(t)}.${key} → ${exportNameOfTable(ref.foreignTable)}`)
+    }
+    if (!links.length) continue
+    try {
+      const row = await seed(t, overrides, { canary: false })
+      joinedRows.push({ table: t, id: row.id, links })
+    } catch (e) {
+      warnings.push({ check: 'ownership', message: `could not plant a row of ${orm.getTableName(t)} linked to manager A's rows; joined-row probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+    }
+  }
+  if (joinedRows.length) {
+    const ids = [...new Set(joinedRows.map((r) => String(r.id)))]
+    for (const f of files) {
+      if (f.kind !== 'staff') continue
+      for (const r of routesOf(f)) {
+        if (r.method !== 'GET' || errors.some((e) => e.file === f.file && e.message.startsWith(`GET ${r.shown} `))) continue
+        const paths = r.path.includes(':') ? ids.map((id) => fill(r.path, id)) : [fill(r.path, 'x')]
+        for (const path of paths) {
+          const res = await call(r.router, 'GET', path, B.cookie)
+          if (res.status >= 300 || !leaked(res.text)) continue
+          const exp = leakedTable(res.text, f.file)
+          const toExp = joinedRows.flatMap((j) => j.links).filter((l) => !exp || l.endsWith(`→ ${exp}`))
+          const own = tableFor(f.file)
+          const via = toExp.some((l) => l.startsWith(`${own}.`)) ? toExp.filter((l) => l.startsWith(`${own}.`)) : toExp
+          const on = via.length === 1 ? via[0].split(' → ')[0] : '<table>.<link>Id'
+          errors.push({
+            check: 'ownership',
+            file: f.file,
+            line: lineOfRoute(f.text, r.method, r.path),
+            message: `GET ${r.shown} shows fields of a ${exp ?? 'owned'} row owned by another manager through a link from the user's own row (${via.join(', ') || 'a link column'})`,
+            fix: exp ? `add visibleTo(c.get("user"), ${exp}.ownerId) to the join condition: .leftJoin(${exp}, and(eq(${exp}.id, ${on}), visibleTo(user, ${exp}.ownerId)))` : leakFix('staff', own),
+          })
+          break
+        }
+      }
+    }
+    // Later probes start from the rows they planted themselves.
+    for (const j of joinedRows) {
+      try {
+        await db.delete(j.table).where(orm.eq(j.table.id, j.id))
+      } catch {}
+      const i = orgRows.findIndex((o) => o.table === j.table && o.id === j.id)
+      if (i >= 0) orgRows.splice(i, 1)
     }
   }
 

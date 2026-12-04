@@ -1330,6 +1330,12 @@ async function crmSection() {
   const leak = JSON.parse(ccli('check').stdout)
   ok(leak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.fix.includes('deals.ownerId')), `the deals list without visibleTo is flagged (${JSON.stringify(leak.errors.map((e) => e.message))})`)
   writeFileSync(dealsApi, dealsOriginal)
+  // A join without visibleTo: manager B's own deal linked to manager A's contact (an admin handed B the deal) shows A's contact.
+  edit(dealsApi, '.leftJoin(contacts, and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId)))', '.leftJoin(contacts, eq(contacts.id, deals.contactId))')
+  const joinLeak = JSON.parse(ccli('check').stdout)
+  const joinErr = joinLeak.errors.find((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.message.startsWith('GET /deals ') && e.message.includes('contacts'))
+  ok(joinLeak.ok === false && joinErr && joinErr.fix.includes('visibleTo(user, contacts.ownerId)') && joinErr.fix.includes('deals.contactId'), `a list that joins contacts without visibleTo is flagged through a planted link from B's deal to A's contact (${JSON.stringify(joinLeak.errors.map((e) => e.message))})`)
+  writeFileSync(dealsApi, dealsOriginal)
   const dealsDb = join(capp, 'app', 'db', 'deals.ts')
   const dealsDbOriginal = edit(dealsDb, "lead: ['qualified', 'lost'],", "lead: ['qualified', 'lost', 'proposal'],")
   const flow = JSON.parse(ccli('check').stdout)

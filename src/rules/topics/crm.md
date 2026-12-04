@@ -17,6 +17,10 @@ On top of entities made by `add entity`; each command writes plain files and tes
 - `--remind 1h` = `add reminder tasks.due --before 1h --to owner --when status=open`: an e-mail to the assignee (`crmrails help jobs`).
 - `--assign` on any entity: the same picker and rule for its rows.
 
+## Links to rows the user may not see
+
+A row of yours can point at someone else's: a task given to you on its author's deal, a deal an admin moved to you whose contact stayed with its manager, an import. The API never lets you make such a link (`assertVisible`), but the row still exists, so every join to an owned table carries the filter too: `.leftJoin(contacts, and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId)))` gives `contactName: null` instead of the other manager's contact. `check` plants manager B's row linked to manager A's rows directly in the database and fails when a list, export or record of B shows A's fields.
+
 ## Calendar
 
 `add calendar <plural>.<date field>` writes `/#/<plural>-calendar` (`app/ui/pages/<Plural>Calendar.tsx`, `MonthCalendar` from `app/ui/Calendar.tsx`): one month from `GET /api/<plural>?<field>From=&<field>To=&limit=500`, so the list's owner filter applies. A `date` field counts in UTC days (it is stored at 00:00 UTC), a `datetime` in the viewer's time zone.

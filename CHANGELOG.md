@@ -19,6 +19,7 @@
 
 - `crmrails import <table> file.csv --id Email` (or `--id email`): the id column is stored as the external id and, when it is named like a field, in that field too (the e-mail was left empty); the column is found in any case.
 - Kanban: the five lanes of the CRM deals board fit beside the sidebar at 1280px (lanes at least 176px instead of 200px; the fifth lane was cut off on the right); in a narrow lane the sum moves under the stage and its count; below that the board scrolls inside itself, never the page.
+- `crmrails check` probes joins: manager B's row linked to manager A's rows (a task given to B on A's deal, a deal an admin moved to B whose contact stayed with A) is planted in the database, and every staff GET route of B (lists, exports, records) fails the check when it shows A's fields. A `leftJoin(contacts, …)` without `visibleTo` in the deals list passed before. `crmrails help crm` says why every join carries the filter.
 
 ## 0.5.0 — 2026-12-04
 
