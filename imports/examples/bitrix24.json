@@ -1,0 +1,64 @@
+{
+  "about": "Bitrix24 REST through an incoming webhook, written from its public docs (https://apidocs.bitrix24.ru). Not tested against a live portal: check the field names (custom fields are UF_CRM_...) and the stage ids (STAGE_ID, with C<n>: for other pipelines) with --dry-run. In .env: BITRIX24_DOMAIN=yourcompany.bitrix24.ru and BITRIX24_WEBHOOK=<user id>/<webhook code> from the webhook URL https://yourcompany.bitrix24.ru/rest/<user id>/<webhook code>/; the webhook needs crm and user scopes. Lists answer 50 rows per call, the next start comes in \"next\".",
+  "source": "bitrix24",
+  "baseUrl": "https://{BITRIX24_DOMAIN}/rest/{BITRIX24_WEBHOOK}",
+  "rateLimit": { "perSecond": 2 },
+  "pagination": { "style": "cursor", "param": "start", "next": "next" },
+  "entities": {
+    "companies": {
+      "method": "POST",
+      "endpoint": "/crm.company.list.json",
+      "body": { "order": { "ID": "ASC" }, "select": ["ID", "TITLE", "WEB", "COMMENTS", "ASSIGNED_BY_ID"] },
+      "items": "result",
+      "id": "ID",
+      "fields": {
+        "name": "TITLE",
+        "website": "WEB.0.VALUE",
+        "notes": "COMMENTS",
+        "ownerId": { "path": "ASSIGNED_BY_ID", "usersFrom": { "method": "POST", "endpoint": "/user.get.json", "items": "result", "id": "ID", "email": "EMAIL" } }
+      }
+    },
+    "contacts": {
+      "method": "POST",
+      "endpoint": "/crm.contact.list.json",
+      "body": { "order": { "ID": "ASC" }, "select": ["ID", "NAME", "LAST_NAME", "EMAIL", "PHONE", "COMPANY_ID", "ASSIGNED_BY_ID"] },
+      "items": "result",
+      "id": "ID",
+      "fields": {
+        "name": { "template": "{NAME} {LAST_NAME}" },
+        "email": { "path": "EMAIL.0.VALUE", "transform": ["trim", "lower"] },
+        "phone": { "path": "PHONE.0.VALUE", "transform": "digits" },
+        "companyId": { "ref": "companies", "path": "COMPANY_ID" },
+        "ownerId": { "path": "ASSIGNED_BY_ID", "usersFrom": { "method": "POST", "endpoint": "/user.get.json", "items": "result", "id": "ID", "email": "EMAIL" } }
+      }
+    },
+    "deals": {
+      "method": "POST",
+      "endpoint": "/crm.deal.list.json",
+      "body": { "order": { "ID": "ASC" }, "select": ["ID", "TITLE", "OPPORTUNITY", "STAGE_ID", "CONTACT_ID", "COMPANY_ID", "ASSIGNED_BY_ID"] },
+      "items": "result",
+      "id": "ID",
+      "fields": {
+        "title": "TITLE",
+        "amountCents": { "path": "OPPORTUNITY", "transform": "cents" },
+        "stage": { "path": "STAGE_ID", "map": { "NEW": "lead", "PREPARATION": "qualified", "PREPAYMENT_INVOICE": "proposal", "EXECUTING": "proposal", "FINAL_INVOICE": "proposal", "WON": "won", "LOSE": "lost" }, "default": "lead" },
+        "contactId": { "ref": "contacts", "path": "CONTACT_ID" },
+        "companyId": { "ref": "companies", "path": "COMPANY_ID" },
+        "ownerId": { "path": "ASSIGNED_BY_ID", "usersFrom": { "method": "POST", "endpoint": "/user.get.json", "items": "result", "id": "ID", "email": "EMAIL" } }
+      }
+    },
+    "comments": {
+      "method": "POST",
+      "endpoint": "/crm.timeline.comment.list.json",
+      "forEach": "deals",
+      "body": { "filter": { "ENTITY_ID": "{parent}", "ENTITY_TYPE": "deal" }, "select": ["ID", "COMMENT", "CREATED", "AUTHOR_ID"] },
+      "items": "result",
+      "id": "ID",
+      "fields": {
+        "body": "COMMENT",
+        "dealId": { "ref": "deals", "path": "$parent" },
+        "createdAt": { "path": "CREATED", "transform": "date" }
+      }
+    }
+  }
+}

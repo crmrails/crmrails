@@ -4,7 +4,13 @@
 //   GET /v1/people?page=&per_page=         page number → { results, page }
 //   GET /v1/deals?cursor=&limit=           cursor      → { items, next_cursor }
 //   GET /v1/projects?page=                 next link   → [ ... ] with a Link: <…>; rel="next" header
-// Every call needs "Authorization: Bearer $FAKE_SAAS_TOKEN". Each endpoint answers at most 4 calls per second
+//   GET /v1/users                          the source's users → [{ id, email }]
+//   POST /v1/items/search                  { filter: { active: true }, page: { number, size } } → { data, has_more }
+//   GET /hook/$FAKE_HOOK_TOKEN/deals/:id/comments   a token in the path (a Bitrix24 webhook) → { comments }
+//   POST /oauth/token                      grant_type=refresh_token, client_id, client_secret, refresh_token (form);
+//                                          answers a new access token and a new refresh token (the old one stops working)
+//   GET /v2/stock?page=&per_page=          a stock snapshot; needs "Bearer <the latest access token>" → { rows }
+// Every /v1 call needs "Authorization: Bearer $FAKE_SAAS_TOKEN". Each endpoint answers at most 4 calls per second
 // (then 429 with Retry-After: 1), and every 4th call to an endpoint fails (503, or the connection is dropped).
 // POST /_control { "down": { "path": "/v1/people", "fromPage": 3 } } makes pages from 3 on answer 500 until
 // { "down": null }; { "set": { "path": "/v1/people", "id": 1001, "field": "first_name", "value": "Ivan" } } edits a record.
@@ -15,6 +21,10 @@ import { createServer } from 'node:http'
 const port = Number(process.argv[2] ?? 4010)
 const TOKEN = process.env.FAKE_SAAS_TOKEN ?? 'fake-saas-token'
 const PER_SECOND = 4
+const HOOK = process.env.FAKE_HOOK_TOKEN ?? 'fake-hook-token'
+const CLIENT_ID = process.env.FAKE_CLIENT_ID ?? 'fake-client'
+const CLIENT_SECRET = process.env.FAKE_CLIENT_SECRET ?? 'fake-client-secret'
+const oauth = { refresh: process.env.FAKE_REFRESH_TOKEN ?? 'fake-refresh-0', access: null, issued: 0 }
 
 const range = (n) => Array.from({ length: n }, (_, i) => i + 1)
 const data = {
@@ -29,9 +39,23 @@ const data = {
     phones: [`+1 (555) 000-${String(i).padStart(4, '0')}`],
   })),
   // d7 belongs to person 1007, who is rejected; d9 has a status the CRM does not know.
-  '/v1/deals': range(9).map((i) => ({ id: `d${i}`, title: `Deal ${i}`, value: `${i} 000,50`, status: i === 9 ? 'archived' : ['open', 'won', 'lost'][i % 3], person_id: 1000 + i })),
+  // Responsible users: 501 and 502 are app users, 503 is not, 777 is not even in /v1/users.
+  '/v1/deals': range(9).map((i) => ({ id: `d${i}`, title: `Deal ${i}`, value: `${i} 000,50`, status: i === 9 ? 'archived' : ['open', 'won', 'lost'][i % 3], person_id: 1000 + i, responsible_user_id: i === 8 ? 777 : 501 + (i % 3) })),
+  '/v1/users': [
+    { id: 501, email: 'Anna@Example.com' },
+    { id: 502, email: 'oleg@example.com' },
+    { id: 503, email: 'gone@example.com' },
+  ],
+  // Item 10 is archived: only a request with filter.active = true leaves it out.
+  '/v1/items/search': range(10).map((i) => ({ id: `it_${i}`, name: `Item ${i}`, sku: `SKU-${i}`, active: i !== 10 })),
   '/v1/projects': range(7).map((i) => ({ id: `p${i}`, name: `Project ${i}`, budget: 1000 * i + 0.99, start: `2026-0${i}-15`, company: `org_${i}` })),
 }
+
+// One stock row per item; item 3 is below zero, and item 5 appears twice (a second warehouse).
+const stock = [...range(9).map((i) => ({ item_id: `it_${i}`, qty: i === 3 ? -2 : i * 10 })), { item_id: 'it_5', qty: 7 }]
+// Comments per deal; d2 has an empty list, d3 answers without the list at all.
+const comments = (id) =>
+  id === 'd2' ? { comments: [] } : id === 'd3' ? { ok: true } : { comments: [1, 2].map((n) => ({ id: `${id}-c${n}`, text: `Comment ${n} on ${id}`, author_email: n === 1 ? 'oleg@example.com' : 'anna@example.com', created_at: 1767225600 + n * 3600 })) }
 
 let down = null
 const stats = {}
@@ -60,6 +84,30 @@ const server = createServer((req, res) => {
     return
   }
   if (path === '/_stats') return send(res, 200, stats)
+  if (req.method === 'POST' && path === '/oauth/token') {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      const f = Object.fromEntries(new URLSearchParams(raw))
+      if (f.grant_type !== 'refresh_token' || f.client_id !== CLIENT_ID || f.client_secret !== CLIENT_SECRET || f.refresh_token !== oauth.refresh) return send(res, 400, { error: 'invalid_grant' })
+      oauth.issued++
+      oauth.access = `access-${oauth.issued}-${Math.random().toString(36).slice(2)}`
+      oauth.refresh = `refresh-${oauth.issued}-${Math.random().toString(36).slice(2)}`
+      send(res, 200, { token_type: 'Bearer', expires_in: 3600, access_token: oauth.access, refresh_token: oauth.refresh })
+    })
+    return
+  }
+  if (path === '/v2/stock') {
+    if (!oauth.access || req.headers.authorization !== `Bearer ${oauth.access}`) return send(res, 401, { error: 'token expired' })
+    const page = Number(url.searchParams.get('page') ?? 1)
+    const per = Number(url.searchParams.get('per_page') ?? 5)
+    return send(res, 200, { rows: stock.slice((page - 1) * per, page * per) })
+  }
+  const hook = path.match(/^\/hook\/([^/]+)\/deals\/([^/]+)\/comments$/)
+  if (hook) {
+    if (hook[1] !== HOOK) return send(res, 401, { error: 'invalid webhook' })
+    return send(res, 200, comments(hook[2]))
+  }
   const rows = data[path]
   if (!rows) return send(res, 404, { error: 'not found' })
   const st = (stats[path] ??= { calls: 0, limited: 0, failed: 0 })
@@ -85,6 +133,20 @@ const server = createServer((req, res) => {
     return req.socket.destroy()
   }
 
+  if (path === '/v1/items/search') {
+    if (req.method !== 'POST') return send(res, 405, { error: 'use POST' })
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}')
+      const list = body.filter?.active === true ? rows.filter((r) => r.active) : rows
+      const n = Number(body.page?.number ?? 1)
+      const size = Number(body.page?.size ?? 3)
+      send(res, 200, { data: list.slice((n - 1) * size, n * size), has_more: n * size < list.length })
+    })
+    return
+  }
+  if (path === '/v1/users') return send(res, 200, rows)
   if (path === '/v1/organizations') {
     const offset = Number(url.searchParams.get('offset') ?? 0)
     const limit = Number(url.searchParams.get('limit') ?? 5)

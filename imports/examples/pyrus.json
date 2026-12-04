@@ -1,0 +1,36 @@
+{
+  "about": "Pyrus API v4, written from its public docs (https://pyrus.com/en/help/api). Not tested against a live account: check the paths with --dry-run. In .env: PYRUS_LOGIN (the bot's login), PYRUS_SECURITY_KEY (its secret key) and PYRUS_FORM_ID (the form whose tasks are imported). The access token is fetched on every run and is not stored. A form's fields come as a list, so \"fields.N.value\" depends on the form: look at one task in a --dry-run report and fix N. Comments without text (only field changes) are rejected as \"body is required\"; that is expected.",
+  "source": "pyrus",
+  "baseUrl": "https://api.pyrus.com/v4",
+  "auth": {
+    "type": "oauth2",
+    "tokenUrl": "https://accounts.pyrus.com/api/v4/auth",
+    "format": "json",
+    "bodyEnv": { "login": "PYRUS_LOGIN", "security_key": "PYRUS_SECURITY_KEY" }
+  },
+  "rateLimit": { "perSecond": 4 },
+  "entities": {
+    "requests": {
+      "endpoint": "/forms/{PYRUS_FORM_ID}/register",
+      "items": "tasks",
+      "id": "id",
+      "fields": {
+        "title": "fields.0.value",
+        "createdAt": { "path": "create_date", "transform": "date" },
+        "ownerId": { "path": "responsible.email", "users": "email" }
+      }
+    },
+    "comments": {
+      "endpoint": "/tasks/{parent}",
+      "forEach": "requests",
+      "items": "task.comments",
+      "id": "id",
+      "fields": {
+        "body": "text",
+        "author": "author.email",
+        "requestId": { "ref": "requests", "path": "$parent" },
+        "createdAt": { "path": "create_date", "transform": "date" }
+      }
+    }
+  }
+}

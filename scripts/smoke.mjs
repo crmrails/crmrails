@@ -928,7 +928,7 @@ function clientsXlsx() {
   })
 }
 
-// ---- crmrails import: a fake SaaS (paged four ways, rate-limited, flaky), resume, undo, CSV/XLSX/JSON, the config guard ----
+// ---- crmrails import: a fake SaaS (paged four ways, rate-limited, flaky), resume, undo, CSV/XLSX/JSON, owners, POST lists, OAuth2, opening rows, history, the config guard ----
 async function importSection() {
   const base = join(work, 'imp')
   mkdirSync(base, { recursive: true })
@@ -949,7 +949,8 @@ async function importSection() {
   ok(spawnSync('node', [CLI, 'create', 'app', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create the crm example for imports')
   const FPORT = await freePort()
   const TOKEN = 'fake-' + Math.random().toString(36).slice(2)
-  const fake = spawn('node', [join(ROOT, 'scripts', 'fake-saas.mjs'), String(FPORT)], { env: { ...process.env, FAKE_SAAS_TOKEN: TOKEN }, stdio: 'ignore' })
+  const HOOK = 'hook-' + Math.random().toString(36).slice(2)
+  const fake = spawn('node', [join(ROOT, 'scripts', 'fake-saas.mjs'), String(FPORT)], { env: { ...process.env, FAKE_SAAS_TOKEN: TOKEN, FAKE_HOOK_TOKEN: HOOK }, stdio: 'ignore' })
   const control = (cmd) => fetch(`http://127.0.0.1:${FPORT}/_control`, { method: 'POST', body: JSON.stringify(cmd) })
   try {
     for (let i = 0; i < 50; i++) {
@@ -1081,6 +1082,95 @@ async function importSection() {
     const j1 = db("(db) => db.query(\"SELECT amount_cents AS cents FROM deals WHERE external_id = 'J1'\").get()")
     ok(jsonImp.ok && jsonImp.created === 1 && jsonImp.rejected === 1 && j1?.cents === 1250 && jsonImp.rejects[0].reason.includes('not one of'), `JSON with --items: "amount" fills amountCents, an unknown stage is rejected (${brief(jsonImp)})`)
 
+    // A team moving out: owners per row, POST lists, a webhook token in the path, history, OAuth2, opening balances.
+    await startServer({}, { cwd: iapp, port: IPORT })
+    const boss = session(IPORT)
+    await boss('POST', '/auth/login', { email: 'boss@example.com', password: 'secret123' })
+    for (const email of ['anna@example.com', 'oleg@example.com']) await boss('POST', '/users', { email, password: 'secret123', name: email, role: 'manager' })
+    await stopServer()
+    const userId = (email) => db(`(db) => db.query("SELECT id FROM users WHERE email = '${email}'").get().id`)
+    const [bossId, annaId, olegId] = ['boss@example.com', 'anna@example.com', 'oleg@example.com'].map(userId)
+    const dealOwner = (id) => db(`(db) => db.query("SELECT owner_id AS o FROM deals WHERE external_id = '${id}'").get().o`)
+
+    config.entities.deals.fields.ownerId = { path: 'responsible_user_id', usersFrom: { endpoint: '/users', id: 'id', email: 'email' } }
+    writeFileSync(join(iapp, 'imports', 'fake.json'), JSON.stringify(config, null, 2) + '\n')
+    const owned = out(icli('import', 'deals', 'imports/fake.json'))
+    const miss = Object.fromEntries((owned.owners?.unmapped ?? []).map((u) => [u.source, u]))
+    ok(
+      owned.ok && owned.updated === 4 && owned.owners?.mapped === 4 && owned.owners.fallback === 3 && owned.owners.fallbackTo === 'boss@example.com' && miss['503']?.email === 'gone@example.com' && miss['503'].reason.includes('no user with this e-mail') && miss['777']?.reason.includes('no e-mail') && dealOwner('d1') === olegId && dealOwner('d3') === annaId && dealOwner('d2') === bossId && dealOwner('d8') === bossId,
+      `owner per row from the source's users by e-mail (any case); 503 and 777 are reported and stay with --owner (${brief(owned)})`,
+    )
+    config.entities.deals.fields.ownerId = { path: 'responsible_user_id', users: { 501: 'oleg@example.com' } }
+    writeFileSync(join(iapp, 'imports', 'fake.json'), JSON.stringify(config, null, 2) + '\n')
+    const remapped = out(icli('import', 'deals', 'imports/fake.json'))
+    ok(remapped.ok && remapped.updated === 2 && dealOwner('d3') === olegId && dealOwner('d1') === olegId && remapped.owners?.unmapped.some((u) => u.source === '502' && u.reason === 'not in "users"'), `a "users" map moves a mapped row to its new owner; an unmapped one keeps the owner it has (${brief(remapped)})`)
+
+    // History: comments of each imported deal, by the deal's external id, from a URL with the webhook token in its path.
+    writeFileSync(join(iapp, '.env'), readFileSync(join(iapp, '.env'), 'utf8') + `FAKE_HOOK_TOKEN=${HOOK}\n`)
+    ok(icli('add', 'entity', 'comments', 'body:text:required', 'author:text', '--parent', 'deals', '--external').status === 0, 'add entity comments --parent deals --external')
+    writeFileSync(
+      join(iapp, 'imports', 'fakehook.json'),
+      JSON.stringify({ source: 'fake', baseUrl: `http://127.0.0.1:${FPORT}/hook/{FAKE_HOOK_TOKEN}`, entities: { comments: { endpoint: '/deals/{parent}/comments', forEach: 'deals', items: 'comments', id: 'id', fields: { body: 'text', author: 'author_email', dealId: { ref: 'deals', path: '$parent' }, createdAt: { path: 'created_at', transform: 'date' } } } } }, null, 2),
+    )
+    const hist = out(icli('import', 'comments', 'imports/fakehook.json'))
+    const c = db("(db) => db.query(\"SELECT c.owner_id AS o, c.created_at AS at, c.author, d.external_id AS deal FROM comments c JOIN deals d ON d.id = c.deal_id WHERE c.external_id = 'd6-c2'\").get()")
+    const reports = readdirSync(join(iapp, '.crmrails', 'imports')).map((f) => readFileSync(join(iapp, '.crmrails', 'imports', f), 'utf8')).join('')
+    ok(hist.ok && hist.created === 10 && count('comments') === 10 && c?.deal === 'd6' && c.o === olegId && c.at === 1767232800 && c.author === 'anna@example.com' && hist.owners?.fromLink === 10 && !reports.includes(HOOK) && !JSON.stringify(hist).includes(HOOK), `comments of 7 deals (one empty list, one answer without it) linked by external id, owned like the deal, dated from the source; the path token stays out of reports (${brief(hist)} ${JSON.stringify(c)})`)
+    ok(out(icli('import', 'comments', 'imports/fakehook.json')).unchanged === 10, 'comments again: 10 unchanged')
+    const hookConfig = JSON.parse(readFileSync(join(iapp, 'imports', 'fakehook.json'), 'utf8'))
+    hookConfig.entities.comments.items = 'notes'
+    writeFileSync(join(iapp, 'imports', 'fakehook.json'), JSON.stringify(hookConfig, null, 2))
+    const wrongItems = out(icli('import', 'comments', 'imports/fakehook.json', '--dry-run'))
+    ok(wrongItems.ok === false && wrongItems.error?.includes('no answer had a list at "notes"') && wrongItems.error.includes('comments'), `a wrong "items" path in a per-parent list stops the import instead of reading every deal as empty (${brief(wrongItems)})`)
+
+    // POST lists: the filter and the page in the request body.
+    ok(icli('add', 'entity', 'items', 'name:text:required', 'sku:text:required', '--shared', '--external').status === 0 && icli('add', 'entity', 'moves', 'qty:int:required', '--parent', 'items', '--shared', '--ledger', '--kind', 'in,out', '--external').status === 0 && icli('add', 'total', 'items.stock', 'sum:moves.qty').status === 0, 'items, a moves ledger and items.stock for opening balances')
+    config.entities.items = { method: 'POST', endpoint: '/items/search', body: { filter: { active: true } }, pagination: { style: 'page', param: 'page.number', sizeParam: 'page.size', size: 4 }, items: 'data', id: 'id', fields: { name: 'name', sku: 'sku' } }
+    writeFileSync(join(iapp, 'imports', 'fake.json'), JSON.stringify(config, null, 2) + '\n')
+    const items = out(icli('import', 'items', 'imports/fake.json'))
+    ok(items.ok && items.created === 9 && items.pages === 3 && count('items', "external_id = 'it_10'") === 0, `POST list: filter and page in the body, 9 active items in 3 pages (${brief(items)})`)
+
+    // OAuth2 with a refresh token that the service replaces on every use; an opening stock snapshot.
+    const envBefore = readFileSync(join(iapp, '.env'), 'utf8') + 'FAKE_ACCESS_TOKEN=expired-token\nFAKE_CLIENT_ID=fake-client\nFAKE_CLIENT_SECRET=fake-client-secret\nFAKE_REFRESH_TOKEN=fake-refresh-0\n'
+    writeFileSync(join(iapp, '.env'), envBefore)
+    const stockConfig = {
+      source: 'fake',
+      baseUrl: `http://127.0.0.1:${FPORT}/v2`,
+      auth: { type: 'oauth2', tokenUrl: `http://127.0.0.1:${FPORT}/oauth/token`, accessTokenEnv: 'FAKE_ACCESS_TOKEN', body: { grant_type: 'refresh_token' }, bodyEnv: { client_id: 'FAKE_CLIENT_ID', client_secret: 'FAKE_CLIENT_SECRET', refresh_token: 'FAKE_REFRESH_TOKEN' } },
+      entities: {
+        moves: {
+          endpoint: '/stock',
+          pagination: { style: 'page', sizeParam: 'per_page', size: 5 },
+          items: 'rows',
+          id: 'item_id',
+          opening: true,
+          fields: { itemId: { ref: 'items', path: 'item_id' }, qty: { path: 'qty', transform: ['int', 'abs'] }, kind: { path: 'qty', transform: 'sign', map: { '+': 'in', '-': 'out' } } },
+        },
+      },
+    }
+    writeFileSync(join(iapp, 'imports', 'fakestock.json'), JSON.stringify(stockConfig, null, 2))
+    const asked = out(icli('import', 'moves', 'imports/fakestock.json'))
+    ok(asked.ok === false && asked.error?.includes('--save-tokens') && asked.error.includes('FAKE_REFRESH_TOKEN') && readFileSync(join(iapp, '.env'), 'utf8') === envBefore && count('moves') === 0, `a 401 with a refresh token: import asks for --save-tokens first and changes nothing (${brief(asked)})`)
+    const stockRun = out(icli('import', 'moves', 'imports/fakestock.json', '--save-tokens'))
+    const envAfter = readFileSync(join(iapp, '.env'), 'utf8')
+    const stockOf = (id) => db(`(db) => db.query("SELECT coalesce(sum(CASE m.kind WHEN 'in' THEN m.qty ELSE -m.qty END), 0) AS s FROM moves m JOIN items i ON i.id = m.item_id WHERE i.external_id = '${id}'").get().s`)
+    ok(
+      stockRun.ok && stockRun.opening && stockRun.created === 9 && stockRun.rejected === 1 && stockRun.rejects[0].reason.includes('second opening row') && stockRun.tokenRefreshes === 1 && /FAKE_ACCESS_TOKEN=access-1-/.test(envAfter) && /FAKE_REFRESH_TOKEN=refresh-1-/.test(envAfter) && envAfter.includes(`FAKE_HOOK_TOKEN=${HOOK}`) && stockRun.envUpdated?.length === 2 && count('moves', "external_id = 'opening:it_2'") === 1 && stockOf('it_2') === 20 && stockOf('it_3') === -2 && !JSON.stringify(stockRun).includes('access-1-'),
+      `--save-tokens: the new access and refresh tokens go to .env only; one opening row per item (opening:<id>), below zero as "out", a second row for one item rejected (${brief(stockRun)})`,
+    )
+    const stockAgain = out(icli('import', 'moves', 'imports/fakestock.json'))
+    ok(stockAgain.ok && stockAgain.unchanged === 9 && stockAgain.created === 0 && stockAgain.tokenRefreshes === 0, `the saved access token works on the next run; the opening rows are not added twice (${brief(stockAgain)})`)
+
+    // Example configs: --init copies one; all of them pass the config check.
+    const inits = ['amocrm', 'bitrix24', 'moysklad', 'pyrus', 'yclients'].map((s) => icli('import', '--init', s))
+    const initOut = out(inits[0])
+    const exCheck = JSON.parse(icli('check').stdout)
+    ok(inits.every((r) => r.status === 0) && initOut.created === 'imports/amocrm.json' && initOut.env.some((e) => e.startsWith('AMOCRM_REFRESH_TOKEN=')) && exCheck.errors.filter((e) => e.check === 'imports').length === 0, `import --init copies the five example configs and check finds nothing wrong in them (${JSON.stringify(exCheck.errors.filter((e) => e.check === 'imports')).slice(0, 600)})`)
+    const twice = icli('import', '--init', 'amocrm')
+    const unknown = icli('import', '--init', 'nosuch')
+    ok(twice.status === 1 && twice.stderr.includes('already exists') && unknown.status === 1 && unknown.stderr.includes('bitrix24'), 'import --init never overwrites a config and lists the examples for an unknown service')
+    for (const s of ['amocrm', 'bitrix24', 'moysklad', 'pyrus', 'yclients']) rmSync(join(iapp, 'imports', `${s}.json`))
+
     // Guard: credentials never in an import config.
     writeFileSync(join(iapp, 'imports', 'leaky.json'), JSON.stringify({ baseUrl: 'https://api.example.com', auth: { type: 'bearer', token: 'abc123def456' }, headers: { 'X-Api-Key': 'k-123' }, entities: { contacts: { endpoint: '/people', id: 'id', fields: { name: 'name' } } } }, null, 2))
     const leak = JSON.parse(icli('check').stdout)
@@ -1089,6 +1179,14 @@ async function importSection() {
     const refused = icli('import', 'contacts', 'imports/leaky.json')
     ok(refused.status === 1 && refused.stderr.includes('secrets never go in the config'), `import refuses a config with a credential (${refused.stderr.trim().slice(0, 200)})`)
     rmSync(join(iapp, 'imports', 'leaky.json'))
+    // Guard: the new config parts (OAuth2 values, per-parent lists, owner mapping) are checked too.
+    writeFileSync(
+      join(iapp, 'imports', 'wrong.json'),
+      JSON.stringify({ baseUrl: 'https://api.example.com', auth: { type: 'oauth2', tokenUrl: 'https://api.example.com/token', body: { client_secret: 'abc123def456' }, bodyEnv: { refresh_token: 'r-123-live' } }, entities: { notes: { endpoint: '/notes', forEach: 'deals', id: 'id', fields: { body: 'text', authorId: { path: 'author', users: 'email' } } } } }, null, 2),
+    )
+    const wrong = JSON.parse(icli('check').stdout).errors.filter((e) => e.file === 'imports/wrong.json').map((e) => e.message)
+    ok(wrong.some((m) => m.includes('"client_secret" holds a value')) && wrong.some((m) => m.includes('auth.bodyEnv.refresh_token')) && wrong.some((m) => m.includes('{parent}')) && wrong.some((m) => m.includes('use them on "ownerId"')), `check flags a client secret in auth.body, a token value in bodyEnv, forEach without {parent} and a user mapping off the owner (${JSON.stringify(wrong)})`)
+    rmSync(join(iapp, 'imports', 'wrong.json'))
   } finally {
     fake.kill()
   }
