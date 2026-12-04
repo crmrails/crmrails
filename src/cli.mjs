@@ -2,6 +2,7 @@ import { create } from './commands/create.mjs'
 import { add, listPacks } from './commands/add.mjs'
 import { addEntity } from './commands/entity.mjs'
 import { addForm } from './commands/form.mjs'
+import { addEmbed, addHook } from './commands/leads.mjs'
 import { addTotal } from './commands/total.mjs'
 import { addBooking } from './commands/booking.mjs'
 import { addReport } from './commands/report.mjs'
@@ -34,7 +35,13 @@ Usage:
                                      money date datetime bool enum:a,b status:a,b ref:<table> file  (e.g. client:ref:clients:required
                                      make:text:label=Марка contract:file:types=pdf photos:file:many:max=5mb)
   crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
-                                     public page + rate-limited endpoint that creates a row (and a linked one with --also)
+                                     public page + rate-limited endpoint that creates a row (and a linked one with --also);
+                                     keeps UTM, referrer and page; the owner (LEAD_RULES, FORM_ASSIGN) gets an e-mail
+  crmrails add embed <form path> --allow mysite.com,other.ru
+                                     that form on other sites (Tilda, WordPress, Wix): a script tag or an iframe, CORS allowlist
+  crmrails add hook <source> --to <entity> [--assign first-admin|round-robin]
+                                     incoming webhook (form builders, any JSON or form POST): secret URL from .env, rate limit,
+                                     repeats stored once, log for admins; fields in imports/<source>.json (crmrails help leads)
   crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where f=v] [--sign f] [--min n] [--max n]
                                      a value computed from child rows (stock, debt, invoice total) in the parent's API and
                                      pages; --min/--max: a child write that crosses it answers 409 (crmrails help totals)
@@ -94,6 +101,10 @@ const commands = {
       ? addEntity(rest.slice(rest.indexOf('entity') + 1))
       : args[0] === 'form'
         ? addForm(rest.slice(rest.indexOf('form') + 1))
+        : args[0] === 'embed'
+        ? addEmbed(rest.slice(rest.indexOf('embed') + 1))
+        : args[0] === 'hook'
+        ? addHook(rest.slice(rest.indexOf('hook') + 1))
         : args[0] === 'total'
           ? addTotal(rest.slice(rest.indexOf('total') + 1))
           : args[0] === 'booking'
