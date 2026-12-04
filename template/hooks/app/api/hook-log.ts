@@ -10,14 +10,13 @@ import { query } from './_validate'
 
 export const hookLogRoutes = new Hono<Env>()
   .use('*', requireRole('admin'))
-  .get('/', query(z.object({ source: z.string().max(60).optional() })), (c) => {
+  .get('/', query(z.object({ source: z.string().max(60).optional() })), async (c) => {
     const { source } = c.req.valid('query')
-    const rows = db
+    const rows = await db
       .select()
       .from(hookDeliveries)
       .where(source ? eq(hookDeliveries.source, source) : undefined)
       .orderBy(desc(hookDeliveries.id))
       .limit(200)
-      .all()
     return c.json(rows)
   })

@@ -74,7 +74,7 @@ const END = '<!-- crmrails:end -->'
 export function renderAgents(root) {
   const config = loadConfig(root)
   // Lines of base.md that start with {{tenants}} are kept only in apps with organizations (create --tenants / add tenants).
-  const base = readFileSync(join(RULES_DIR, 'base.md'), 'utf8').replace('{{VERSION}}', VERSION)
+  const base = readFileSync(join(RULES_DIR, 'base.md'), 'utf8').replace('{{VERSION}}', VERSION).replace('{{db}}', config.db === 'postgres' ? 'Postgres' : 'SQLite')
   const parts = [base.replace(/^\{\{tenants\}\}(.*\n)/gm, config.tenants ? '$1' : '')]
   for (const name of config.packs) {
     const rules = join(PACKS_DIR, name, 'rules.md')

@@ -14,8 +14,8 @@ import { addMessage, clock, createTicket, dueAt, nextStatus, readMessage, slaSta
 
 const visibleRow = (user: SessionUser, id: number) => and(eq(tickets.id, id), visibleTo(user, tickets.ownerId))
 
-function visibleTicket(user: SessionUser, id: number) {
-  const row = db.select().from(tickets).where(visibleRow(user, id)).get()
+async function visibleTicket(user: SessionUser, id: number) {
+  const [row] = await db.select().from(tickets).where(visibleRow(user, id))
   if (!row) notFound('ticket')
   return row
 }
@@ -30,10 +30,10 @@ const listQuery = z.object({
 
 export const ticketRoutes = new Hono<Env>()
   .use('*', requireUser)
-  .get('/', query(listQuery), (c) => {
+  .get('/', query(listQuery), async (c) => {
     const user = c.get('user')
     const q = c.req.valid('query')
-    const rows = db
+    const rows = await db
       .select({ ...getTableColumns(tickets), contactName: contacts.name, assigneeName: users.name })
       .from(tickets)
       .innerJoin(contacts, eq(contacts.id, tickets.contactId))
@@ -49,46 +49,43 @@ export const ticketRoutes = new Hono<Env>()
       )
       .orderBy(desc(tickets.id))
       .limit(500)
-      .all()
     const now = clock.now()
     const withSla = rows.map((t) => ({ ...t, sla: slaState(t, now) }))
     return c.json(q.sla ? withSla.filter((t) => t.sla === q.sla) : withSla)
   })
   // People a ticket can be assigned to.
-  .get('/assignees', (c) => c.json(db.select({ id: users.id, name: users.name, role: users.role }).from(users).orderBy(asc(users.name)).all()))
-  .get('/:id', (c) => {
-    const ticket = visibleTicket(c.get('user'), Number(c.req.param('id')))
-    const contact = db.select({ id: contacts.id, name: contacts.name, email: contacts.email }).from(contacts).where(eq(contacts.id, ticket.contactId)).get()
-    const messages = db
+  .get('/assignees', async (c) => c.json((await db.select({ id: users.id, name: users.name, role: users.role }).from(users).orderBy(asc(users.name)))))
+  .get('/:id', async (c) => {
+    const ticket = await visibleTicket(c.get('user'), Number(c.req.param('id')))
+    const [contact] = await db.select({ id: contacts.id, name: contacts.name, email: contacts.email }).from(contacts).where(eq(contacts.id, ticket.contactId))
+    const messages = await db
       .select({ ...getTableColumns(ticketMessages), userName: users.name })
       .from(ticketMessages)
       .leftJoin(users, eq(users.id, ticketMessages.userId))
       .where(eq(ticketMessages.ticketId, ticket.id))
       .orderBy(asc(ticketMessages.id))
-      .all()
-    const attachments = db
+    const attachments = await db
       .select({ id: ticketAttachments.id, messageId: ticketAttachments.messageId, name: ticketAttachments.name, mime: ticketAttachments.mime, size: ticketAttachments.size })
       .from(ticketAttachments)
       .where(eq(ticketAttachments.ticketId, ticket.id))
-      .all()
     return c.json({ ...ticket, sla: slaState(ticket), contact, messages, attachments })
   })
   .post(
     '/',
     body(z.object({ contactId: z.number().int(), subject: z.string().trim().min(1).max(300), body: z.string().trim().min(1).max(20000), priority: z.enum(TICKET_PRIORITIES).optional() })),
-    (c) => {
+    async (c) => {
       const user = c.get('user')
       const data = c.req.valid('json')
-      assertContact(user, data.contactId)
-      return c.json(createTicket({ ...data, channel: 'staff', author: { kind: 'staff', user } }))
+      await assertContact(user, data.contactId)
+      return c.json(await createTicket({ ...data, channel: 'staff', author: { kind: 'staff', user } }))
     },
   )
   .patch(
     '/:id',
     body(z.object({ status: z.enum(TICKET_STATUSES).optional(), priority: z.enum(TICKET_PRIORITIES).optional(), ownerId: z.number().int().optional() })),
-    (c) => {
+    async (c) => {
       const user = c.get('user')
-      const ticket = visibleTicket(user, Number(c.req.param('id')))
+      const ticket = await visibleTicket(user, Number(c.req.param('id')))
       const data = c.req.valid('json')
       const now = clock.now()
       const change: Partial<typeof tickets.$inferInsert> = { updatedAt: now }
@@ -106,30 +103,29 @@ export const ticketRoutes = new Hono<Env>()
       }
       if (data.ownerId !== undefined && data.ownerId !== ticket.ownerId) {
         // A manager sees only their own tickets (visibleTicket above), so they can hand over only those.
-        const target = db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, data.ownerId)).get()
+        const [target] = await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, data.ownerId))
         if (!target) throw new HTTPException(400, { message: 'ownerId: no such user' })
         change.ownerId = target.id
         notes.push(`assigned to ${target.name}`)
       }
-      const row = db.update(tickets).set(change).where(eq(tickets.id, ticket.id)).returning().get()
-      if (notes.length) logActivity(user, 'contact', ticket.contactId, 'updated', `ticket #${ticket.id}: ${notes.join(', ')}`)
+      const [row] = await db.update(tickets).set(change).where(eq(tickets.id, ticket.id)).returning()
+      if (notes.length) await logActivity(user, 'contact', ticket.contactId, 'updated', `ticket #${ticket.id}: ${notes.join(', ')}`)
       return c.json(row)
     },
   )
   // JSON { body, internal? } or multipart (body, internal, up to 5 files of 10 MB).
   .post('/:id/messages', async (c) => {
     const user = c.get('user')
-    const ticket = visibleTicket(user, Number(c.req.param('id')))
+    const ticket = await visibleTicket(user, Number(c.req.param('id')))
     const input = await readMessage(c.req)
-    return c.json(addMessage(ticket, { author: { kind: 'staff', user }, ...input }))
+    return c.json(await addMessage(ticket, { author: { kind: 'staff', user }, ...input }))
   })
-  .get('/:id/files/:fileId', (c) => {
-    const ticket = visibleTicket(c.get('user'), Number(c.req.param('id')))
-    const file = db
+  .get('/:id/files/:fileId', async (c) => {
+    const ticket = await visibleTicket(c.get('user'), Number(c.req.param('id')))
+    const [file] = await db
       .select()
       .from(ticketAttachments)
       .where(and(eq(ticketAttachments.id, Number(c.req.param('fileId'))), eq(ticketAttachments.ticketId, ticket.id)))
-      .get()
     if (!file) notFound('file')
     return sendStored(c, file.path, { name: file.name, mime: file.mime, inline: true })
   })

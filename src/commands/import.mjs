@@ -7,7 +7,7 @@ import { findRoot } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { importConfigProblems, isImportConfig, lineOfKey } from '../import/config.mjs'
-import { takeSnapshot } from './snapshot.mjs'
+import { snapshotHasDatabase, takeSnapshot } from './snapshot.mjs'
 
 const EXAMPLES_DIR = join(FRAMEWORK_ROOT, 'imports', 'examples')
 const EXAMPLES = existsSync(EXAMPLES_DIR) ? readdirSync(EXAMPLES_DIR).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort().join(', ') : ''
@@ -144,7 +144,7 @@ export async function importData(argv) {
   let next
   if (result.envUpdated?.length) notes.push(`.env updated: ${result.envUpdated.join(', ')} (the service issued new tokens)`)
   if (result.ok && a.dryRun) next = `nothing was written. ${result.rejected ? 'Rejected rows are skipped by the real run; fix the mapping first if they matter. ' : ''}Import with the same command without --dry-run.`
-  else if (result.ok) next = kept ? `"crmrails undo" puts the database back as it was before this import` : 'nothing changed in the database'
+  else if (result.ok) next = !kept ? 'nothing changed in the database' : snapshotHasDatabase(root, kept) ? `"crmrails undo" puts the database back as it was before this import` : 'the snapshot before this import holds the code only (the database was not copied: crmrails help database), so crmrails undo cannot take these rows out'
   else if (existsSync(statePath)) {
     const saved = JSON.parse(readFileSync(statePath, 'utf8'))
     next = `pages before ${result.stoppedAt ?? 'the error'} are saved. Fix the cause and run the same command again: it continues from ${saved.label}. "crmrails undo" reverts everything this import wrote.`

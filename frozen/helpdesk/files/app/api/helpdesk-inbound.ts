@@ -53,40 +53,37 @@ function sameSecret(given: string, expected: string) {
 }
 
 /** File one incoming e-mail: append to its ticket, or open a new one. */
-export function receiveMail(mail: InboundMail) {
+export async function receiveMail(mail: InboundMail) {
   const email = mail.fromEmail.trim().toLowerCase()
   if (!/^[^@\s]+@[^@\s]+$/.test(email)) return
-  if (mail.messageId && db.select({ id: ticketMessages.id }).from(ticketMessages).where(eq(ticketMessages.externalId, mail.messageId)).get()) return
+  if (mail.messageId && (await db.select({ id: ticketMessages.id }).from(ticketMessages).where(eq(ticketMessages.externalId, mail.messageId)))[0]) return
   const body = mail.text.trim() || '(no text)'
   const subject = mail.subject.trim().slice(0, 300) || '(no subject)'
   const threadId = Number(subject.match(/\[#(\d+)\]/)?.[1] ?? 0)
   if (threadId) {
-    const found = db
+    const [found] = await db
       .select({ ticket: tickets, email: contacts.email })
       .from(tickets)
       .innerJoin(contacts, eq(contacts.id, tickets.contactId))
       .where(eq(tickets.id, threadId))
-      .get()
     if (found && found.email?.toLowerCase() === email && found.ticket.status !== 'closed') {
-      addMessage(found.ticket, { author: { kind: 'customer' }, body, externalId: mail.messageId })
+      await addMessage(found.ticket, { author: { kind: 'customer' }, body, externalId: mail.messageId })
       return
     }
   }
-  let contact = db
+  let [contact] = await db
     .select({ id: contacts.id })
     .from(contacts)
     .where(sql`lower(${contacts.email}) = ${email}`)
     .orderBy(asc(contacts.id))
-    .get()
   if (!contact) {
-    const owner = pickAssignee(assignMode(process.env.HELPDESK_ASSIGN, 'contact-owner'), { ownerColumn: tickets.ownerId, openWhere: openTickets })
-    contact = db
+    const owner = await pickAssignee(assignMode(process.env.HELPDESK_ASSIGN, 'contact-owner'), { ownerColumn: tickets.ownerId, openWhere: openTickets })
+    ;[contact] = await db
       .insert(contacts)
       .values({ name: mail.fromName.trim() || email, email, ownerId: owner.id })
       .returning({ id: contacts.id })
-      .get()
   }
-  createTicket({ contactId: contact.id, subject: subject.replace(/\s*\[#\d+\]\s*/, ' ').trim() || subject, body, channel: 'email', author: { kind: 'customer' }, externalId: mail.messageId })
+  await createTicket({ contactId: contact.id, subject: subject.replace(/\s*\[#\d+\]\s*/, ' ').trim() || subject, body, channel: 'email', author: { kind: 'customer' }, externalId: mail.messageId })
 }
 
 export const helpdeskInboundRoutes = new Hono().post('/:provider', rateLimit({ max: 300, windowSec: 60 }), async (c) => {
@@ -98,6 +95,6 @@ export const helpdeskInboundRoutes = new Hono().post('/:provider', rateLimit({ m
   const payload = await c.req.json().catch(() => null)
   const mail = payload && typeof payload === 'object' ? map(payload as Json) : null
   if (!mail) throw new HTTPException(400, { message: 'cannot read this e-mail' })
-  receiveMail(mail)
+  await receiveMail(mail)
   return c.json({ ok: true })
 })

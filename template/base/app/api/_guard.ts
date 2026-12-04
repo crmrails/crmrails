@@ -16,12 +16,11 @@ export const SESSION_COOKIE = 'sid'
 
 export async function userFromSession(sid: string | undefined): Promise<SessionUser | null> {
   if (!sid) return null
-  const row = db
+  const [row] = await db
     .select({ id: users.id, email: users.email, name: users.name, role: users.role })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .where(and(eq(sessions.id, sid), gt(sessions.expiresAt, new Date())))
-    .get()
   return row ?? null
 }
 

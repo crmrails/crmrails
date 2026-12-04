@@ -4,9 +4,9 @@
 //   import { as, anon, newOrg } from './harness'
 //
 //   test('a manager sees only their own invoices; another organization sees none', async () => {
-//     const a = as('manager')                                   // in the shared test organization
-//     const b = as('manager')
-//     const other = as('admin', { org: newOrg().id })           // the admin of another organization
+//     const a = await as('manager')                                   // in the shared test organization
+//     const b = await as('manager')
+//     const other = await as('admin', { org: (await newOrg()).id }) // the admin of another organization
 //     const created = await a.request('POST', '/invoices', { title: 'March' })
 //     expect(created.status).toBe(200)
 //     expect((await b.request('GET', `/invoices/${created.body.id}`)).status).toBe(404)
@@ -16,7 +16,7 @@
 //
 // request(method, path, form) with a FormData sends a file upload (multipart).
 // seed(table, values) inserts a row with every required column filled, for rows a test needs but
-// does not create through the API: const contact = seed(contacts, { ownerId: a.user.id }) (orgId follows the owner).
+// does not create through the API: const contact = await seed(contacts, { ownerId: a.user.id }) (orgId follows the owner).
 import { eq, getTableColumns } from 'drizzle-orm'
 import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { db } from '../db/client'
@@ -47,30 +47,29 @@ async function send(cookie: string, ip: string, method: Method, path: string, js
 let counter = 0
 
 /** A new organization: { id, name, slug }. */
-export function newOrg(name?: string) {
+export async function newOrg(name?: string) {
   counter++
   const slug = `test-org-${counter}-${crypto.randomUUID().slice(0, 8)}`
-  return db
+  const [org] = await db
     .insert(organizations)
     .values({ name: name ?? `Test organization ${counter}`, slug })
     .returning()
-    .get()
+  return org
 }
 
-let shared: number | undefined
+let shared: Promise<number> | undefined
 /** The organization as() puts users in unless told otherwise. */
-const testOrg = () => (shared ??= newOrg('Test organization').id)
+const testOrg = () => (shared ??= newOrg('Test organization').then((o) => o.id))
 
 /** A new user with this role, already signed in. `request(method, '/contacts', json?)` calls /api/contacts. */
-export function as(role: Role, { name, org }: { name?: string; org?: number } = {}) {
+export async function as(role: Role, { name, org }: { name?: string; org?: number } = {}) {
   counter++
-  const user: SessionUser = db
+  const [user]: SessionUser[] = await db
     .insert(users)
-    .values({ email: `test-${counter}-${crypto.randomUUID()}@example.test`, name: name ?? `Test ${role} ${counter}`, passwordHash: 'not-a-hash', role, orgId: org ?? testOrg() })
+    .values({ email: `test-${counter}-${crypto.randomUUID()}@example.test`, name: name ?? `Test ${role} ${counter}`, passwordHash: 'not-a-hash', role, orgId: org ?? (await testOrg()) })
     .returning({ id: users.id, email: users.email, name: users.name, role: users.role, orgId: users.orgId })
-    .get()
   const sid = crypto.randomUUID()
-  db.insert(sessions).values({ id: sid, userId: user.id, expiresAt: new Date(Date.now() + 86400_000) }).run()
+  await db.insert(sessions).values({ id: sid, userId: user.id, expiresAt: new Date(Date.now() + 86400_000) })
   const cookie = `${SESSION_COOKIE}=${sid}`
   return { user, request: (method: Method, path: string, json?: unknown) => send(cookie, `test-user-${user.id}`, method, path, json) }
 }
@@ -93,12 +92,12 @@ export function anon({ ip }: { ip?: string } = {}) {
  * other tables get a seeded row of their own (a new manager for users). orgId is the organization of the
  * ownerId / createdBy user when one is given, else the test organization. `values` set columns yourself.
  */
-export function seed<T extends SQLiteTable>(table: T, values: Partial<T['$inferInsert']> = {}): T['$inferSelect'] {
+export async function seed<T extends SQLiteTable>(table: T, values: Partial<T['$inferInsert']> = {}): Promise<T['$inferSelect']> {
   const row: Record<string, unknown> = { ...values }
   const cols = getTableColumns(table)
   if ('orgId' in cols && row.orgId === undefined) {
     const by = (row.ownerId ?? row.createdBy) as number | undefined
-    row.orgId = (by === undefined ? undefined : db.select({ orgId: users.orgId }).from(users).where(eq(users.id, by)).get()?.orgId) ?? testOrg()
+    row.orgId = (by === undefined ? undefined : (await db.select({ orgId: users.orgId }).from(users).where(eq(users.id, by)))[0]?.orgId) ?? (await testOrg())
   }
   const parents = new Map<string, SQLiteTable>()
   for (const fk of getTableConfig(table).foreignKeys) {
@@ -108,12 +107,16 @@ export function seed<T extends SQLiteTable>(table: T, values: Partial<T['$inferI
   for (const [key, col] of Object.entries(cols)) {
     if (row[key] !== undefined || !col.notNull || col.hasDefault || col.primary) continue
     const parent = parents.get(col.name)
-    if (parent) row[key] = parent === users ? as('manager', { org: row.orgId as number | undefined }).user.id : (seed(parent, 'orgId' in getTableColumns(parent) ? { orgId: row.orgId } : {}) as { id: number }).id
+    if (parent) row[key] = parent === users ? (await as('manager', { org: row.orgId as number | undefined })).user.id : ((await seed(parent, 'orgId' in getTableColumns(parent) ? { orgId: row.orgId } : {})) as { id: number }).id
     else if (col.enumValues?.length) row[key] = col.enumValues[0]
     else if (col.dataType === 'date') row[key] = new Date()
     else if (col.dataType === 'boolean') row[key] = false
     else if (col.dataType === 'number') row[key] = 1
     else row[key] = `Test ${crypto.randomUUID().slice(0, 8)}`
   }
-  return db.insert(table).values(row as T['$inferInsert']).returning().get() as T['$inferSelect']
+  const [inserted] = await db
+    .insert(table)
+    .values(row as T['$inferInsert'])
+    .returning()
+  return inserted as T['$inferSelect']
 }

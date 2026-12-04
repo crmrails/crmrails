@@ -7,7 +7,7 @@ import { portalAccounts } from '../db/schema'
 import { as } from './harness'
 
 /** A customer of `staff`, invited and signed in. Returns a request function with the portal cookie. */
-async function customer(staff: ReturnType<typeof as>, name: string) {
+async function customer(staff: Awaited<ReturnType<typeof as>>, name: string) {
   const contact = (await staff.request('POST', '/contacts', { name, email: `${crypto.randomUUID()}@example.test` })).body
   const { link } = (await staff.request('POST', '/portal-invites', { contactId: contact.id })).body
   const token = link.split('/').pop()
@@ -23,7 +23,7 @@ async function customer(staff: ReturnType<typeof as>, name: string) {
 
 describe('portal', () => {
   test('a customer sees only their own requests, and their contactId comes from the session', async () => {
-    const staff = as('manager')
+    const staff = await as('manager')
     const a = await customer(staff, 'Customer A')
     const b = await customer(staff, 'Customer B')
     const created = (await a.request('POST', '/portal-requests', { title: 'Fix my car' })).body
@@ -35,17 +35,17 @@ describe('portal', () => {
   })
 
   test('staff and portal sessions never open each other', async () => {
-    const staff = as('manager')
+    const staff = await as('manager')
     const a = await customer(staff, 'Customer C')
     expect((await a.request('GET', '/contacts')).status).toBe(401)
     expect((await staff.request('GET', '/portal-requests')).status).toBe(401)
   })
 
   test('an invite link works once', async () => {
-    const staff = as('manager')
+    const staff = await as('manager')
     const a = await customer(staff, 'Customer D')
     const again = await api.request('/api/portal-auth/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: a.token, password: 'other1234' }) }, { ip: 't-again' })
     expect(again.status).toBe(410)
-    expect(db.select().from(portalAccounts).where(eq(portalAccounts.contactId, a.contact.id)).all().length).toBe(1)
+    expect((await db.select().from(portalAccounts).where(eq(portalAccounts.contactId, a.contact.id))).length).toBe(1)
   })
 })

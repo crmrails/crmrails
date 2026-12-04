@@ -37,15 +37,15 @@ async function send(cookie: string, method: string, path: string, body?: unknown
 }
 
 /** A staff user who can also send multipart forms. */
-function staff(role: 'admin' | 'manager') {
-  const s = as(role)
+async function staff(role: 'admin' | 'manager') {
+  const s = await as(role)
   const sid = crypto.randomUUID()
-  db.insert(sessions).values({ id: sid, userId: s.user.id, expiresAt: new Date(Date.now() + 86400_000) }).run()
+  await db.insert(sessions).values({ id: sid, userId: s.user.id, expiresAt: new Date(Date.now() + 86400_000) })
   return { ...s, send: (method: string, path: string, body?: unknown) => send(`${SESSION_COOKIE}=${sid}`, method, path, body) }
 }
 
 /** A customer of `owner`, invited and signed in to the portal. */
-async function customer(owner: ReturnType<typeof staff>, name: string) {
+async function customer(owner: Awaited<ReturnType<typeof staff>>, name: string) {
   const email = `${crypto.randomUUID()}@example.test`
   const contact = (await owner.request('POST', '/contacts', { name, email })).body
   const { link } = (await owner.request('POST', '/portal-invites', { contactId: contact.id })).body
@@ -58,9 +58,9 @@ const png = () => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 
 
 describe('helpdesk', () => {
   test('the assignee sees a ticket, another manager gets 404, an admin sees all', async () => {
-    const a = staff('manager')
-    const b = staff('manager')
-    const admin = staff('admin')
+    const a = await staff('manager')
+    const b = await staff('manager')
+    const admin = await staff('admin')
     const contact = (await a.request('POST', '/contacts', { name: 'Olga', email: 'olga@example.test' })).body
     const t = (await a.request('POST', '/tickets', { contactId: contact.id, subject: 'Printer', body: 'It jams' })).body
     expect(t.ownerId).toBe(a.user.id)
@@ -79,17 +79,16 @@ describe('helpdesk', () => {
     expect((await a.request('GET', `/tickets/${t.id}`)).status).toBe(404)
   })
 
-  test('round-robin gives the next ticket to whoever has the fewest open ones', () => {
-    const m1 = as('manager').user
-    const m2 = as('manager').user
-    const admin = staff('admin')
+  test('round-robin gives the next ticket to whoever has the fewest open ones', async () => {
+    const m1 = (await as('manager')).user
+    const m2 = (await as('manager')).user
+    const admin = await staff('admin')
     const counts = new Map<number, number>()
     for (let i = 0; i < 4; i++) {
-      const who: SessionUser = pickAssignee('round-robin', { ownerColumn: tickets.ownerId, openWhere: openTickets, candidates: [m1, m2] })
+      const who: SessionUser = await pickAssignee('round-robin', { ownerColumn: tickets.ownerId, openWhere: openTickets, candidates: [m1, m2] })
       counts.set(who.id, (counts.get(who.id) ?? 0) + 1)
-      db.insert(tickets)
-        .values({ contactId: insertContact(admin.user.id), ownerId: who.id, subject: `rr ${i}`, firstResponseDueAt: new Date(), resolveDueAt: new Date() })
-        .run()
+      await db.insert(tickets)
+        .values({ contactId: await insertContact(admin.user.id), ownerId: who.id, subject: `rr ${i}`, firstResponseDueAt: new Date(), resolveDueAt: new Date() })
     }
     expect([counts.get(m1.id), counts.get(m2.id)]).toEqual([2, 2])
   })
@@ -98,17 +97,17 @@ describe('helpdesk', () => {
     const before = process.env.LEAD_ASSIGN
     try {
       process.env.LEAD_ASSIGN = 'round-robin'
-      const managers = db.select({ id: users.id }).from(users).where(eq(users.role, 'manager')).all().map((u) => u.id)
-      const open = (id: number) => db.select().from(deals).where(and(eq(deals.ownerId, id), notInArray(deals.stage, ['won', 'lost']))).all().length
-      const fewest = Math.min(...managers.map(open))
+      const managers = (await db.select({ id: users.id }).from(users).where(eq(users.role, 'manager'))).map((u) => u.id)
+      const open = async (id: number) => (await db.select().from(deals).where(and(eq(deals.ownerId, id), notInArray(deals.stage, ['won', 'lost'])))).length
+      const fewest = Math.min(...(await Promise.all(managers.map(open))))
       expect((await anon().request('POST', '/leads', { name: 'RR lead', email: 'rr@example.test' })).body.ok).toBe(true)
-      const lead = db.select().from(deals).where(eq(deals.title, 'Web form: RR lead')).get()!
+      const lead = (await db.select().from(deals).where(eq(deals.title, 'Web form: RR lead')))[0]!
       expect(managers).toContain(lead.ownerId)
-      expect(open(lead.ownerId) - 1).toBe(fewest)
+      expect((await open(lead.ownerId)) - 1).toBe(fewest)
       delete process.env.LEAD_ASSIGN
       expect((await send('', 'POST', '/leads', { name: 'Default lead', email: 'd@example.test' }, 'lead-ip-2')).body.ok).toBe(true)
-      const lead2 = db.select().from(deals).where(eq(deals.title, 'Web form: Default lead')).get()!
-      const firstAdmin = db.select().from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).get()!
+      const lead2 = (await db.select().from(deals).where(eq(deals.title, 'Web form: Default lead')))[0]!
+      const firstAdmin = (await db.select().from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)))[0]!
       expect(lead2.ownerId).toBe(firstAdmin.id)
     } finally {
       if (before === undefined) delete process.env.LEAD_ASSIGN
@@ -117,7 +116,7 @@ describe('helpdesk', () => {
   })
 
   test('SLA: due times from priority, breached after the clock passes; first reply sets firstRespondedAt and open', async () => {
-    const a = staff('manager')
+    const a = await staff('manager')
     const contact = (await a.request('POST', '/contacts', { name: 'Sla', email: 'sla@example.test' })).body
     const start = new Date('2030-01-01T10:00:00Z')
     const realNow = clock.now
@@ -141,7 +140,7 @@ describe('helpdesk', () => {
   })
 
   test('internal notes and their files never reach the portal; another customer gets 404', async () => {
-    const owner = staff('manager')
+    const owner = await staff('manager')
     const a = await customer(owner, 'Portal A')
     const b = await customer(owner, 'Portal B')
     const t = (await a.send('POST', '/portal-tickets', { subject: 'Broken', body: 'help' })).body
@@ -176,7 +175,7 @@ describe('helpdesk', () => {
   })
 
   test('a customer reply reopens a pending ticket; a staff reply is e-mailed (logged, not sent, in tests)', async () => {
-    const owner = staff('manager')
+    const owner = await staff('manager')
     const a = await customer(owner, 'Mail A')
     const t = (await a.send('POST', '/portal-tickets', { subject: 'Invoice', body: 'wrong amount' })).body
     expect((await owner.request('PATCH', `/tickets/${t.id}`, { status: 'pending' })).body.status).toBe('pending')
@@ -184,7 +183,7 @@ describe('helpdesk', () => {
     expect((await owner.request('GET', `/tickets/${t.id}`)).body.status).toBe('open')
     await owner.request('POST', `/tickets/${t.id}/messages`, { body: 'Fixed, sorry' })
     // The portal invite went to the same address; count the ticket's mail only.
-    const mail = db.select().from(mailOutbox).where(eq(mailOutbox.to, a.email)).all().filter((m) => m.subject.includes(`[#${t.id}]`))
+    const mail = (await db.select().from(mailOutbox).where(eq(mailOutbox.to, a.email))).filter((m) => m.subject.includes(`[#${t.id}]`))
     expect(mail.length).toBe(1)
     expect(mail[0].subject).toContain(`[#${t.id}]`)
     expect(mail[0].status).toBe('logged')
@@ -199,24 +198,24 @@ describe('helpdesk', () => {
       expect((await send('', 'POST', '/helpdesk-inbound/generic', { from: 'x@example.test', subject: 'hi', text: 'x' })).status).toBe(404)
       process.env.HELPDESK_INBOUND_SECRET = 'inbound-test-secret'
       expect((await send('', 'POST', '/helpdesk-inbound/generic?key=wrong', { from: 'x@example.test', subject: 'hi', text: 'x' })).status).toBe(401)
-      const owner = staff('manager')
+      const owner = await staff('manager')
       const a = await customer(owner, 'Inbound A')
       const t = (await a.send('POST', '/portal-tickets', { subject: 'Login', body: 'cannot log in' })).body
-      const count = (id: number) => db.select().from(tickets).where(eq(tickets.id, id)).all().length
+      const count = async (id: number) => (await db.select().from(tickets).where(eq(tickets.id, id))).length
       const key = '?key=inbound-test-secret'
       const reply = await send('', 'POST', `/helpdesk-inbound/generic${key}`, { from: `Anna <${a.email.toUpperCase()}>`, subject: `Re: [#${t.id}] Login`, text: 'works now', messageId: '<m1@example.test>' })
       expect(reply.body).toEqual({ ok: true })
       const thread = (await owner.request('GET', `/tickets/${t.id}`)).body.messages
       expect(thread.at(-1).body).toBe('works now')
-      expect(count(t.id)).toBe(1)
+      expect(await count(t.id)).toBe(1)
       // Same subject from another address: a new ticket, not an append.
-      const ticketsBefore = db.select().from(tickets).all().length
+      const ticketsBefore = (await db.select().from(tickets)).length
       await send('', 'POST', `/helpdesk-inbound/generic${key}`, { from: 'stranger@example.test', subject: `Re: [#${t.id}] Login`, text: 'let me in', messageId: '<m2@example.test>' })
-      expect(db.select().from(tickets).all().length).toBe(ticketsBefore + 1)
+      expect((await db.select().from(tickets)).length).toBe(ticketsBefore + 1)
       expect((await owner.request('GET', `/tickets/${t.id}`)).body.messages.some((m: { body: string }) => m.body === 'let me in')).toBe(false)
       // The same Message-ID again creates nothing.
       await send('', 'POST', `/helpdesk-inbound/generic${key}`, { from: 'stranger@example.test', subject: 'again', text: 'dup', messageId: '<m2@example.test>' })
-      expect(db.select().from(tickets).all().length).toBe(ticketsBefore + 1)
+      expect((await db.select().from(tickets)).length).toBe(ticketsBefore + 1)
       // Postmark's format maps too.
       const pm = await send('', 'POST', `/helpdesk-inbound/postmark${key}`, { FromFull: { Email: 'pm@example.test', Name: 'Pm' }, Subject: 'From postmark', TextBody: 'hello', Headers: [{ Name: 'Message-ID', Value: '<pm1@example.test>' }] })
       expect(pm.body).toEqual({ ok: true })
@@ -227,7 +226,7 @@ describe('helpdesk', () => {
   })
 
   test('files: type by content, size limit, no path outside the uploads folder', async () => {
-    const a = staff('manager')
+    const a = await staff('manager')
     const contact = (await a.request('POST', '/contacts', { name: 'Files', email: 'files@example.test' })).body
     const t = (await a.request('POST', '/tickets', { contactId: contact.id, subject: 'Files', body: 'x' })).body
     const fake = new FormData()
@@ -251,6 +250,6 @@ describe('helpdesk', () => {
 })
 
 /** A bare contact row for tickets that only need one to point at. */
-function insertContact(ownerId: number) {
-  return db.insert(contacts).values({ name: 'rr', ownerId }).returning({ id: contacts.id }).get().id
+async function insertContact(ownerId: number) {
+  return (await db.insert(contacts).values({ name: 'rr', ownerId }).returning({ id: contacts.id }))[0].id
 }

@@ -338,37 +338,34 @@ function viewsApi(tenants) {
     ``,
     `export const viewRoutes = new Hono<Env>()`,
     `  .use('*', requireUser)`,
-    `  .get('/', query(z.object({ page: z.string().max(60).optional() })), (c) => {`,
+    `  .get('/', query(z.object({ page: z.string().max(60).optional() })), async (c) => {`,
     `    const user = c.get('user')`,
     `    const { page } = c.req.valid('query')`,
-    `    const rows = db`,
+    `    const rows = await db`,
     `      .select()`,
     `      .from(savedViews)`,
     `      .where(and(eq(savedViews.ownerId, user.id), page === undefined ? undefined : eq(savedViews.page, page)))`,
     `      .orderBy(asc(savedViews.name))`,
-    `      .all()`,
     `    return c.json(rows)`,
     `  })`,
-    `  .post('/', body(input), (c) => {`,
+    `  .post('/', body(input), async (c) => {`,
     `    const user = c.get('user')`,
     `    const data = c.req.valid('json')`,
-    `    const same = db`,
+    `    const [same] = await db`,
     `      .select({ id: savedViews.id })`,
     `      .from(savedViews)`,
     `      .where(and(eq(savedViews.ownerId, user.id), eq(savedViews.page, data.page), eq(savedViews.name, data.name)))`,
-    `      .get()`,
-    `    if (same) return c.json(db.update(savedViews).set({ filters: data.filters }).where(eq(savedViews.id, same.id)).returning().get())`,
-    `    const n = db.select({ n: count() }).from(savedViews).where(and(eq(savedViews.ownerId, user.id), eq(savedViews.page, data.page))).get()?.n ?? 0`,
+    `    if (same) return c.json((await db.update(savedViews).set({ filters: data.filters }).where(eq(savedViews.id, same.id)).returning())[0])`,
+    `    const [{ n }] = await db.select({ n: count() }).from(savedViews).where(and(eq(savedViews.ownerId, user.id), eq(savedViews.page, data.page)))`,
     "    if (n >= MAX_VIEWS) throw new HTTPException(409, { message: `no more than ${MAX_VIEWS} views on one page` })",
-    `    return c.json(db.insert(savedViews).values({ ...data, ownerId: user.id${tenants ? ', orgId: user.orgId' : ''} }).returning().get())`,
+    `    return c.json((await db.insert(savedViews).values({ ...data, ownerId: user.id${tenants ? ', orgId: user.orgId' : ''} }).returning())[0])`,
     `  })`,
-    `  .delete('/:id', (c) => {`,
+    `  .delete('/:id', async (c) => {`,
     `    const user = c.get('user')`,
-    `    const row = db`,
+    `    const [row] = await db`,
     `      .delete(savedViews)`,
     `      .where(and(eq(savedViews.id, Number(c.req.param('id'))), eq(savedViews.ownerId, user.id)))`,
     `      .returning()`,
-    `      .get()`,
     `    if (!row) notFound('view')`,
     `    return c.json({ ok: true })`,
     `  })`,
@@ -487,7 +484,7 @@ function followerMoves(config, plural, idsExpr = 'ids', seen = new Set([plural])
   for (const m of followers(config, plural)) {
     if (seen.has(m.table)) continue
     seen.add(m.table)
-    out.push({ table: m.table, line: `tx.update(${m.table}).set({ ownerId: set.ownerId }).where(inArray(${m.table}.${m.key}, ${idsExpr})).run()` })
+    out.push({ table: m.table, line: `await tx.update(${m.table}).set({ ownerId: set.ownerId }).where(inArray(${m.table}.${m.key}, ${idsExpr}))` })
     out.push(...followerMoves(config, m.table, `tx.select({ id: ${m.table}.id }).from(${m.table}).where(inArray(${m.table}.${m.key}, ${idsExpr}))`, seen))
   }
   return out
@@ -515,7 +512,7 @@ function bulkRoutes(e, config) {
   R.push(`  // Bulk edit (crmrails add bulk): { ids, ${hasSet ? `set: { ${[...(St ? [St.key] : []), ...(e.owned ? ['ownerId'] : [])].join(', ')} } } or { ids, ` : ''}delete: true }. Every id must be a row`)
   R.push(`  // this user may change, or nothing changes (${e.owned ? '404' : '404, or 403 for a row someone else added'})${e.owned ? '; handing rows to another person is for admins' : ''}.`)
   R.push(`  // crmrails check calls it as another manager with manager A's ids.`)
-  R.push(`  .post('/bulk', body(bulkInput), (c) => {`)
+  R.push(`  .post('/bulk', body(bulkInput), async (c) => {`)
   R.push(`    const user = c.get('user')`)
   R.push(`    const data = c.req.valid('json')`)
   R.push(`    const ids = [...new Set(data.ids)]`)
@@ -528,26 +525,27 @@ function bulkRoutes(e, config) {
   if (e.owned) {
     R.push(`    if (set.ownerId !== undefined) {`)
     R.push(`      if (user.role !== 'admin') throw new HTTPException(403, { message: 'only an admin hands rows to another person' })`)
-    R.push(`      assertTeamMember(user, set.ownerId)`)
+    R.push(`      await assertTeamMember(user, set.ownerId)`)
     R.push(`    }`)
   }
-  R.push(`    const rows = db.transaction((tx) => {`)
+  R.push(`    const rows = await db.transaction(async (tx) => {`)
   const scope = e.owned ? `visibleTo(user, ${T}.ownerId)` : e.tenants ? `inOrg(user, ${T}.orgId)` : null
-  R.push(`      const found = tx.select().from(${T}).where(${scope ? `and(inArray(${T}.id, ids), ${scope})` : `inArray(${T}.id, ids)`}).all()`)
+  R.push(`      const found = await tx.select().from(${T}).where(${scope ? `and(inArray(${T}.id, ids), ${scope})` : `inArray(${T}.id, ids)`})`)
   R.push(`      if (found.length !== ids.length) throw new HTTPException(404, { message: 'some of these rows are not yours or are gone; nothing was changed' })`)
   R.push(`      for (const before of found) {`)
   const one = e.owned ? `visibleRow(user, before.id)` : `eq(${T}.id, before.id)`
-  if (!e.owned) R.push(`        editable(user, before.id)`)
+  // Shared rows: only the person who added one or an admin changes it (as editable() in the router does).
+  if (!e.owned) R.push(`        if (user.role !== 'admin' && before.createdBy !== user.id) throw new HTTPException(403, { message: 'only the person who added it or an admin can change this' })`)
   R.push(`        if (data.delete) {`)
-  R.push(`          tx.delete(${T}).where(${one}).run()`)
-  R.push(`          logActivity(user, '${e.singular}', before.id, 'deleted', ${label})`)
+  R.push(`          await tx.delete(${T}).where(${one})`)
+  R.push(`          await logActivity(user, '${e.singular}', before.id, 'deleted', ${label}, tx)`)
   R.push(`          continue`)
   R.push(`        }`)
   if (hasSet) {
     if (e.flow) R.push(`        checkMove(before.${St.key}, set.${St.key})`)
-    R.push(`        const row = tx.update(${T}).set(set).where(${one}).returning().get()`)
+    R.push(`        const [row] = await tx.update(${T}).set(set).where(${one}).returning()`)
     R.push(`        if (!row) notFound('${words(e.singular)}')`)
-    R.push(`        logActivity(user, '${e.singular}', row.id, 'updated', ${labelRow} + changesOf(before, row))`)
+    R.push(`        await logActivity(user, '${e.singular}', row.id, 'updated', ${labelRow} + changesOf(before, row), tx)`)
   }
   R.push(`      }`)
   if (moving.length) {
@@ -780,52 +778,48 @@ function commentRoutes(e) {
   const C = `${e.singular}Comments`
   const K = `${e.singular}Id`
   const visible = e.owned ? `visibleRow(user, id)` : e.tenants ? `orgRow(user, id)` : `eq(${T}.id, id)`
-  const see = [`    if (!db.select({ id: ${T}.id }).from(${T}).where(${visible}).get()) notFound('${words(e.singular)}')`]
+  const see = [`    if (!(await db.select({ id: ${T}.id }).from(${T}).where(${visible})).length) notFound('${words(e.singular)}')`]
   const head = [`    const user = c.get('user')`, `    const id = Number(c.req.param('id'))`]
   const R = []
   R.push(`  // Comments and history of one ${words(e.singular)} (crmrails add comments): only for whoever may see it.`)
-  R.push(`  .get('/:id/timeline', (c) => {`)
+  R.push(`  .get('/:id/timeline', async (c) => {`)
   R.push(...head, ...see)
-  R.push(`    const comments = db`)
+  R.push(`    const comments = await db`)
   R.push(`      .select({ id: ${C}.id, at: ${C}.createdAt, body: ${C}.body, by: ${C}.createdBy, who: users.name })`)
   R.push(`      .from(${C})`)
   R.push(`      .leftJoin(users, eq(users.id, ${C}.createdBy))`)
   R.push(`      .where(eq(${C}.${K}, id))`)
-  R.push(`      .all()`)
   R.push(`    // Every change to the ${words(e.singular)}, by anyone (the activity log page shows a manager only their own actions).`)
-  R.push(`    const changes = db`)
+  R.push(`    const changes = await db`)
   R.push(`      .select({ id: activities.id, at: activities.createdAt, action: activities.action, summary: activities.summary, who: users.name })`)
   R.push(`      .from(activities)`)
   R.push(`      .leftJoin(users, eq(users.id, activities.userId))`)
   R.push(`      .where(and(eq(activities.entity, '${e.singular}'), eq(activities.entityId, id)))`)
   R.push(`      .orderBy(desc(activities.id))`)
   R.push(`      .limit(200)`)
-  R.push(`      .all()`)
   R.push(`    const items = [`)
   R.push(`      ...comments.map((n) => ({ key: \`c\${n.id}\`, kind: 'comment' as const, commentId: n.id as number | null, at: n.at, who: n.who, text: n.body, removable: n.by === user.id || user.role === 'admin' })),`)
   R.push(`      ...changes.map((a) => ({ key: \`a\${a.id}\`, kind: a.action, commentId: null, at: a.at, who: a.who, text: a.summary, removable: false })),`)
   R.push(`    ].sort((x, y) => y.at.getTime() - x.at.getTime())`)
   R.push(`    return c.json({ items })`)
   R.push(`  })`)
-  R.push(`  .post('/:id/comments', body(commentInput), (c) => {`)
+  R.push(`  .post('/:id/comments', body(commentInput), async (c) => {`)
   R.push(...head, ...see)
-  R.push(`    const row = db`)
+  R.push(`    const [row] = await db`)
   R.push(`      .insert(${C})`)
   R.push(`      .values({ ${K}: id, body: c.req.valid('json').body, createdBy: user.id${e.tenants ? ', orgId: user.orgId' : ''} })`)
   R.push(`      .returning()`)
-  R.push(`      .get()`)
   R.push(`    return c.json(row)`)
   R.push(`  })`)
-  R.push(`  .delete('/:id/comments/:commentId', (c) => {`)
+  R.push(`  .delete('/:id/comments/:commentId', async (c) => {`)
   R.push(...head, ...see)
-  R.push(`    const comment = db`)
+  R.push(`    const [comment] = await db`)
   R.push(`      .select()`)
   R.push(`      .from(${C})`)
   R.push(`      .where(and(eq(${C}.id, Number(c.req.param('commentId'))), eq(${C}.${K}, id)))`)
-  R.push(`      .get()`)
   R.push(`    if (!comment) notFound('comment')`)
   R.push(`    if (user.role !== 'admin' && comment.createdBy !== user.id) throw new HTTPException(403, { message: 'only the author or an admin can delete a comment' })`)
-  R.push(`    db.delete(${C}).where(eq(${C}.id, comment.id)).run()`)
+  R.push(`    await db.delete(${C}).where(eq(${C}.id, comment.id))`)
   R.push(`    return c.json({ ok: true })`)
   R.push(`  })`)
   const consts = [`/** A comment (crmrails add comments). */`, `const commentInput = z.object({ body: z.string().trim().min(1).max(5000) })`]

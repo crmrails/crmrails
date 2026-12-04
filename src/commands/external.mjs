@@ -7,6 +7,7 @@ import { findRoot } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
+import { CORE_IMPORT, TABLE_FN } from '../lib/dialect.mjs'
 
 export const EXTERNAL_COMMENT = "// Where the row came from (crmrails import): the source's name and the row's id there."
 export const EXTERNAL_COLUMNS = ["externalSource: text('external_source'),", "externalId: text('external_id'),"]
@@ -60,7 +61,7 @@ export function appendItem(text, open, close, item) {
 
 /** The new text of `file` with the external columns added to table `name`, or throws with a fix. */
 export function addExternalToTable(text, name) {
-  const m = new RegExp(`export const ${name}\\s*=\\s*sqliteTable\\(`).exec(text)
+  const m = new RegExp(`export const ${name}\\s*=\\s*${TABLE_FN}\\(`).exec(text)
   if (!m) return null
   const open = m.index + m[0].length - 1
   const sql = text.slice(open).match(/^\(\s*['"`]([^'"`]+)['"`]/)?.[1]
@@ -87,12 +88,12 @@ export function addExternalToTable(text, name) {
     text = head + text.slice(close)
   } else throw new Error(`the indexes of ${name} are written in a form crmrails does not edit; ${BY_HAND(name)}`)
 
-  // text and uniqueIndex from drizzle-orm/sqlite-core.
-  const imp = /import\s*\{([^}]*)\}\s*from\s*['"]drizzle-orm\/sqlite-core['"]/.exec(text)
+  // text and uniqueIndex from drizzle-orm/sqlite-core (pg-core in a Postgres app).
+  const imp = CORE_IMPORT.exec(text)
   if (!imp) throw new Error(`no import from drizzle-orm/sqlite-core next to ${name}; ${BY_HAND(name)}`)
   const names = imp[1].split(',').map((s) => s.trim()).filter(Boolean)
   for (const n of ['text', 'uniqueIndex']) if (!names.includes(n)) names.push(n)
-  return text.slice(0, imp.index) + `import { ${names.join(', ')} } from 'drizzle-orm/sqlite-core'` + text.slice(imp.index + imp[0].length)
+  return text.slice(0, imp.index) + `import { ${names.join(', ')} } from 'drizzle-orm/${imp[2]}-core'` + text.slice(imp.index + imp[0].length)
 }
 
 export async function addExternal(tables) {
@@ -102,7 +103,7 @@ export async function addExternal(tables) {
   const files = readdirSync(dir).filter((f) => f.endsWith('.ts'))
   const plan = []
   for (const name of tables) {
-    const file = files.find((f) => new RegExp(`export const ${name}\\s*=\\s*sqliteTable\\(`).test(readFileSync(join(dir, f), 'utf8')))
+    const file = files.find((f) => new RegExp(`export const ${name}\\s*=\\s*${TABLE_FN}\\(`).test(readFileSync(join(dir, f), 'utf8')))
     if (!file) throw new Error(`no table "${name}" in app/db (write the name as in "export const <name> = sqliteTable(")`)
     plan.push({ name, file })
   }

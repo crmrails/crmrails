@@ -22,12 +22,12 @@ export type Payable = {
   title: string
   id: SQLiteColumn
   owner: SQLiteColumn
-  rows: (where?: SQL) => PayableRow[]
+  rows: (where?: SQL) => PromiseLike<PayableRow[]>
   /** The column of payments that holds the account's record (familyId), and the row's link to that record. */
   payer?: { kind: string; key: keyof Payment; link: SQLiteColumn }
   active?: SQL
-  onPaid?: (tx: Tx, payment: Payment) => void
-  onRefunded?: (tx: Tx, payment: Payment) => void
+  onPaid?: (tx: Tx, payment: Payment) => Promise<void>
+  onRefunded?: (tx: Tx, payment: Payment) => Promise<void>
 }
 
 // crmrails:payable-rules

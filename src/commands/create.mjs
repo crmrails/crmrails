@@ -7,11 +7,13 @@ import { EXAMPLES, buildExample } from '../examples/index.mjs'
 import { hasBun, run } from '../lib/run.mjs'
 import { generateMigration } from './db.mjs'
 import { writeTenantFiles } from './tenants.mjs'
+import { DIALECTS, convertChanged } from '../lib/dialect.mjs'
 
 export const LANGS = ['en', 'ru']
 
-export async function create(dir, { install = true, lang = 'en', example = null, tenants = false } = {}) {
-  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm] [--tenants]')
+export async function create(dir, { install = true, lang = 'en', example = null, tenants = false, db = 'sqlite' } = {}) {
+  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--db postgres]')
+  if (!DIALECTS.includes(db)) throw new Error(`--db ${db}: the app's database is sqlite (the default) or postgres (crmrails help database)`)
   if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')}`)
   if (example !== null && !EXAMPLES[example]) throw new Error(`--example ${example}: examples are ${Object.keys(EXAMPLES).join(', ')}`)
   const root = resolve(dir)
@@ -26,15 +28,18 @@ export async function create(dir, { install = true, lang = 'en', example = null,
   // From a source checkout, link the local framework so "crmrails check" works before it is published.
   // CRMRAILS_DEP overrides it (scripts/pack-test.mjs points the app at a packed tarball before a release is on npm).
   pkg.devDependencies.crmrails = process.env.CRMRAILS_DEP || (RUNNING_FROM_SOURCE ? `file:${FRAMEWORK_ROOT}` : `^${VERSION}`)
+  if (db === 'postgres') usePostgres(root, pkg)
   writeJSON(pkgPath, pkg)
 
   if (lang !== 'en') setLanguage(root, lang)
   if (tenants) writeTenantFiles(root)
-  saveConfig(root, { version: VERSION, lang, packs: [], entities: {}, ...(tenants ? { tenants: true } : {}) })
+  saveConfig(root, { version: VERSION, lang, ...(db === 'postgres' ? { db } : {}), packs: [], entities: {}, ...(tenants ? { tenants: true } : {}) })
+  convertChanged(root)
   renderAgents(root)
-  const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''}): ${tenants ? 'organizations (sign-up creates one and its admin), roles, team' : 'sign-in, roles, team'}${example ? '' : '; no business tables yet'}`]
+  const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''}${db === 'postgres' ? ', Postgres' : ''}): ${tenants ? 'organizations (sign-up creates one and its admin), roles, team' : 'sign-in, roles, team'}${example ? '' : '; no business tables yet'}`]
   // The example is built by the same generators an agent runs; their commands are listed in AGENTS.md.
   if (example) lines.push(...(await buildExample(root, example, lang)))
+  convertChanged(root)
 
   if (!install) {
     lines.push('skipped install. Next: cd ' + dir + ' && bun install && bunx crmrails db && bun run dev')
@@ -61,6 +66,33 @@ export async function create(dir, { install = true, lang = 'en', example = null,
   console.log(lines.join('\n'))
   return 0
 }
+
+/**
+ * Postgres as the app's database: the files of template/postgres over the base (connection, health, reports, backups,
+ * tests on PGlite), node-postgres and PGlite in package.json, DATABASE_URL in .env.example.
+ */
+export function usePostgres(root, pkg) {
+  copyDir(join(TEMPLATE_DIR, '..', 'postgres'), root, { overwrite: true })
+  pkg.dependencies['@electric-sql/pglite'] = PG_DEPS.pglite
+  pkg.dependencies.pg = PG_DEPS.pg
+  pkg.devDependencies['@types/pg'] = PG_DEPS.types
+  const env = join(root, '.env.example')
+  writeFileSync(
+    env,
+    readFileSync(env, 'utf8').replace(
+      /^DATABASE_PATH=data\.db$/m,
+      [
+        '# Postgres (crmrails help database). Without it: pglite:./data.pglite, Postgres inside the app process, data in that folder.',
+        '# DATABASE_URL=postgres://user:password@host:5432/name',
+        'DATABASE_URL=pglite:./data.pglite',
+      ].join('\n'),
+    ),
+  )
+  const ignore = join(root, '.gitignore')
+  writeFileSync(ignore, readFileSync(ignore, 'utf8').replace(/^data\.db-\*$/m, '$&\ndata.pglite/'))
+}
+
+export const PG_DEPS = { pglite: '^0.6.1', pg: '^8.23.1', types: '^8.15.6' }
 
 /** The app's language: LANG in app/i18n.ts and <html lang> in app/ui/index.html. */
 function setLanguage(root, lang) {

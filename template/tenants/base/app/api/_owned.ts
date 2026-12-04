@@ -1,7 +1,7 @@
 // Organization and ownership rules. Every table of business data has orgId (the organization it belongs to).
 //   .where(and(eq(cars.id, id), visibleTo(c.get('user'), cars.ownerId)))   — owned rows (ownerId)
 //   .where(inOrg(c.get('user'), tools.orgId))                               — shared rows (no ownerId)
-//   assertVisible(user, contacts, data.contactId, 'contact')                 — before saving a link
+//   await assertVisible(user, contacts, data.contactId, 'contact')           — before saving a link
 // The organization comes first: nobody, an admin included, sees another organization's rows. Inside it, admins
 // see every owned row, others only their own. orgId is set from c.get('user').orgId, never from the request body.
 // `crmrails check` calls every route as users of another organization and as another manager, and fails on a leak.
@@ -36,12 +36,11 @@ export function notFound(what: string): never {
  * The row `id` of `table` exists and the user may see it, otherwise 404.
  * Owned tables (ownerId) use visibleTo; shared tables only need to be in the user's organization. A null/undefined id passes (no link).
  */
-export function assertVisible(user: SessionUser, table: SQLiteTable & { id: SQLiteColumn; ownerId?: SQLiteColumn; orgId: SQLiteColumn }, id: number | null | undefined, what: string) {
+export async function assertVisible(user: SessionUser, table: SQLiteTable & { id: SQLiteColumn; ownerId?: SQLiteColumn; orgId: SQLiteColumn }, id: number | null | undefined, what: string) {
   if (id == null) return
-  const row = db
+  const [row] = await db
     .select({ id: table.id })
     .from(table)
     .where(and(eq(table.id, id), table.ownerId ? visibleTo(user, table.ownerId) : inOrg(user, table.orgId)))
-    .get()
   if (!row) notFound(what)
 }

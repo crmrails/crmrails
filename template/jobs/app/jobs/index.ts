@@ -13,7 +13,7 @@ export const jobs: Job[] = [
 
 /** Everything due at `now`: reminders, then jobs. Tests pass a clock of their own. */
 export async function runDue(now = new Date()) {
-  const sent = sendReminders(reminders, now)
+  const sent = await sendReminders(reminders, now)
   const ran = await runJobs(jobs, now)
   return { sent, ran }
 }

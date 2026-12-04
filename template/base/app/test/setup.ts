@@ -2,6 +2,6 @@
 // Tests never touch data.db.
 process.env.DATABASE_PATH = ':memory:'
 const { runMigrations } = await import('../db/client')
-runMigrations()
+await runMigrations()
 
 export {}

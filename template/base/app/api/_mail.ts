@@ -1,5 +1,5 @@
 // Outgoing e-mail through an outbox table (app/db/mail.ts):
-//   sendMail({ to, subject, text, html?, replyTo?, headers? })
+//   await sendMail({ to, subject, text, html?, replyTo?, headers? })
 // Every message is stored first, so you can see what went out and what failed.
 //   - NODE_ENV=test, or MAIL_PROVIDER not set: status 'logged', nothing leaves the machine (one console line in dev).
 //   - MAIL_PROVIDER=resend (RESEND_API_KEY) or postmark (POSTMARK_TOKEN), from MAIL_FROM: delivered with fetch
@@ -56,44 +56,42 @@ function activeProvider(): Provider | null {
 
 async function deliver(id: number) {
   const provider = activeProvider()
-  const row = db.select().from(mailOutbox).where(eq(mailOutbox.id, id)).get()
+  const [row] = await db.select().from(mailOutbox).where(eq(mailOutbox.id, id))
   if (!provider || !row || row.status === 'sent') return
   const attempts = row.attempts + 1
   try {
     await provider(row, process.env.MAIL_FROM ?? 'no-reply@localhost')
-    db.update(mailOutbox).set({ status: 'sent', attempts, error: null, sentAt: new Date() }).where(eq(mailOutbox.id, id)).run()
+    await db.update(mailOutbox).set({ status: 'sent', attempts, error: null, sentAt: new Date() }).where(eq(mailOutbox.id, id))
   } catch (e) {
-    db.update(mailOutbox)
+    await db
+      .update(mailOutbox)
       .set({ status: 'failed', attempts, error: String((e as Error)?.message ?? e).slice(0, 500) })
       .where(eq(mailOutbox.id, id))
-      .run()
   }
 }
 
 /** Store the message and send it in the background. Returns the outbox row. */
-export function sendMail(mail: Mail): Row {
+export async function sendMail(mail: Mail): Promise<Row> {
   const provider = activeProvider()
-  const row = db
+  const [row] = await db
     .insert(mailOutbox)
     .values({ ...mail, status: provider ? 'queued' : 'logged' })
     .returning()
-    .get()
   if (!provider) {
     if (process.env.NODE_ENV !== 'test') console.log(`[mail] not sent (MAIL_PROVIDER is not set): to ${mail.to} — ${mail.subject}`)
     return row
   }
   void deliver(row.id)
-  retryFailedMail({ olderThanMs: RETRY_AFTER_MS })
+  void retryFailedMail({ olderThanMs: RETRY_AFTER_MS })
   return row
 }
 
 /** Send failed messages again (at most MAIL_MAX_ATTEMPTS tries each). Called at server start and by sendMail. */
-export function retryFailedMail({ olderThanMs = 0 }: { olderThanMs?: number } = {}) {
+export async function retryFailedMail({ olderThanMs = 0 }: { olderThanMs?: number } = {}) {
   if (!activeProvider()) return
-  const rows = db
+  const rows = await db
     .select({ id: mailOutbox.id })
     .from(mailOutbox)
     .where(and(eq(mailOutbox.status, 'failed'), lt(mailOutbox.attempts, MAIL_MAX_ATTEMPTS), lt(mailOutbox.createdAt, new Date(Date.now() - olderThanMs))))
-    .all()
   for (const r of rows) void deliver(r.id)
 }

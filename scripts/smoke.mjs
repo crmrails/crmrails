@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|move runs one section (main + entity share one app, so entity implies main).
+// SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
+// apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
+// initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -14,7 +17,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
-const runs = (section) => !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity')
+const PG = process.env.SMOKE_DB === 'postgres'
+// Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'move', 'i18n']
+const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 const app = join(work, 'app')
 const PORT = 3900 + Math.floor(Math.random() * 90)
@@ -104,8 +110,63 @@ function freePort() {
   })
 }
 
-/** Run a query on a SQLite file with bun; returns the parsed JSON the script prints. */
+// ---- SMOKE_DB=postgres: a throwaway Postgres cluster; each app gets a database of its own in its .env ----
+const PG_BIN = ['/opt/homebrew/opt/postgresql@17/bin', '/opt/homebrew/bin', '/usr/lib/postgresql/17/bin', '/usr/lib/postgresql/16/bin', '/usr/local/bin', '/usr/bin'].find((d) => existsSync(join(d, 'initdb')) && existsSync(join(d, 'pg_ctl')))
+let pgPort = 0
+const pgDatabases = new Map()
+async function startPostgres() {
+  if (!PG_BIN) throw new Error('SMOKE_DB=postgres needs the Postgres binaries (initdb, pg_ctl): brew install postgresql@17 or apt install postgresql')
+  pgPort = await freePort()
+  const data = join(work, '.pg')
+  const init = spawnSync(join(PG_BIN, 'initdb'), ['-D', data, '-U', 'smoke', '--auth=trust', '-E', 'UTF8', '--locale=C', '--no-sync'], { encoding: 'utf8', env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' } })
+  if (init.status !== 0) throw new Error(`initdb: ${init.stderr}`)
+  const start = spawnSync(join(PG_BIN, 'pg_ctl'), ['-D', data, '-l', join(work, 'pg.log'), '-o', `-p ${pgPort} -k ${work} -c listen_addresses=127.0.0.1 -c max_connections=300 -c fsync=off`, '-w', 'start'], { encoding: 'utf8', env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' } })
+  if (start.status !== 0) throw new Error(`pg_ctl start: ${start.stderr} ${readFileSync(join(work, 'pg.log'), 'utf8')}`)
+  // pg_dump, pg_restore and psql for ship (the "server" of local: deploys) and deploy/backup.ts
+  process.env.PATH = `${PG_BIN}:${process.env.PATH}`
+  console.log(`postgres ${pgPort} (${PG_BIN})`)
+}
+function stopPostgres() {
+  if (pgPort) spawnSync(join(PG_BIN, 'pg_ctl'), ['-D', join(work, '.pg'), '-m', 'immediate', 'stop'], { encoding: 'utf8' })
+}
+/** The database of the app in `dir` (made on first use), as a URL. */
+function pgUrl(dir) {
+  if (!pgDatabases.has(dir)) {
+    const name = `app_${pgDatabases.size + 1}`
+    const r = spawnSync(join(PG_BIN, 'createdb'), ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'smoke', name], { encoding: 'utf8' })
+    if (r.status !== 0) throw new Error(`createdb ${name}: ${r.stderr}`)
+    pgDatabases.set(dir, `postgres://smoke@127.0.0.1:${pgPort}/${name}`)
+  }
+  return pgDatabases.get(dir)
+}
+/** crmrails create; with SMOKE_DB=postgres the app is made with --db postgres and its .env points at a database of its own. */
+function createSync(args, opts) {
+  const r = spawnSync('node', [CLI, 'create', ...args, ...(PG ? ['--db', 'postgres'] : [])], opts)
+  if (PG && r.status === 0) {
+    const dir = join(opts.cwd, args[0])
+    writeFileSync(join(dir, '.env'), `DATABASE_URL=${pgUrl(dir)}\n`)
+  }
+  return r
+}
+
+/**
+ * Run a query on a SQLite file with bun; returns the parsed JSON the script prints. With SMOKE_DB=postgres `file` is the
+ * data.db of an app and the same script runs against the app's Postgres database through psql (db.query(sql).all()/.get(),
+ * db.run(sql)); timestamps come back in seconds, as SQLite stores them.
+ */
 function sqlite(file, script) {
+  if (PG) {
+    const url = pgUrl(dirname(file))
+    const shim = `const url = process.argv.at(-1); const psql = (sql) => { const r = Bun.spawnSync([${JSON.stringify(join(PG_BIN ?? '', 'psql'))}, url, '-At', '-v', 'ON_ERROR_STOP=1', '-c', sql]); if (r.exitCode !== 0) throw new Error(r.stderr.toString()); return r.stdout.toString() }; const rows = (sql) => { const out = JSON.parse(psql("select coalesce(json_agg(smoke_row), '[]') from (" + sql + ") smoke_row") || '[]'); const named = [...sql.matchAll(/\\bAS\\s+([A-Za-z_]\\w*)/gi)].map((m) => m[1]).filter((a) => a !== a.toLowerCase()); return out.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [named.find((a) => a.toLowerCase() === k) ?? k, typeof v === 'string' && /^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?[+-]\\d\\d:\\d\\d$/.test(v) ? Math.floor(Date.parse(v) / 1000) : v]))) }; const db = { query: (sql) => ({ all: () => rows(sql), get: () => rows(sql)[0] ?? null }), run: (sql) => psql(sql) }; console.log(JSON.stringify((${script})(db)))`
+    const r = spawnSync('bun', ['-e', shim, url], { encoding: 'utf8' })
+    if (r.status !== 0) throw new Error(`postgres query for ${file}: ${r.stderr}`)
+    return JSON.parse(r.stdout.trim().split('\n').pop())
+  }
+  return sqliteFile(file, script)
+}
+
+/** A query on a SQLite file, in either mode (crmrails db --to postgres reads one). */
+function sqliteFile(file, script) {
   const r = spawnSync('bun', ['-e', `import { Database } from 'bun:sqlite'; const db = new Database(process.argv.at(-1)); const out = (${script})(db); db.close(); console.log(JSON.stringify(out))`, file], { encoding: 'utf8' })
   if (r.status !== 0) throw new Error(`sqlite on ${file}: ${r.stderr}`)
   return JSON.parse(r.stdout.trim().split('\n').pop())
@@ -124,6 +185,7 @@ const AGENTS_MAX_BYTES = 6500
 const pointsTo = (agents, topic) => agents.split('\n').some((l) => l.includes('crmrails help') && (l.includes(`help ${topic}`) || l.includes(`\`${topic}\``)))
 
 try {
+  if (PG) await startPostgres()
   if (runs('main')) await mainSection()
   if (runs('entity')) await entitySection()
   if (runs('crm')) await crmSection()
@@ -151,11 +213,13 @@ try {
   if (runs('certificates')) await certificatesSection()
   if (runs('classes')) await classesSection()
   if (runs('payments')) await paymentsSection()
+  if (runs('move')) await moveSection()
 } catch (e) {
   console.error(e)
   failures++
 } finally {
   await stopServer()
+  stopPostgres()
   if (!failures) rmSync(work, { recursive: true, force: true })
   else console.log(`app kept for inspection: ${work}`)
 }
@@ -173,7 +237,7 @@ function edit(path, from, to) {
 
 
 async function mainSection() {
-  const created = spawnSync('node', [CLI, 'create', 'app'], { cwd: work, encoding: 'utf8' })
+  const created = createSync(['app'], { cwd: work, encoding: 'utf8' })
   ok(created.status === 0, 'create app')
   const tables = readdirSync(join(app, 'app', 'db')).sort().join()
   const pages = readdirSync(join(app, 'app', 'ui', 'pages')).sort().join()
@@ -182,7 +246,7 @@ async function mainSection() {
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm|orgId|help tenants/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain or organization rules`)
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
   const helpBad = spawnSync('node', [CLI, 'help', 'nope'], { encoding: 'utf8' })
-  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help deploy|import|lists|owners|public|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
+  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help database|deploy|import|lists|owners|public|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
   const t0 = Date.now()
   const raw = cli('check').stdout
   const check = JSON.parse(raw)
@@ -192,6 +256,18 @@ async function mainSection() {
   ok(checkSeconds < 20, `check on a fresh app takes under 20 s (${checkSeconds.toFixed(1)} s)`)
   const freshTry = cli('try')
   ok(freshTry.status === 0 && /^✓ team: /m.test(freshTry.stdout) && /^✓ pages: /m.test(freshTry.stdout) && freshTry.stdout.trim().endsWith('all passed') && !existsSync(join(app, 'data.db')), `try passes on a fresh app and leaves data.db alone (${(freshTry.stdout + freshTry.stderr).trim()})`)
+
+  if (PG) {
+    const frozen = cli('add', 'crm', '--frozen')
+    ok(frozen.status !== 0 && frozen.stderr.includes('SQLite only') && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a frozen pack is refused in a Postgres app (${frozen.stderr.trim().slice(0, 200)})`)
+  }
+  // The "database" guard: a table written for the other database compiles, but its migration never comes. Broken on purpose.
+  const otherDb = join(app, 'app', 'db', 'legacy.ts')
+  writeFileSync(otherDb, PG ? "import { sqliteTable, integer } from 'drizzle-orm/sqlite-core'\n\nexport const legacy = sqliteTable('legacy', { id: integer('id').primaryKey() })\n" : "import { pgTable, serial } from 'drizzle-orm/pg-core'\n\nexport const legacy = pgTable('legacy', { id: serial('id').primaryKey() })\n")
+  const wrongDb = JSON.parse(cli('check').stdout)
+  rmSync(otherDb)
+  const dbError = wrongDb.errors?.find((e) => e.check === 'database')
+  ok(!wrongDb.ok && dbError?.file === 'app/db/legacy.ts' && dbError.fix.includes(PG ? 'pgTable' : 'sqliteTable'), `check fails on a table written for the other database (${JSON.stringify(wrongDb.errors).slice(0, 300)})`)
 
   await startServer()
   admin = session()
@@ -295,7 +371,7 @@ async function mainSection() {
     bookingsDb,
     bookingsDbOriginal
       .replace("import { users } from './auth'", "import { sql } from 'drizzle-orm'\nimport { users } from './auth'")
-      .replace("    note: text('note'),\n", "    note: text('note'),\n    endsAt: integer('ends_at', { mode: 'timestamp' }).notNull().default(sql`0`),\n"),
+      .replace("    note: text('note'),\n", `    note: text('note'),\n    endsAt: integer('ends_at', { mode: 'timestamp' }).notNull().default(sql\`${PG ? 'now()' : '0'}\`),\n`),
   )
   const defaultDb = cli('db')
   ok(defaultDb.status === 0 && sqlFiles().length === migsBeforeRequired + 1, `with .default(...) the migration is created (${defaultDb.stdout.trim().slice(0, 200)})`)
@@ -382,7 +458,7 @@ async function mainSection() {
 
   // ---- public endpoints: a GET that returns owned rows is a leak; writes need a rate limit ----
   const indexBeforeDump = readFileSync(indexPath, 'utf8')
-  writeFileSync(join(app, 'app', 'api', 'dump.ts'), "// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { contacts } from '../db/schema'\n\nexport const dumpRoutes = new Hono().get('/', (c) => c.json(db.select().from(contacts).all()))\n")
+  writeFileSync(join(app, 'app', 'api', 'dump.ts'), "// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { contacts } from '../db/schema'\n\nexport const dumpRoutes = new Hono().get('/', async (c) => c.json(await db.select().from(contacts)))\n")
   mount('dump', 'dumpRoutes')
   const dump = JSON.parse(cli('check').stdout)
   ok(
@@ -392,7 +468,7 @@ async function mainSection() {
   rmSync(join(app, 'app', 'api', 'dump.ts'))
   writeFileSync(indexPath, indexBeforeDump)
   mkdirSync(join(app, 'app', 'site'), { recursive: true })
-  writeFileSync(join(app, 'app', 'site', 'leak.ts'), "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { cars } from '../db/schema'\n\nexport const leakSite = new Hono().get('/leak', (c) => c.json(db.select().from(cars).all()))\n")
+  writeFileSync(join(app, 'app', 'site', 'leak.ts'), "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { cars } from '../db/schema'\n\nexport const leakSite = new Hono().get('/leak', async (c) => c.json(await db.select().from(cars)))\n")
   const siteLeak = JSON.parse(cli('check').stdout)
   ok(siteLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/site/leak.ts' && e.line === 5), `server-rendered pages in app/site are probed as a visitor (${JSON.stringify(siteLeak.errors.map((e) => e.file + ' ' + e.message))})`)
   rmSync(join(app, 'app', 'site', 'leak.ts'))
@@ -441,7 +517,7 @@ async function entitySection() {
     `:unique:global is one index over the whole table, :unique one per owner; the summary says which and where the test values live (${adds[4].stdout.trim()})`,
   )
   ok(
-    ticketsApiText.includes('const ownerId = ownerOfContact(user, data.contactId)') && entities.tickets.ownerFrom === 'contactId' && memosApiText.includes('ownerId: user.id') && !memosApiText.includes('ownerOfContact') && entities.memos.ownerFrom === null,
+    ticketsApiText.includes('const ownerId = await ownerOfContact(user, data.contactId)') && entities.tickets.ownerFrom === 'contactId' && memosApiText.includes('ownerId: user.id') && !memosApiText.includes('ownerOfContact') && entities.memos.ownerFrom === null,
     'a required link to an owned table decides the owner of a new row; --owner-from creator keeps whoever adds it',
   )
   const optionalOwner = cli('add', 'entity', 'pins', 'contact:ref:contacts', '--owner-from', 'contact')
@@ -475,7 +551,7 @@ async function entitySection() {
 
   // A public route that hands a SHARED table (no owner) to visitors is a leak too, unless app/db marks it public-read.
   const dumpFile = join(app, 'app', 'api', 'platedump.ts')
-  writeFileSync(dumpFile, "// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nexport const plateDumpRoutes = new Hono().get('/', (c) => c.json(db.select().from(plates).all()))\n")
+  writeFileSync(dumpFile, "// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nexport const plateDumpRoutes = new Hono().get('/', async (c) => c.json(await db.select().from(plates)))\n")
   const indexFile = join(app, 'app', 'api', 'index.ts')
   const indexOriginal = readFileSync(indexFile, 'utf8')
   writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { plateDumpRoutes } from './platedump'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/platedump', plateDumpRoutes)\n  // crmrails:routes"))
@@ -494,7 +570,7 @@ async function entitySection() {
   const findFile = join(app, 'app', 'api', 'platefind.ts')
   const findCode = (limited) =>
     "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nimport { rateLimit } from './_guard'\n" +
-    `export const plateFindRoutes = new Hono().get('/', ${limited ? "rateLimit({ max: 30, windowSec: 60 }), " : ''}(c) => c.json(db.select().from(plates).where(eq(plates.num, String(c.req.query('num')))).all()))\n`
+    `export const plateFindRoutes = new Hono().get('/', ${limited ? "rateLimit({ max: 30, windowSec: 60 }), " : ''}async (c) => c.json(await db.select().from(plates).where(eq(plates.num, String(c.req.query('num'))))))\n`
   writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { plateFindRoutes } from './platefind'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/platefind', plateFindRoutes)\n  // crmrails:routes"))
   writeFileSync(findFile, findCode(true))
   const lookupLeak = JSON.parse(cli('check').stdout)
@@ -513,7 +589,7 @@ async function entitySection() {
 
   // A hand-written action on a shared table must not let manager B change manager A's row.
   const touchFile = join(app, 'app', 'api', 'platetouch.ts')
-  writeFileSync(touchFile, "import { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nimport { requireUser, type Env } from './_guard'\nexport const plateTouchRoutes = new Hono<Env>().use('*', requireUser).post('/:id/touch', (c) => {\n  db.update(plates).set({ num: 'touched-' + c.req.param('id') }).where(eq(plates.id, Number(c.req.param('id')))).run()\n  return c.json({ ok: true })\n})\n")
+  writeFileSync(touchFile, "import { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nimport { requireUser, type Env } from './_guard'\nexport const plateTouchRoutes = new Hono<Env>().use('*', requireUser).post('/:id/touch', async (c) => {\n  await db.update(plates).set({ num: 'touched-' + c.req.param('id') }).where(eq(plates.id, Number(c.req.param('id'))))\n  return c.json({ ok: true })\n})\n")
   writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { plateTouchRoutes } from './platetouch'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/platetouch', plateTouchRoutes)\n  // crmrails:routes"))
   const touched = JSON.parse(cli('check').stdout)
   ok(touched.errors.some((e) => e.file === 'app/api/platetouch.ts' && e.message.includes('manager A created')), `a hand-written action that edits another manager's shared row is flagged (${JSON.stringify(touched.errors.map((e) => e.message))})`)
@@ -595,7 +671,9 @@ async function shipSection() {
   mkdirSync(base, { recursive: true })
   const sapp = join(base, 'app')
   const srv = join(base, 'srv')
-  const scli = (...args) => spawnSync('node', [CLI, ...args], { cwd: sapp, encoding: 'utf8' })
+  // Postgres: pg_dump, pg_restore and psql of the smoke cluster on PATH (ship runs them on the "server").
+  const shipEnv = PG ? { ...process.env, PATH: `${PG_BIN}:${process.env.PATH}` } : process.env
+  const scli = (...args) => spawnSync('node', [CLI, ...args], { cwd: sapp, encoding: 'utf8', env: shipEnv })
   const sh = (r) => {
     try {
       return lastJson(r.stdout)
@@ -603,7 +681,10 @@ async function shipSection() {
       return { parseError: (r.stdout + r.stderr).slice(-800) }
     }
   }
-  ok(spawnSync('node', [CLI, 'create', 'app', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create the crm example for deploys')
+  ok(createSync(['app', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create the crm example for deploys')
+  // Postgres: the "server" database is a database of the smoke cluster, given in .env.production as for a managed one.
+  if (PG) writeFileSync(join(sapp, '.env.production'), `DATABASE_URL=${pgUrl(join(srv, 'shared'))}\n`)
+  const ext = PG ? 'dump' : 'db'
   const SPORT = await freePort()
   const live = session(SPORT)
   const health = async () => (await fetchAgain(`http://127.0.0.1:${SPORT}/api/health`)).json()
@@ -614,7 +695,7 @@ async function shipSection() {
   const init = scli('ship', 'init', `local:${srv}`, '--port', String(SPORT))
   const unit = existsSync(join(srv, 'etc', 'crmrails-app.service')) ? readFileSync(join(srv, 'etc', 'crmrails-app.service'), 'utf8') : ''
   ok(
-    init.status === 0 && sh(init).ok && ['releases', 'shared', 'backups', 'bin/svc'].every((p) => existsSync(join(srv, p))) && unit.includes(`DATABASE_PATH=${srv}/shared/data.db`) && unit.includes('EnvironmentFile='),
+    init.status === 0 && sh(init).ok && ['releases', 'shared', 'backups', 'bin/svc'].every((p) => existsSync(join(srv, p))) && (PG ? !unit.includes('DATABASE_PATH=') && unit.includes(`EnvironmentFile=-${srv}/shared/database.env`) : unit.includes(`DATABASE_PATH=${srv}/shared/data.db`)) && unit.includes('EnvironmentFile='),
     `ship init local:<dir> creates the folders, bin/svc and the systemd unit${init.status === 0 ? '' : ` (${init.stdout.slice(-300)}${init.stderr.slice(-300)})`}`,
   )
   try {
@@ -626,7 +707,7 @@ async function shipSection() {
     for (const name of ['One', 'Two', 'Three']) await live('POST', '/contacts', { name })
     const r2 = sh(scli('ship'))
     ok(r2.ok && r2.release && r2.release !== r1.release && (await health()).release === r2.release, `a second ship deploys a new release (${JSON.stringify(r2)})`)
-    ok((await live('GET', '/contacts')).body.total === 3 && existsSync(join(srv, 'backups', `pre-${r2.release}.db`)), 'the data survives the deploy and backups/pre-<id>.db was written')
+    ok((await live('GET', '/contacts')).body.total === 3 && existsSync(join(srv, 'backups', `pre-${r2.release}.${ext}`)), `the data survives the deploy and backups/pre-<id>.${ext} was written`)
 
     // A broken type stops the deploy before anything is uploaded.
     const homePath = join(sapp, 'app', 'ui', 'pages', 'Home.tsx')
@@ -644,8 +725,9 @@ async function shipSection() {
     await live('POST', '/contacts', { name: 'Dup B', email: 'dup@example.com' })
     const before = contactsState()
     const crmDb = join(sapp, 'app', 'db', 'contacts.ts')
-    edit(crmDb, "import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core'", "import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core'")
-    const crmOriginal = edit(crmDb, "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId)],", "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId), uniqueIndex('contacts_email').on(t.email)],")
+    const crmOriginal = readFileSync(crmDb, 'utf8')
+    writeFileSync(crmDb, crmOriginal.replace(/(import \{[^}]*?)\s*\} from 'drizzle-orm\/(sqlite|pg)-core'/, "$1, uniqueIndex } from 'drizzle-orm/$2-core'"))
+    edit(crmDb, "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId)],", "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId), uniqueIndex('contacts_email').on(t.email)],")
     const idxDb = scli('db')
     ok(idxDb.status === 0 && sh(scli('check')).ok, `the unique index migration is created and check passes (${idxDb.stdout.trim().slice(0, 200)})`)
     const r3 = sh(scli('ship'))
@@ -653,16 +735,16 @@ async function shipSection() {
     const after = contactsState()
     ok(r3.ok === false && r3.rolledBack === true && r3.step === 'health' && h3.release === r2.release, `the failed release is rolled back by itself (${JSON.stringify({ ...r3, logTail: r3.logTail?.slice(-3) })} health ${JSON.stringify(h3)})`)
     ok(after.n === before.n && after.hash === before.hash && Array.isArray(r3.logTail) && r3.logTail.length > 0, `the live data is exactly as before, and the log tail explains why (${JSON.stringify({ before, after })})`)
-    writeFileSync(crmDb, crmOriginal.replace(', uniqueIndex }', ' }'))
+    writeFileSync(crmDb, crmOriginal)
     ok(scli('db', '--redo').status === 0, 'db --redo drops the unapplied unique-index migration')
 
     // Backups: keep the newest KEEP; --pull copies the newest off the server.
     const bk = join(base, 'bk')
     for (const day of ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04']) {
-      spawnSync('bun', ['deploy/backup.ts'], { cwd: sapp, encoding: 'utf8', env: { ...process.env, BACKUP_DATE: day, KEEP: '2', BACKUP_DIR: bk, DATABASE_PATH: liveDb } })
+      spawnSync('bun', ['deploy/backup.ts'], { cwd: sapp, encoding: 'utf8', env: { ...shipEnv, BACKUP_DATE: day, KEEP: '2', BACKUP_DIR: bk, ...(PG ? { DATABASE_URL: pgUrl(join(srv, 'shared')) } : { DATABASE_PATH: liveDb }) } })
     }
-    const kept = existsSync(bk) ? readdirSync(bk).filter((f) => /^db-.*\.db$/.test(f)).sort() : []
-    ok(kept.join() === 'db-2026-01-03.db,db-2026-01-04.db', `backup.ts with KEEP=2 keeps the newest two (${kept.join()})`)
+    const kept = existsSync(bk) ? readdirSync(bk).filter((f) => f.startsWith('db-') && f.endsWith(`.${ext}`)).sort() : []
+    ok(kept.join() === `db-2026-01-03.${ext},db-2026-01-04.${ext}`, `backup.ts with KEEP=2 keeps the newest two (${kept.join()})`)
     const pulled = sh(scli('ship', 'backup', '--pull'))
     ok(pulled.ok && pulled.pulled?.some((f) => f.startsWith('.crmrails/backups/db-')) && pulled.pulled.every((f) => existsSync(join(sapp, f))), `ship backup --pull copies the newest backup to .crmrails/backups (${JSON.stringify(pulled)})`)
 
@@ -673,7 +755,10 @@ async function shipSection() {
     const beforeRollback = contactsState()
     const back1 = sh(scli('ship', 'rollback'))
     ok(back1.ok && back1.release === r2.release && (await health()).release === r2.release && contactsState().hash === beforeRollback.hash, `ship rollback returns to the previous release and keeps the data (${JSON.stringify(back1)})`)
-    const preR2 = sqlite(join(srv, 'backups', `pre-${r2.release}.db`), "(db) => { const rows = db.query('SELECT * FROM contacts ORDER BY id').all(); return { n: rows.length, hash: new Bun.CryptoHasher('sha256').update(JSON.stringify(rows)).digest('hex') } }")
+    const preR2File = join(srv, 'backups', `pre-${r2.release}.${ext}`)
+    // Postgres: the dump is loaded into a database of its own to be read.
+    if (PG) spawnSync(join(PG_BIN, 'pg_restore'), ['--no-owner', '--dbname', pgUrl(join(base, 'pre-r2')), preR2File], { encoding: 'utf8' })
+    const preR2 = sqlite(PG ? join(base, 'pre-r2', 'data.db') : preR2File, "(db) => { const rows = db.query('SELECT * FROM contacts ORDER BY id').all(); return { n: rows.length, hash: new Bun.CryptoHasher('sha256').update(JSON.stringify(rows)).digest('hex') } }")
     const back2 = sh(scli('ship', 'rollback', '--data'))
     const afterData = contactsState()
     ok(back2.ok && back2.release === r1.release && (await health()).release === r1.release && afterData.hash === preR2.hash && afterData.n === 3 && back2.data.includes('gone'), `ship rollback --data also puts back the data from before that deploy (${JSON.stringify({ back2, afterData, preR2 })})`)
@@ -688,7 +773,8 @@ async function shipSection() {
   const dry = spawnSync(process.execPath, [CLI, 'ship', '--name', 'vps', '--dry-run'], { cwd: sapp, encoding: 'utf8', env: { ...process.env, PATH: '/nonexistent' } })
   ok(dryInit.status === 0 && dry.status === 0 && dry.stdout.includes('BatchMode=yes') && dry.stdout.includes('install --production --frozen-lockfile') && dry.stdout.includes('root@203.0.113.1'), `ship --dry-run prints the ssh command and the scripts without ssh on PATH (${dry.stderr.slice(-300)})`)
 
-  // undo restores the local database too (the add entity snapshot came after the contact was entered).
+  // undo restores the local database too (the add entity snapshot came after the contact was entered). Postgres: the
+  // snapshot is a pg_dump, and the replaced database is kept as one (loaded into a database of its own to be read).
   const DPORT = await freePort()
   const dev = session(DPORT)
   const localDb = join(sapp, 'data.db')
@@ -703,20 +789,78 @@ async function shipSection() {
   ok(scli('add', 'entity', 'cars', 'make:text!').status === 0, 'add entity cars (takes its own snapshot)')
   await startServer({}, { cwd: sapp, port: DPORT })
   await stopServer()
-  const tables = () => sqlite(localDb, "(db) => db.query(\"SELECT name FROM sqlite_master WHERE type = 'table'\").all().map((r) => r.name)")
+  const tableList = PG ? "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public'" : "SELECT name FROM sqlite_master WHERE type = 'table'"
+  const tables = (file = localDb) => sqlite(file, `(db) => db.query(${JSON.stringify(tableList)}).all().map((r) => r.name)`)
   const undoMe = (file) => sqlite(file, "(db) => db.query(\"SELECT count(*) AS n FROM contacts WHERE name = 'Undo me'\").get().n")
   ok(tables().includes('cars'), 'the cars migration was applied to data.db')
   const undo1 = scli('undo')
   const undone = existsSync(join(sapp, '.crmrails', 'undone')) ? readdirSync(join(sapp, '.crmrails', 'undone')) : []
-  const keptDb = undone.length ? join(sapp, '.crmrails', 'undone', undone[0], 'data.db') : ''
+  let keptDb = undone.length ? join(sapp, '.crmrails', 'undone', undone[0], PG ? 'data.dump' : 'data.db') : ''
+  if (PG && keptDb && existsSync(keptDb)) {
+    spawnSync(join(PG_BIN, 'pg_restore'), ['--no-owner', '--dbname', pgUrl(join(base, 'kept')), keptDb], { encoding: 'utf8' })
+    keptDb = join(base, 'kept', 'data.db')
+  }
   ok(undo1.status === 0 && !existsSync(join(sapp, 'app', 'db', 'cars.ts')) && !tables().includes('cars') && undo1.stdout.includes('database restored'), `undo removes the code and the applied table (${undo1.stdout.trim()})`)
-  ok(keptDb && existsSync(keptDb) && sqlite(keptDb, "(db) => db.query(\"SELECT name FROM sqlite_master WHERE name = 'cars'\").all().length") === 1 && undoMe(keptDb) === 1, 'the replaced database is kept in .crmrails/undone/<time>/ with the table and the contact')
+  ok(keptDb && (PG || existsSync(keptDb)) && tables(keptDb).includes('cars') && undoMe(keptDb) === 1, 'the replaced database is kept in .crmrails/undone/<time>/ with the table and the contact')
   const undo2 = scli('undo')
   ok(undo2.status === 0 && undoMe(localDb) === 0, `undo again returns to the manual snapshot, before the contact (${undo2.stdout.trim()})`)
   scli('snapshot')
-  sqlite(localDb, "(db) => db.run(\"INSERT INTO contacts (name, owner_id, created_at) VALUES ('Kept', 1, 0)\")")
+  sqlite(localDb, `(db) => db.run("INSERT INTO contacts (name, owner_id, created_at) VALUES ('Kept', 1, ${PG ? 'now()' : '0'})")`)
   const undoCode = scli('undo', '--code')
   ok(undoCode.status === 0 && undoCode.stdout.includes('not touched') && sqlite(localDb, "(db) => db.query(\"SELECT count(*) AS n FROM contacts WHERE name = 'Kept'\").get().n") === 1, 'undo --code leaves the database alone')
+}
+
+// ---- crmrails db --to postgres: a SQLite app with rows becomes a Postgres app (PGlite, or the smoke cluster in postgres mode) ----
+async function moveSection() {
+  const base = join(work, 'move')
+  mkdirSync(base, { recursive: true })
+  const mapp = join(base, 'mv')
+  const mcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: mapp, encoding: 'utf8' })
+  // Always a SQLite app: that is what moves.
+  ok(spawnSync('node', [CLI, 'create', 'mv', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create a SQLite crm app to move')
+  const MPORT = await freePort()
+  const boss = session(MPORT)
+  await startServer({}, { cwd: mapp, port: MPORT })
+  let before
+  try {
+    await boss('POST', '/auth/setup', { email: 'boss@move.test', password: 'secret123', name: 'Boss' })
+    const co = (await boss('POST', '/companies', { name: 'Acme' })).body
+    const ct = (await boss('POST', '/contacts', { name: 'Ann Mover', email: 'ann@move.test', companyId: co.id })).body
+    await boss('POST', '/contacts', { name: 'Bob Mover' })
+    await boss('POST', '/deals', { title: 'Big one', amountCents: 123456789, contactId: ct.id, companyId: co.id })
+    before = { contacts: (await boss('GET', '/contacts')).body, deal: (await boss('GET', '/deals')).body.rows?.[0] }
+  } finally {
+    await stopServer()
+  }
+  const sqliteRows = () => sqliteFile(join(mapp, 'data.db'), "(db) => ['users', 'companies', 'contacts', 'deals'].map((t) => db.query('SELECT * FROM ' + t + ' ORDER BY id').all())")
+  const dataDb = JSON.stringify(sqliteRows())
+  const url = PG ? pgUrl(mapp) : null
+  const moved = mcli('db', '--to', 'postgres', ...(url ? ['--url', url] : []))
+  const config = JSON.parse(readFileSync(join(mapp, 'crmrails.json'), 'utf8'))
+  ok(
+    moved.status === 0 && config.db === 'postgres' && existsSync(join(mapp, 'drizzle-sqlite')) && readdirSync(join(mapp, 'drizzle')).some((f) => f.endsWith('.sql')) && JSON.stringify(sqliteRows()) === dataDb && /wrote \d+ rows/.test(moved.stdout),
+    `db --to postgres moves the code and the rows; data.db stays as it was (${(moved.stdout + moved.stderr).trim().slice(-400)})`,
+  )
+  ok(readFileSync(join(mapp, 'app', 'db', 'contacts.ts'), 'utf8').includes("from 'drizzle-orm/pg-core'") && (!url || readFileSync(join(mapp, '.env'), 'utf8').includes(`DATABASE_URL=${url}`)), 'the tables are pgTable now; --url is kept in .env')
+  const mcheck = JSON.parse(mcli('check').stdout)
+  ok(mcheck.ok && mcheck.tests.failed === 0, `the moved app passes check on PGlite (${JSON.stringify(mcheck.errors).slice(0, 400)})`)
+  await startServer({}, { cwd: mapp, port: MPORT })
+  try {
+    const again = session(MPORT)
+    ok((await again('POST', '/auth/login', { email: 'boss@move.test', password: 'secret123' })).status === 200, 'the admin signs in with the same password after the move')
+    const contacts = (await again('GET', '/contacts')).body
+    const deal = (await again('GET', '/deals')).body.rows?.[0]
+    const shape = (list) => JSON.stringify(list?.rows?.map((c) => [c.id, c.name, c.companyId]))
+    ok(contacts.total === 2 && contacts.total === before.contacts.total && shape(contacts) === shape(before.contacts) && deal?.amountCents === 123456789 && deal.createdAt === before.deal.createdAt, `the rows keep their ids, links, money and dates (${JSON.stringify({ contacts: contacts.rows?.map((c) => c.name), deal })})`)
+    const fresh = (await again('POST', '/contacts', { name: 'After the move' })).body
+    ok(fresh.id > Math.max(...before.contacts.rows.map((c) => c.id)), `a new row's id continues after the highest one (${fresh.id})`)
+  } finally {
+    await stopServer()
+  }
+  const twice = mcli('db', '--to', 'postgres')
+  ok(twice.status !== 0 && (twice.stderr + twice.stdout).includes('Postgres already'), 'moving twice is refused')
+  const back = mcli('undo', '--code')
+  ok(back.status === 0 && JSON.parse(readFileSync(join(mapp, 'crmrails.json'), 'utf8')).db !== 'postgres' && readFileSync(join(mapp, 'app', 'db', 'contacts.ts'), 'utf8').includes("from 'drizzle-orm/sqlite-core'"), `undo --code puts the SQLite code back (${back.stdout.trim().slice(0, 200)})`)
 }
 
 // ---- Russian UI: one t() dictionary, money and dates by locale, warnings for untranslated texts ----
@@ -732,7 +876,7 @@ async function i18nSection() {
 
   const ru = join(work, 'ru')
   const rcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: ru, encoding: 'utf8' })
-  ok(spawnSync('node', [CLI, 'create', 'ru', '--lang', 'ru', '--example', 'crm'], { cwd: work, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(ru, 'crmrails.json'), 'utf8')).lang === 'ru', 'create --lang ru --example crm')
+  ok(createSync(['ru', '--lang', 'ru', '--example', 'crm'], { cwd: work, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(ru, 'crmrails.json'), 'utf8')).lang === 'ru', 'create --lang ru --example crm')
   const ruCheck = JSON.parse(rcli('check').stdout)
   ok(ruCheck.ok && ruCheck.tests.failed === 0 && !ruCheck.warnings.some((w) => w.check === 'i18n'), `the Russian CRM passes check with every text translated (${JSON.stringify({ errors: ruCheck.errors, warnings: ruCheck.warnings.slice(0, 5) })})`)
   const fmt = spawnSync('bun', ['-e', "const { money, dateTime } = await import('./app/ui/kit.tsx'); const { t, translateError } = await import('./app/i18n.ts'); console.log(JSON.stringify([money(12345).replace(/\\s/g, ' '), t('too many requests, try again in {retry} s', { retry: 5 }), translateError('contact not found'), dateTime(0)]))"], { cwd: ru, encoding: 'utf8' })
@@ -769,7 +913,7 @@ async function i18nSection() {
 async function crmSection() {
   const capp = join(work, 'crm')
   const ccli = (...args) => spawnSync('node', [CLI, ...args], { cwd: capp, encoding: 'utf8' })
-  const made = spawnSync('node', [CLI, 'create', 'crm', '--example', 'crm'], { cwd: work, encoding: 'utf8' })
+  const made = createSync(['crm', '--example', 'crm'], { cwd: work, encoding: 'utf8' })
   ok(made.status === 0 && made.stdout.trim().split('\n').length <= 4, `create --example crm (${(made.stderr || made.stdout).trim().slice(0, 300)})`)
   const hand = ['crm.ts', '_crm.ts', 'leads.ts'].filter((f) => existsSync(join(capp, 'app', 'db', f)) || existsSync(join(capp, 'app', 'api', f)))
   const agents = readFileSync(join(capp, 'AGENTS.md'), 'utf8')
@@ -833,7 +977,7 @@ async function crmSection() {
   writeFileSync(dealsApi, dealsApiText)
   unpark('deals-bulk.test.ts')
   park('deals-comments.test.ts')
-  edit(dealsApi, "    if (!db.select({ id: deals.id }).from(deals).where(visibleRow(user, id)).get()) notFound('deal')\n    const comments = db", '    const comments = db')
+  edit(dealsApi, "    if (!(await db.select({ id: deals.id }).from(deals).where(visibleRow(user, id))).length) notFound('deal')\n    const comments = await db", '    const comments = await db')
   const notesLeak = JSON.parse(ccli('check').stdout)
   ok(
     notesLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.message.includes('GET /deals/:id/timeline') && e.fix.includes('deals.ownerId')),
@@ -981,7 +1125,7 @@ async function crmSection() {
 async function frozenSection() {
   const fapp = join(work, 'frozen')
   const fcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: fapp, encoding: 'utf8' })
-  ok(spawnSync('node', [CLI, 'create', 'frozen', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for the frozen packs')
+  ok(createSync(['frozen', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for the frozen packs')
   const refused = fcli('add', 'helpdesk')
   ok(refused.status !== 0 && refused.stderr.includes('--frozen'), `add <pack> without --frozen is refused (${refused.stderr.trim()})`)
   ok(fcli('add', 'helpdesk', '--frozen').status === 0 && fcli('add', 'shop', '--frozen').status === 0, 'add helpdesk --frozen, add shop --frozen (they bring the old crm and portal)')
@@ -1009,7 +1153,7 @@ async function frozenSection() {
   ok(hdPortalLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/portal-tickets.ts' && e.fix.includes('mine(') && e.fix.includes('tickets.contactId')), `portal tickets without mine() are flagged (${JSON.stringify(hdPortalLeak.errors.map((e) => e.message))})`)
   writeFileSync(portalTicketsApi, portalTicketsOriginal)
   const shopApi = join(fapp, 'app', 'api', 'shop.ts')
-  const shopOriginal = edit(shopApi, ".get('/products', (c) => c.json(activeProducts()))", ".get('/products', (c) => c.json(db.select().from(orders).all()))")
+  const shopOriginal = edit(shopApi, ".get('/products', async (c) => c.json(await activeProducts()))", ".get('/products', async (c) => c.json(await db.select().from(orders)))")
   const shopLeak = JSON.parse(fcli('check').stdout)
   ok(shopLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/shop.ts' && e.message.includes('public GET /shop/products') && e.message.includes('orders')), `a storefront endpoint that returns orders fails the check (${JSON.stringify(shopLeak.errors.map((e) => e.message))})`)
   writeFileSync(shopApi, shopOriginal)
@@ -1095,10 +1239,10 @@ async function importSection() {
   }
   const brief = (r) => JSON.stringify({ ...r, rejects: r.rejects?.map((x) => x.reason) }).slice(0, 900)
   const db = (script) => sqlite(join(iapp, 'data.db'), script)
-  const count = (table, where = '1') => db(`(db) => db.query("SELECT count(*) AS n FROM ${table} WHERE ${where}").get().n`)
+  const count = (table, where = '1 = 1') => db(`(db) => db.query("SELECT count(*) AS n FROM ${table} WHERE ${where}").get().n`)
   const snaps = () => (existsSync(join(iapp, '.crmrails', 'snapshots')) ? readdirSync(join(iapp, '.crmrails', 'snapshots')).length : 0)
 
-  ok(spawnSync('node', [CLI, 'create', 'app', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create the crm example for imports')
+  ok(createSync(['app', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create the crm example for imports')
   const FPORT = await freePort()
   const TOKEN = 'fake-' + Math.random().toString(36).slice(2)
   const HOOK = 'hook-' + Math.random().toString(36).slice(2)
@@ -1112,7 +1256,7 @@ async function importSection() {
       await new Promise((r) => setTimeout(r, 100))
     }
     mkdirSync(join(iapp, 'imports'), { recursive: true })
-    writeFileSync(join(iapp, '.env'), `FAKE_SAAS_TOKEN=${TOKEN}\n`)
+    writeFileSync(join(iapp, '.env'), (existsSync(join(iapp, '.env')) ? readFileSync(join(iapp, '.env'), 'utf8') : '') + `FAKE_SAAS_TOKEN=${TOKEN}\n`)
     const config = {
       source: 'fake',
       baseUrl: `http://127.0.0.1:${FPORT}/v1`,
@@ -1401,7 +1545,7 @@ async function trySection() {
   const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
   /** A command line run by a real shell, unquoted, the way an agent types it. */
   const shell = (sh, line) => spawnSync(sh, ['-c', `node "${CLI}" ${line}`], { cwd: tapp, encoding: 'utf8' })
-  ok(spawnSync('node', [CLI, 'create', 'tryapp', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for try')
+  ok(createSync(['tryapp', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for try')
 
   // The new form reads exactly like the older one.
   const { parseField } = await import(pathToFileURL(join(ROOT, 'src', 'commands', 'entity.mjs')).href)
@@ -1524,7 +1668,7 @@ async function totalsSection() {
   const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
   const shell = (line) => spawnSync('sh', ['-c', `node "${CLI}" ${line}`], { cwd: tapp, encoding: 'utf8' })
   const file = (rel) => join(tapp, rel)
-  ok(spawnSync('node', [CLI, 'create', 'totals', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for totals (Russian)')
+  ok(createSync(['totals', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for totals (Russian)')
   const help = spawnSync('node', [CLI, 'help', 'totals'], { encoding: 'utf8' })
   const agents = readFileSync(file('AGENTS.md'), 'utf8')
   ok(help.status === 0 && help.stdout.includes('add total items.stock sum:moves.qty --min 0') && pointsTo(agents, 'totals') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help totals prints the recipe; AGENTS.md points to it in ${Buffer.byteLength(agents)} bytes`)
@@ -1541,7 +1685,7 @@ async function totalsSection() {
     `add total items.stock prints the API field, the rule and the files (${(stock.stdout + stock.stderr).trim()})`,
   )
   const totalsTs = readFileSync(file('app/db/totals.ts'), 'utf8')
-  ok(totalsTs.includes('new QueryBuilder()') && totalsTs.includes('.where(eq(moves.itemId, items.id))') && readFileSync(file('app/api/moves.ts'), 'utf8').includes("{ behavior: 'immediate' }"), 'the total is a QueryBuilder subquery; the moves POST runs in an immediate transaction')
+  ok(totalsTs.includes('new QueryBuilder()') && totalsTs.includes('.where(eq(moves.itemId, items.id))') && readFileSync(file('app/api/moves.ts'), 'utf8').includes('const row = await db.transaction(async (tx) => {'), 'the total is a QueryBuilder subquery; the moves POST runs in an immediate transaction')
   ok(readFileSync(file('app/ui/pages/Items.tsx'), 'utf8').includes("title: t('Остаток'), render: (r) => r.stock") && readFileSync(file('app/ui/pages/ItemCard.tsx'), 'utf8').includes("{ label: t('Остаток'), value: r.stock },") && readFileSync(file('app/locales/ru.ts'), 'utf8').includes("'stock cannot go below 0': 'Остаток не может быть меньше 0',"), 'the list and the record page show it; the 409 message has a Russian entry')
 
   // Rent: charges minus payments, in cents; the formula form with parentheses is read too (quoted, no shell).
@@ -1625,7 +1769,7 @@ async function totalsSection() {
 
   // The rule broken on purpose: the generated test catches it.
   const movesApi = file('app/api/moves.ts')
-  const movesOriginal = edit(movesApi, '        checkTotals(tx, row)\n', '')
+  const movesOriginal = edit(movesApi, '      await checkTotals(tx, row)\n', '')
   const noRule = JSON.parse(tcli('check').stdout)
   ok(!noRule.ok && noRule.errors.some((e) => e.check === 'tests' && e.file?.includes('items-stock.test.ts') && e.message.includes('stock cannot go below 0')), `removing the check from the moves POST fails the generated test (${JSON.stringify(noRule.errors.map((e) => e.file + ' ' + e.message))})`)
   writeFileSync(movesApi, movesOriginal)
@@ -1646,7 +1790,7 @@ async function bookingSection() {
   const bapp = join(work, 'bookapp')
   const bcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: bapp, encoding: 'utf8' })
   const json = (r) => JSON.parse(r.stdout)
-  ok(spawnSync('node', [CLI, 'create', 'bookapp', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for bookings')
+  ok(createSync(['bookapp', '--lang', 'ru'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for bookings')
   const help = spawnSync('node', [CLI, 'help', 'booking'], { encoding: 'utf8' })
   const agents = readFileSync(join(bapp, 'AGENTS.md'), 'utf8')
   ok(help.status === 0 && help.stdout.includes('saveAppointment') && agents.includes('crmrails help booking') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help booking prints the recipe; AGENTS.md has one line pointing to it (${Buffer.byteLength(agents)} bytes)`)
@@ -1690,14 +1834,14 @@ async function bookingSection() {
 
   // Break the no-double-booking rule: the generated tests catch it.
   const rules = join(bapp, 'app', 'api', '_appointments.ts')
-  const rulesOriginal = edit(rules, "        return busy.length ? 'this time is already taken' : null", '        return null')
+  const rulesOriginal = edit(rules, "      return busy.length ? 'this time is already taken' : null", '      return null')
   const doubled = json(bcli('check'))
   ok(doubled.errors.length === 1 && doubled.errors[0].check === 'tests' && doubled.errors[0].file?.includes('appointments.test.ts') && doubled.errors[0].message.includes('two visitors race for one slot'), `without the overlap check the race test fails the check (${JSON.stringify(doubled.errors.map((e) => e.message))})`)
   writeFileSync(rules, rulesOriginal)
 
   // Leak client data from the public slots route: the probe asks it about the planted rows and fails the check.
   const pub = join(bapp, 'app', 'api', 'book.ts')
-  const pubOriginal = edit(pub, '      return c.json({ date: q.date, slots: freeSlots(q.masterId,', '      return c.json({ date: q.date, taken: db.select().from(appointments).where(eq(appointments.masterId, q.masterId)).all(), slots: freeSlots(q.masterId,')
+  const pubOriginal = edit(pub, '      return c.json({ date: q.date, slots: await freeSlots(q.masterId,', '      return c.json({ date: q.date, taken: await db.select().from(appointments).where(eq(appointments.masterId, q.masterId)), slots: await freeSlots(q.masterId,')
   const testFile = join(bapp, 'app', 'test', 'appointments.test.ts')
   const testOriginal = readFileSync(testFile, 'utf8')
   rmSync(testFile)
@@ -1769,7 +1913,7 @@ async function deeperBookingSection() {
     }
   }
   const said = (r) => (r.stdout + r.stderr).trim()
-  ok(spawnSync('node', [CLI, 'create', 'deepbook'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for deeper bookings')
+  ok(createSync(['deepbook'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for deeper bookings')
 
   // Uncountable nouns are table names; what the booking errors suggest, add entity takes.
   const toUsers = dcli('add', 'booking', 'appointments', '--resource', 'users')
@@ -1971,9 +2115,9 @@ async function tenantsSection() {
   }
   const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`))
 
-  ok(spawnSync('node', [CLI, 'create', 'app', '--tenants'], { cwd: base, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(tapp, 'crmrails.json'), 'utf8')).tenants === true, 'create --tenants')
+  ok(createSync(['app', '--tenants'], { cwd: base, encoding: 'utf8' }).status === 0 && JSON.parse(readFileSync(join(tapp, 'crmrails.json'), 'utf8')).tenants === true, 'create --tenants')
   const agents = readFileSync(join(tapp, 'AGENTS.md'), 'utf8')
-  spawnSync('node', [CLI, 'create', 'plain', '--no-install'], { cwd: base, encoding: 'utf8' })
+  createSync(['plain', '--no-install'], { cwd: base, encoding: 'utf8' })
   const fresh = readFileSync(join(base, 'plain', 'AGENTS.md'), 'utf8').replace(/<!-- crmrails:end -->[\s\S]*/, '')
   const extra = agents.replace(/<!-- crmrails:end -->[\s\S]*/, '').split('\n').filter((l) => !fresh.split('\n').includes(l))
   ok(extra.length === 1 && extra[0].includes('bunx crmrails help tenants') && !agents.includes('{{tenants}}') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 300, `AGENTS.md of a tenant app has one more line, pointing to crmrails help tenants (${Buffer.byteLength(agents)} bytes; ${JSON.stringify(extra)})`)
@@ -2034,7 +2178,7 @@ async function tenantsSection() {
   const dumpFile = join(tapp, 'app', 'api', 'tooldump.ts')
   writeFileSync(
     dumpFile,
-    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { organizations, tools } from '../db/schema'\nimport { rateLimit } from './_guard'\nexport const toolDumpRoutes = new Hono().get('/:org', rateLimit({ max: 30, windowSec: 60 }), (c) =>\n  c.json(db.select({ title: tools.title }).from(tools).innerJoin(organizations, eq(organizations.id, tools.orgId)).where(eq(organizations.slug, c.req.param('org'))).all()),\n)\n",
+    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { organizations, tools } from '../db/schema'\nimport { rateLimit } from './_guard'\nexport const toolDumpRoutes = new Hono().get('/:org', rateLimit({ max: 30, windowSec: 60 }), async (c) =>\n  c.json(await db.select({ title: tools.title }).from(tools).innerJoin(organizations, eq(organizations.id, tools.orgId)).where(eq(organizations.slug, c.req.param('org')))),\n)\n",
   )
   const indexFile = join(tapp, 'app', 'api', 'index.ts')
   const indexOriginal = readFileSync(indexFile, 'utf8')
@@ -2140,6 +2284,7 @@ async function tenantsSection() {
   // Ship a tenant app to a local folder: the deploy, the health check and sign-up on the live app.
   const srv = join(base, 'srv')
   const SPORT = await freePort()
+  if (PG) writeFileSync(join(tapp, '.env.production'), `DATABASE_URL=${pgUrl(join(srv, 'shared'))}\n`)
   try {
     ok(tcli('ship', 'init', `local:${srv}`, '--port', String(SPORT)).status === 0, 'ship init for the tenant app')
     const shipped = lastJson(tcli('ship').stdout)
@@ -2152,7 +2297,7 @@ async function tenantsSection() {
   // add tenants on an existing app: the user who exists goes to one organization; with entities it is refused.
   const old = join(base, 'old')
   const ocli = (...args) => spawnSync('node', [CLI, ...args], { cwd: old, encoding: 'utf8' })
-  ok(spawnSync('node', [CLI, 'create', 'old'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app without organizations')
+  ok(createSync(['old'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app without organizations')
   const OPORT = await freePort()
   await startServer({}, { cwd: old, port: OPORT })
   await session(OPORT)('POST', '/auth/setup', { email: 'first@old.test', password: 'secret123', name: 'First' })
@@ -2173,13 +2318,13 @@ async function tenantsSection() {
   }
   ok(ocli('add', 'entity', 'notes', 'body:text:required').status === 0 && JSON.parse(ocli('check').stdout).ok, 'add entity after add tenants is green')
   const late = join(base, 'late')
-  spawnSync('node', [CLI, 'create', 'late'], { cwd: base, encoding: 'utf8' })
+  createSync(['late'], { cwd: base, encoding: 'utf8' })
   spawnSync('node', [CLI, 'add', 'entity', 'contacts', 'name:text:required'], { cwd: late, encoding: 'utf8' })
   const refused = spawnSync('node', [CLI, 'add', 'tenants'], { cwd: late, encoding: 'utf8' })
   ok(refused.status !== 0 && refused.stderr.includes('without entities') && !JSON.parse(readFileSync(join(late, 'crmrails.json'), 'utf8')).tenants, `add tenants is refused once entities exist (${refused.stderr.trim()})`)
 
   // The crm example built in a tenant app, in Russian: every generator in tenant mode, translated.
-  const made = spawnSync('node', [CLI, 'create', 'crm', '--tenants', '--example', 'crm', '--lang', 'ru'], { cwd: base, encoding: 'utf8' })
+  const made = createSync(['crm', '--tenants', '--example', 'crm', '--lang', 'ru'], { cwd: base, encoding: 'utf8' })
   const crmCheck = made.status === 0 ? JSON.parse(spawnSync('node', [CLI, 'check'], { cwd: join(base, 'crm'), encoding: 'utf8' }).stdout) : { ok: false, errors: [made.stderr], warnings: [] }
   ok(crmCheck.ok && crmCheck.tests.failed === 0 && ['companies', 'contacts', 'deals'].every((t) => crmCheck.probe.orgSeeded?.includes(t)) && !crmCheck.warnings.some((w) => w.check === 'i18n'), `create --tenants --example crm --lang ru passes check (${JSON.stringify({ errors: crmCheck.errors, warnings: crmCheck.warnings?.slice(0, 3) })})`)
   const crmTry = spawnSync('node', [CLI, 'try'], { cwd: join(base, 'crm'), encoding: 'utf8' })
@@ -2211,7 +2356,7 @@ async function accountsSection() {
     }
   }
 
-  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for roles and accounts')
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for roles and accounts')
   const agents = readFileSync(join(aapp, 'AGENTS.md'), 'utf8')
   const helpRoles = acli('help', 'roles')
   const helpAccounts = acli('help', 'accounts')
@@ -2359,7 +2504,7 @@ async function accountsSection() {
   const crossKind = broken('app/api/dealer.ts', "from './_dealer'", "from './_resident'")
   ok(crossKind.errors.some((e) => e.check === 'access' && e.file === 'app/api/dealer.ts' && e.message.includes('to a resident account')), `dealer routes that let a resident in are flagged (${brief(crossKind)})`)
   const lookupFile = join(aapp, 'app', 'api', 'lookup.ts')
-  writeFileSync(lookupFile, "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { flats } from '../db/schema'\nimport { requireAccount, type AccountEnv } from './_resident'\n\nexport const lookupRoutes = new Hono<AccountEnv>().use('*', requireAccount).get('/', (c) => c.json(db.select().from(flats).all()))\n")
+  writeFileSync(lookupFile, "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { flats } from '../db/schema'\nimport { requireAccount, type AccountEnv } from './_resident'\n\nexport const lookupRoutes = new Hono<AccountEnv>().use('*', requireAccount).get('/', async (c) => c.json(await db.select().from(flats)))\n")
   const indexFile = join(aapp, 'app', 'api', 'index.ts')
   const indexOriginal = readFileSync(indexFile, 'utf8')
   writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { lookupRoutes } from './lookup'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/lookup', lookupRoutes)\n  // crmrails:routes"))
@@ -2367,7 +2512,7 @@ async function accountsSection() {
   writeFileSync(indexFile, indexOriginal)
   rmSync(lookupFile)
   ok(staffToAccount.errors.some((e) => e.check === 'access' && e.file === 'app/api/lookup.ts' && e.message.includes('to a resident account')), `a staff file that a resident's cookie opens is flagged (${brief(staffToAccount)})`)
-  const invite = broken('app/api/resident-access.ts', "    assertVisible(c.get('user'), flats, flatId, 'flat')\n    const token", '    const token')
+  const invite = broken('app/api/resident-access.ts', "    await assertVisible(c.get('user'), flats, flatId, 'flat')\n    const token", '    const token')
   ok(invite.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/resident-access.ts' && e.message.includes("invite a resident to manager A's flats row")), `inviting to another manager's flat is flagged (${brief(invite)})`)
   const assignedLeak = broken('app/api/_roles.ts', 'return eq(assigned, user.id)', 'return undefined')
   ok(assignedLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/requests.ts' && e.message.includes('GET /requests returned a row of requests to the technician role') && e.message.includes('rows whose assigneeId is them')), `the technician seeing requests not assigned to them is flagged (${brief(assignedLeak)})`)
@@ -2388,7 +2533,7 @@ async function accountsSection() {
   ok(back.ok, `putting everything back makes check green (${brief(back)})`)
 
   // Organizations: roles work there; accounts are refused clearly.
-  ok(spawnSync('node', [CLI, 'create', 'org', '--tenants'], { cwd: base, encoding: 'utf8' }).status === 0, 'create a tenant app for roles')
+  ok(createSync(['org', '--tenants'], { cwd: base, encoding: 'utf8' }).status === 0, 'create a tenant app for roles')
   const ocli = (...args) => spawnSync('node', [CLI, ...args], { cwd: join(base, 'org'), encoding: 'utf8' })
   const orgAdds = [ocli('add', 'entity', 'clients', 'name:text:required'), ocli('add', 'entity', 'jobs', 'title:text:required', 'client:ref:clients:required', 'worker:ref:users'), ocli('add', 'role', 'worker', '--sees', 'jobs', '--by', 'worker', '--can', 'jobs:write')]
   const orgAccounts = ocli('add', 'accounts', 'customer', '--record', 'clients', '--sees', 'jobs')
@@ -2404,7 +2549,7 @@ async function filesSection() {
   const shell = (line) => spawnSync('sh', ['-c', `node "${CLI}" ${line}`], { cwd: fapp, encoding: 'utf8' })
   const file = (rel) => join(fapp, rel)
   const check = () => JSON.parse(fcli('check').stdout)
-  ok(spawnSync('node', [CLI, 'create', 'files'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for files')
+  ok(createSync(['files'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for files')
   const help = spawnSync('node', [CLI, 'help', 'files'], { encoding: 'utf8' })
   const agents = readFileSync(file('AGENTS.md'), 'utf8')
   ok(help.status === 0 && help.stdout.includes('contract:file:types=pdf') && help.stdout.includes('crmrails:files:') && pointsTo(agents, 'files|jobs') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help files prints the recipe; AGENTS.md has one line for files and jobs (${Buffer.byteLength(agents)} bytes)`)
@@ -2436,11 +2581,11 @@ async function filesSection() {
 
   // Broken on purpose: a download route without the owner filter, then a list of files without it.
   const api = file('app/api/matters.ts')
-  const original = edit(api, 'const row = db.select({ files: matters.contract }).from(matters).where(visibleRow(user, id)).get()', 'const row = db.select({ files: matters.contract }).from(matters).where(eq(matters.id, id)).get()')
+  const original = edit(api, 'const [row] = await db.select({ files: matters.contract }).from(matters).where(visibleRow(user, id))', 'const [row] = await db.select({ files: matters.contract }).from(matters).where(eq(matters.id, id))')
   const leak = check()
   ok(leak.errors.some((e) => e.check === 'files' && e.file === 'app/api/matters.ts' && e.message === "GET /matters/:id/contract sent a file of manager A's row (matters.contract) to another manager" && e.fix.includes('matters.ownerId')) && leak.errors.some((e) => e.check === 'tests' && e.file === 'app/test/matters.test.ts'), `a download of manager A's file by manager B fails the probe and the generated test (${JSON.stringify(leak.errors.map((e) => e.check + ' ' + e.message))})`)
   writeFileSync(api, original)
-  edit(api, 'const row = db.select({ files: matters.photos }).from(matters).where(visibleRow(user, id)).get()', 'const row = db.select({ files: matters.photos }).from(matters).where(eq(matters.id, id)).get()')
+  edit(api, 'const [row] = await db.select({ files: matters.photos }).from(matters).where(visibleRow(user, id))', 'const [row] = await db.select({ files: matters.photos }).from(matters).where(eq(matters.id, id))')
   const manyLeak = check()
   ok(manyLeak.errors.some((e) => e.check === 'files' && e.message.includes('GET /matters/:id/photos/:n') && e.message.includes('matters.photos')), `a leaky route of a many-file field (/:id/photos/:n) is probed with file 0 (${JSON.stringify(manyLeak.errors.map((e) => e.message))})`)
   writeFileSync(api, original)
@@ -2450,7 +2595,7 @@ async function filesSection() {
   const indexOriginal = readFileSync(indexPath, 'utf8')
   writeFileSync(
     file('app/api/scan-link.ts'),
-    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { docs } from '../db/schema'\nimport { rateLimit } from './_guard'\nimport { sendStored } from './_files'\nimport { notFound } from './_owned'\n\nexport const scanLinkRoutes = new Hono().get('/:id', rateLimit({ max: 30, windowSec: 60 }), (c) => {\n  const row = db.select({ scan: docs.scan }).from(docs).where(eq(docs.id, Number(c.req.param('id')))).get()\n  if (!row?.scan) notFound('file')\n  return sendStored(c, row.scan.path, { name: row.scan.name, mime: row.scan.mime })\n})\n",
+    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { docs } from '../db/schema'\nimport { rateLimit } from './_guard'\nimport { sendStored } from './_files'\nimport { notFound } from './_owned'\n\nexport const scanLinkRoutes = new Hono().get('/:id', rateLimit({ max: 30, windowSec: 60 }), async (c) => {\n  const [row] = await db.select({ scan: docs.scan }).from(docs).where(eq(docs.id, Number(c.req.param('id'))))\n  if (!row?.scan) notFound('file')\n  return sendStored(c, row.scan.path, { name: row.scan.name, mime: row.scan.mime })\n})\n",
   )
   writeFileSync(indexPath, indexOriginal.replace('// crmrails:imports', "import { scanLinkRoutes } from './scan-link'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/scan-link', scanLinkRoutes)\n  // crmrails:routes"))
   const visitor = check()
@@ -2512,7 +2657,7 @@ async function jobsSection() {
   const shell = (line) => spawnSync('sh', ['-c', `node "${CLI}" ${line}`], { cwd: japp, encoding: 'utf8' })
   const file = (rel) => join(japp, rel)
   const check = () => JSON.parse(jcli('check').stdout)
-  ok(spawnSync('node', [CLI, 'create', 'jobs'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for reminders and jobs')
+  ok(createSync(['jobs'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for reminders and jobs')
   const help = spawnSync('node', [CLI, 'help', 'jobs'], { encoding: 'utf8' })
   ok(help.status === 0 && help.stdout.includes('add reminder matters.deadline --before 2d') && help.stdout.includes('systemd'), 'crmrails help jobs prints the recipe and where the scheduler runs on a server')
   const made = [
@@ -2623,7 +2768,7 @@ async function combinedSection() {
     }
   }
 
-  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for files, roles, accounts and reminders together')
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for files, roles, accounts and reminders together')
   const agents = readFileSync(join(capp, 'AGENTS.md'), 'utf8')
   const helpFiles = ccli('help', 'files')
   ok(helpFiles.stdout.includes('add role') && helpFiles.stdout.includes('add accounts') && ['totals', 'roles', 'accounts', 'files|jobs'].every((s) => pointsTo(agents, s)) && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help files says how files follow roles and accounts; AGENTS.md points to totals, roles, accounts, files and jobs in ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES})`)
@@ -2713,11 +2858,11 @@ async function combinedSection() {
   ok(sent.filter((x) => x.t === 'max@mix.test').length === 2 && sent.some((x) => x.t === 'max@mix.test' && x.s.includes('Leak')) && sent.filter((x) => x.t === 'tom@mix.test').length === 1, `reminders to "owner" reach the manager for both requests of flat 12 (one filed by a resident), the one to the assignee reaches the technician (${JSON.stringify(sent)})`)
 
   // Broken on purpose: a file route that forgets whose row it is, for an account and for a role.
-  const accountLeak = broken('app/api/resident.ts', "const row = db.select({ files: requests.contract }).from(requests).where(and(eq(requests.id, Number(c.req.param('id'))), mine(c.get('account'), requests.flatId))).get()", "const row = db.select({ files: requests.contract }).from(requests).where(eq(requests.id, Number(c.req.param('id')))).get()")
+  const accountLeak = broken('app/api/resident.ts', "const [row] = await db.select({ files: requests.contract }).from(requests).where(and(eq(requests.id, Number(c.req.param('id'))), mine(c.get('account'), requests.flatId)))", "const [row] = await db.select({ files: requests.contract }).from(requests).where(eq(requests.id, Number(c.req.param('id'))))")
   ok(accountLeak.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/resident.ts' && e.message.includes('GET /resident/requests/:id/contract sent a file of a row of another resident')) && accountLeak.errors.some((e) => e.check === 'tests' && e.file === 'app/test/resident-accounts.test.ts'), `a resident file route without mine() fails the probe and the generated test (${brief(accountLeak)})`)
-  const accountLeakTry = broken('app/api/resident.ts', "const row = db.select({ files: requests.photos }).from(requests).where(and(eq(requests.id, Number(c.req.param('id'))), mine(c.get('account'), requests.flatId))).get()", "const row = db.select({ files: requests.photos }).from(requests).where(eq(requests.id, Number(c.req.param('id')))).get()", () => ccli('try'))
+  const accountLeakTry = broken('app/api/resident.ts', "const [row] = await db.select({ files: requests.photos }).from(requests).where(and(eq(requests.id, Number(c.req.param('id'))), mine(c.get('account'), requests.flatId)))", "const [row] = await db.select({ files: requests.photos }).from(requests).where(eq(requests.id, Number(c.req.param('id'))))", () => ccli('try'))
   ok(accountLeakTry.status === 1 && accountLeakTry.stdout.includes('✗ resident accounts:') && accountLeakTry.stdout.includes("sent the file of another resident's row"), `try fails on a resident photo route without mine() (${accountLeakTry.stdout.split('\n').filter((l) => l.startsWith('✗') || l.startsWith('    ')).join(' | ')})`)
-  const roleLeak = broken('app/api/requests.ts', 'const row = db.select({ files: requests.contract }).from(requests).where(visibleRow(user, id)).get()', 'const row = db.select({ files: requests.contract }).from(requests).where(eq(requests.id, id)).get()')
+  const roleLeak = broken('app/api/requests.ts', 'const [row] = await db.select({ files: requests.contract }).from(requests).where(visibleRow(user, id))', 'const [row] = await db.select({ files: requests.contract }).from(requests).where(eq(requests.id, id))')
   ok(roleLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/requests.ts' && e.message.includes('GET /requests/:id/contract sent a file of a row of requests to the technician role')), `a staff file route without visibleTo is flagged for the technician too (${brief(roleLeak)})`)
   ok(checkOf().ok, 'putting the routes back makes check green')
 }
@@ -2754,7 +2899,7 @@ async function reportsSection() {
     }
   }
   const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`))
-  ok(spawnSync('node', [CLI, 'create', 'reports'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for reports')
+  ok(createSync(['reports'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for reports')
   const help = rcli('help', 'reports')
   const agents = readFileSync(file('AGENTS.md'), 'utf8')
   ok(help.status === 0 && ['add report sales', '// crmrails:report', 'format=csv|xlsx', 'add print invoices', 'Save as PDF'].every((x) => help.stdout.includes(x)) && pointsTo(agents, 'reports') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help reports prints the recipe; AGENTS.md has one line pointing to it (${Buffer.byteLength(agents)} bytes)`)
@@ -2879,7 +3024,7 @@ async function reportsSection() {
   const indexOriginal = readFileSync(indexPath, 'utf8')
   writeFileSync(indexPath, indexOriginal.replace('// crmrails:imports', "import { numbersRoutes } from './numbers'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/numbers', numbersRoutes)\n  // crmrails:routes"))
   const numbers = (filter) =>
-    `// crmrails:report\nimport { Hono } from 'hono'\nimport { count } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { deals } from '../db/schema'\nimport { requireUser, type Env } from './_guard'\nimport { visibleTo } from './_owned'\n\nexport const numbersRoutes = new Hono<Env>()\n  .use('*', requireUser)\n  .get('/', (c) => c.json({ deals: db.select({ n: count() }).from(deals).where(${filter}).get()?.n ?? 0 }))\n`
+    `// crmrails:report\nimport { Hono } from 'hono'\nimport { count } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { deals } from '../db/schema'\nimport { requireUser, type Env } from './_guard'\nimport { visibleTo } from './_owned'\n\nexport const numbersRoutes = new Hono<Env>()\n  .use('*', requireUser)\n  .get('/', async (c) => c.json({ deals: (await db.select({ n: count() }).from(deals).where(${filter}))[0]?.n ?? 0 }))\n`
   writeFileSync(file('app/api/numbers.ts'), numbers('undefined'))
   const handLeak = checkOf()
   writeFileSync(file('app/api/numbers.ts'), numbers("visibleTo(c.get('user'), deals.ownerId)"))
@@ -2905,7 +3050,7 @@ async function reportsSection() {
   const tapp = join(tbase, 'app')
   const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
   const steps = [
-    spawnSync('node', [CLI, 'create', 'app', '--tenants', '--lang', 'ru'], { cwd: tbase, encoding: 'utf8' }),
+    createSync(['app', '--tenants', '--lang', 'ru'], { cwd: tbase, encoding: 'utf8' }),
     tcli('add', 'entity', 'tools', 'name:text:required:label=Название', 'kind:enum:hand,power:label=Вид', 'price:money:label=Цена', '--shared', '--title', 'Инструменты'),
     tcli('add', 'entity', 'orders', 'title:text:required:label=Заказ', 'amount:money:label=Сумма', '--title', 'Заказы'),
     tcli('add', 'report', 'toolKinds', '--from', 'tools', '--group', 'kind', '--sum', 'price', '--title', 'Инструменты по видам'),
@@ -2938,7 +3083,7 @@ async function reportsAccessSection() {
       return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
     }
   }
-  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for reports with roles and accounts')
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for reports with roles and accounts')
   const made = [
     xcli('add', 'entity', 'flats', 'number:text:required'),
     xcli('add', 'entity', 'requests', 'title:text:required', 'flat:ref:flats:required', 'assignee:ref:users', 'cost:money', 'status:status:new,done'),
@@ -3036,7 +3181,7 @@ async function signinSection() {
   }
   const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message.slice(0, 140)}`))
 
-  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for the sign-in checks')
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for the sign-in checks')
   const help = scli('help', 'signin')
   const agents = readFileSync(file('AGENTS.md'), 'utf8')
   ok(help.status === 0 && ['POST /api/auth/forgot', 'accept-invite', 'two-factor', 'APP_URL'].every((x) => help.stdout.includes(x)) && pointsTo(agents, 'signin') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help signin prints the recipe; AGENTS.md has one line pointing to it (${Buffer.byteLength(agents)} bytes)`)
@@ -3047,16 +3192,16 @@ async function signinSection() {
   const auth = 'app/api/auth.ts'
   const helpers = 'app/api/_signin.ts'
   const account = 'app/api/account.ts'
-  const resetBody = "body(z.object({ token: linkToken, password })), async (c) => {\n    const { token, password } = c.req.valid('json')\n    const passwordHash = await hashPassword(password)\n    const used = takeToken('reset', token)\n    if (!used) throw new HTTPException(400, { message: 'this link is invalid or expired' })\n    db.update(users).set({ passwordHash, emailVerifiedAt: new Date() }).where(eq(users.id, used.userId)).run()"
+  const resetBody = "body(z.object({ token: linkToken, password })), async (c) => {\n    const { token, password } = c.req.valid('json')\n    const passwordHash = await hashPassword(password)\n    const used = await takeToken('reset', token)\n    if (!used) throw new HTTPException(400, { message: 'this link is invalid or expired' })\n    await db.update(users).set({ passwordHash, emailVerifiedAt: new Date() }).where(eq(users.id, used.userId))"
   const breaks = [
     ['/forgot telling which e-mails have an account', [[auth, "    return c.json({ ok: true })\n  })\n  // A new password", "    return c.json({ ok: !!user })\n  })\n  // A new password"]], 'signin', 'for an e-mail with an account and'],
     ['a reset link that never expires', [[helpers, ', isNull(authTokens.usedAt), gt(authTokens.expiresAt, now))', ', isNull(authTokens.usedAt))']], 'signin', 'a reset link still worked 25 hours later'],
     ['a reset link that works twice', [[helpers, ', isNull(authTokens.usedAt), gt(authTokens.expiresAt, now))', ', gt(authTokens.expiresAt, now))']], 'signin', 'a reset link worked twice'],
     ['a link token stored as it is', [[helpers, '  return { token, tokenHash: hashToken(token) }', '  return { token, tokenHash: token }']], 'signin', 'the token of the reset link is stored as it is in table auth_tokens'],
     ["A's reset link setting B's password", [[auth, resetBody, resetBody.replace('linkToken, password }', 'linkToken, password, email: z.string().optional() }').replace('const { token, password }', 'const { token, password, email }').replace('.where(eq(users.id, used.userId))', '.where(email ? eq(users.email, email) : eq(users.id, used.userId))')]], 'signin', "with account A's link changed the password of account B"],
-    ['a reset that leaves old sessions signed in', [[auth, '    endSessions(used.userId)\n', '']], 'signin', 'left the account signed in elsewhere'],
-    ['a password change without the current password', [[account, "    const user = await withPassword(c.get('user').id, current)\n", "    const user = me(c.get('user').id)!\n    void current\n"]], 'signin', 'changed the password without the right current password'],
-    ['a password change that keeps other sessions', [[account, '    endSessions(user.id, getCookie(c, SESSION_COOKIE))\n', '    void getCookie\n']], 'signin', "left the person's other sessions signed in"],
+    ['a reset that leaves old sessions signed in', [[auth, '    await endSessions(used.userId)\n', '']], 'signin', 'left the account signed in elsewhere'],
+    ['a password change without the current password', [[account, "    const user = await withPassword(c.get('user').id, current)\n", "    const user = (await me(c.get('user').id))!\n    void current\n"]], 'signin', 'changed the password without the right current password'],
+    ['a password change that keeps other sessions', [[account, '    await endSessions(user.id, getCookie(c, SESSION_COOKIE))\n', '    void getCookie\n']], 'signin', "left the person's other sessions signed in"],
     ['two-factor skipped when no code is sent', [[auth, '    if (user.totpOn) {', '    if (user.totpOn && code) {']], 'signin', 'without a code'],
     [
       'a two-factor code that works twice',
@@ -3176,7 +3321,7 @@ async function leadsSection() {
   }
   const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message.slice(0, 140)}`))
 
-  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for leads')
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for leads')
   const agents = readFileSync(file('AGENTS.md'), 'utf8')
   const help = lcli('help', 'leads')
   ok(help.status === 0 && ['add embed', 'add hook', 'LEAD_RULES', 'utm_source', 'hook-log', 'Apps Script'].every((x) => help.stdout.includes(x)) && pointsTo(agents, 'leads') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help leads prints the recipe; AGENTS.md points to it and stays within ${AGENTS_MAX_BYTES} bytes (${Buffer.byteLength(agents)})`)
@@ -3281,7 +3426,7 @@ async function leadsSection() {
   const breaks = [
     ['a receiver that does not check the secret', [[hookFile, "  if (!secretOk(c.req.param('secret'), process.env.HOOK_WEBFORM_SECRET)) throw new HTTPException(404, { message: 'not found' })\n", '  void secretOk\n  void HTTPException\n']], 'hooks', 'without the right secret'],
     ['a receiver without a rate limit', [[hookFile, "rateLimit({ max: 60, windowSec: 60 }), async", 'async']], 'hooks', 'never refused with 429'],
-    ['a receiver that answers with rows', [[hookFile, '  return c.json({ ok: true })', '  return c.json({ ok: true, rows: db.select().from(leads).all() })']], 'hooks', 'the sender must read nothing back'],
+    ['a receiver that answers with rows', [[hookFile, '  return c.json({ ok: true })', '  return c.json({ ok: true, rows: await db.select().from(leads) })']], 'hooks', 'the sender must read nothing back'],
     ['a secret that is not in the URL', [[hookFile, ".post('/:secret',", ".post('/',"], [hookFile, "c.req.param('secret')", "c.req.query('secret')"]], 'hooks', 'the secret is not in the URL'],
     ['a wildcard in the list of sites', [[embedFile, "export const ORIGINS = ['https://mysite.com', 'https://www.mysite.com', 'http://localhost:5500']", "export const ORIGINS = ['*']"]], 'cors', 'no wildcards'],
     ['cors() open to every site', [[embedFile, "  .use('*', cors({ origin: (origin, c) => allowedOrigin(origin, ORIGINS, c.req.url), allowMethods: ['POST'], maxAge: 600 }))", "  .use('*', cors())"]], 'cors', 'CORS lets every site post here'],
@@ -3305,7 +3450,7 @@ function scratchApp(name, ...createArgs) {
   mkdirSync(base, { recursive: true })
   const dir = join(base, 'app')
   const run = (...args) => spawnSync('node', [CLI, ...args], { cwd: dir, encoding: 'utf8' })
-  const created = spawnSync('node', [CLI, 'create', 'app', ...createArgs], { cwd: base, encoding: 'utf8' })
+  const created = createSync(['app', ...createArgs], { cwd: base, encoding: 'utf8' })
   const checkOf = () => {
     const r = run('check')
     try {
@@ -3357,10 +3502,10 @@ async function creatorEditSection() {
   ok(steps.every((s) => s.status === 0), `a plain shared table, one with a ledger child, and a salon booking (${steps.map((s) => s.stderr.trim()).join(' ')})`)
   const green = a.checkOf()
   ok(green.ok && ['items', 'boxes', 'stylists', 'services'].every((t) => green.probe?.creatorEdit?.includes(t)), `check is green and watches every shared table, public-read ones too (${a.brief(green)} ${JSON.stringify(green.probe?.creatorEdit)})`)
-  const guard = 'const before = editable(user, id)'
+  const guard = 'const before = await editable(user, id)'
   const breaks = [
-    ['items', 'app/api/items.ts', guard, 'const before = db.select().from(items).where(eq(items.id, id)).get()!', 'PATCH /items/:id'],
-    ['boxes (with moves)', 'app/api/boxes.ts', guard, 'const before = db.select().from(boxes).where(eq(boxes.id, id)).get()!', 'PATCH /boxes/:id'],
+    ['items', 'app/api/items.ts', guard, 'const [before] = await db.select().from(items).where(eq(items.id, id))', 'PATCH /items/:id'],
+    ['boxes (with moves)', 'app/api/boxes.ts', guard, 'const [before] = await db.select().from(boxes).where(eq(boxes.id, id))', 'PATCH /boxes/:id'],
     ['stylists (public-read)', 'app/api/stylists.ts', "  if (user.role !== 'admin' && row.createdBy !== user.id) throw new HTTPException(403, { message: 'only the person who added it or an admin can change this' })\n", '', 'PATCH /stylists/:id'],
   ]
   for (const [what, rel, from, to, words] of breaks) {
@@ -3398,9 +3543,9 @@ const today = () => {
 
 export const overdueRoutes = new Hono<Env>()
   .use('*', requireUser)
-  .get('/', (c) => c.json(db.select().from(leads).where(and(lt(leads.followUp, new Date(today())), eq(leads.status, 'open'), ${own('past')})).all()))
-  .get('/calls', (c) => c.json(db.select().from(leads).where(and(lt(leads.callAt, new Date(Date.now() - 2 * DAY)), eq(leads.status, 'open'), ${own('datetime')})).all()))
-  .get('/upcoming', (c) => c.json(db.select().from(leads).where(and(gte(leads.followUp, new Date(today() + DAY)), lt(leads.followUp, new Date(today() + 8 * DAY)), ${own('upcoming')})).all()))
+  .get('/', async (c) => c.json(await db.select().from(leads).where(and(lt(leads.followUp, new Date(today())), eq(leads.status, 'open'), ${own('past')}))))
+  .get('/calls', async (c) => c.json(await db.select().from(leads).where(and(lt(leads.callAt, new Date(Date.now() - 2 * DAY)), eq(leads.status, 'open'), ${own('datetime')}))))
+  .get('/upcoming', async (c) => c.json(await db.select().from(leads).where(and(gte(leads.followUp, new Date(today() + DAY)), lt(leads.followUp, new Date(today() + 8 * DAY)), ${own('upcoming')}))))
 `,
   )
   writeFileSync(
@@ -3416,7 +3561,7 @@ import { visibleTo } from './_owned'
 
 export const overdueStatsRoutes = new Hono<Env>()
   .use('*', requireUser)
-  .get('/', (c) => c.json(db.select({ n: count() }).from(leads).where(and(lt(leads.followUp, new Date(Date.now() - 86_400_000)), eq(leads.status, 'open'), ${own('report')})).get()))
+  .get('/', async (c) => c.json((await db.select({ n: count() }).from(leads).where(and(lt(leads.followUp, new Date(Date.now() - 86_400_000)), eq(leads.status, 'open'), ${own('report')})))[0]))
 `,
   )
   edit(a.file('app/api/index.ts'), '// crmrails:imports', "import { overdueRoutes } from './overdue'\nimport { overdueStatsRoutes } from './overdueStats'\n// crmrails:imports")
@@ -3491,7 +3636,7 @@ async function librarySection() {
   ok(!hidden.ok && hidden.errors.some((e) => e.check === 'public' && e.file === 'app/api/tools-catalog.ts' && e.message.includes('returned tools.notes to a visitor') && e.message.includes('public-fields')), `check fails when the catalog returns a column its public-fields line does not list (${a.brief(hidden)})`)
   writeFileSync(a.file('app/api/tools-catalog.ts'), catalog)
   const dump = join(a.dir, 'app', 'api', 'tooldump.ts')
-  writeFileSync(dump, `// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { tools } from '../db/schema'\n\nexport const toolDumpRoutes = new Hono().get('/', (c) => c.json(db.select().from(tools).all()))\n`)
+  writeFileSync(dump, `// crmrails:public\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { tools } from '../db/schema'\n\nexport const toolDumpRoutes = new Hono().get('/', async (c) => c.json(await db.select().from(tools)))\n`)
   const indexSaved = edit(a.file('app/api/index.ts'), '// crmrails:imports', "import { toolDumpRoutes } from './tooldump'\n// crmrails:imports")
   edit(a.file('app/api/index.ts'), '  // crmrails:routes', "  .route('/tooldump', toolDumpRoutes)\n  // crmrails:routes")
   const dumped = a.checkOf()
@@ -3677,7 +3822,7 @@ async function classesSection() {
 
   // Break the rules on purpose.
   const rules = y.file('app/api/_classes.ts')
-  const full = edit(rules, '      if (enrolledIn(tx, row.id) >= row.capacity) {', '      if (enrolledIn(tx, row.id) >= row.capacity + 1000) {')
+  const full = edit(rules, '    if ((await enrolledIn(tx, row.id)) >= row.capacity) {', '    if ((await enrolledIn(tx, row.id)) >= row.capacity + 1000) {')
   const overbooked = y.checkOf()
   ok(overbooked.errors.some((e) => e.check === 'tests' && e.file?.includes('classes.test.ts') && e.message.includes('race for the last place')), `without the count of places the race test fails the check (${y.brief(overbooked)})`)
   writeFileSync(rules, full)
@@ -3693,7 +3838,7 @@ async function classesSection() {
   )
   const pub = y.file('app/api/schedule.ts')
   const pubText = edit(pub, "import { rateLimit } from './_guard'", "import { db } from '../db/client'\nimport { classEnrollments } from '../db/schema'\nimport { rateLimit } from './_guard'")
-  edit(pub, '    const rows = openClasses(from)', '    const rows = openClasses(from).map((r) => ({ ...r, people: db.select({ name: classEnrollments.name }).from(classEnrollments).all() }))')
+  edit(pub, '    const rows = await openClasses(from)', '    const people = await db.select({ name: classEnrollments.name }).from(classEnrollments)\n    const rows = (await openClasses(from)).map((r) => ({ ...r, people }))')
   const leaked = y.checkOf()
   writeFileSync(pub, pubText)
   writeFileSync(testFile, tests)
@@ -3847,7 +3992,7 @@ async function paymentsSection() {
     }
   }
 
-  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for payments')
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for payments')
   const agents = readFileSync(join(papp, 'AGENTS.md'), 'utf8')
   const help = pcli('help', 'payments')
   ok(
@@ -3895,7 +4040,7 @@ async function paymentsSection() {
   const cases = [
     [
       'the amount comes from the request',
-      [['app/api/payments.ts', "const payment = visiblePayment(c.get('user'), Number(c.req.param('id')))\n    return c.json(await startPayment(", "const payment = { ...visiblePayment(c.get('user'), Number(c.req.param('id'))), amountCents: Number(((await c.req.json()) as { amountCents?: number }).amountCents ?? 0) }\n    return c.json(await startPayment("]],
+      [['app/api/payments.ts', "const payment = await visiblePayment(c.get('user'), Number(c.req.param('id')))\n    return c.json(await startPayment(", "const payment = { ...(await visiblePayment(c.get('user'), Number(c.req.param('id')))), amountCents: Number(((await c.req.json()) as { amountCents?: number }).amountCents ?? 0) }\n    return c.json(await startPayment("]],
       /asked the provider for 1 /,
     ],
     ['the Stripe webhook is not checked for a signature', [['app/api/_payments.ts', "if (!verifyStripeSignature(req.headers.get('stripe-signature') ?? '', rawBody, env('STRIPE_WEBHOOK_SECRET'))) return null", '']], /as stripe with (no|a wrong) signature changed/],
@@ -3910,7 +4055,7 @@ async function paymentsSection() {
     ],
     [
       'the page the payer comes back to marks the payment paid',
-      [['app/api/pay.ts', 'export const payRoutes = new Hono()\n', "export const payRoutes = new Hono()\n  .get('/back/:token', rateLimit({ max: 30, windowSec: 60 }), (c) => {\n    const p = paymentByLink(c.req.param('token'))\n    if (c.req.query('status') === 'paid') applyWebhook('stripe', { paymentId: 'back', ref: String(p.id), status: 'paid', amountCents: p.amountCents, currency: p.currency })\n    return c.json({ ok: true })\n  })\n"]],
+      [['app/api/pay.ts', 'export const payRoutes = new Hono()\n', "export const payRoutes = new Hono()\n  .get('/back/:token', rateLimit({ max: 30, windowSec: 60 }), async (c) => {\n    const p = await paymentByLink(c.req.param('token'))\n    if (c.req.query('status') === 'paid') await applyWebhook('stripe', { paymentId: 'back', ref: String(p.id), status: 'paid', amountCents: p.amountCents, currency: p.currency })\n    return c.json({ ok: true })\n  })\n"]],
       /GET \/pay\/back\/:token changed a payment/,
     ],
     ['a parent pays a charge of another family', [['app/api/parent-payments.ts', 'where(and(eq(payments.id, id), mine(account, payments.familyId)))', 'where(eq(payments.id, id))']], /let parent B start a payment/],

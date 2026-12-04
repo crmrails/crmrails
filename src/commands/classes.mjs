@@ -14,6 +14,7 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
+import { awaitHelpers } from '../lib/awaits.mjs'
 import { an, ensureActivity, findTable, lit, localeKeys, singularOf, tr } from './entity.mjs'
 import { addAllow } from './role.mjs'
 import { ensureJobs } from './jobs.mjs'
@@ -418,10 +419,10 @@ function helperFile(N) {
  * The teachers \`user\` stands for: null = every ${words(N.c)} (admins, and the front desk — everyone who teaches nothing).
  * A staff user who teaches${N.repeat ? ' a series or' : ''} ${N.aC} sees and changes only the ${words(N.C)} they teach.
  */
-export function teachesOnly(user: SessionUser): number[] | null {
+export async function teachesOnly(user: SessionUser): Promise<number[] | null> {
   if (user.role === 'admin') return null
   const teaches =
-    db.select({ id: ${C}.id }).from(${C}).where(eq(${C}.${tk}, user.id)).limit(1).get()${N.repeat ? ` ??\n    db.select({ id: ${SER}.id }).from(${SER}).where(eq(${SER}.${tk}, user.id)).limit(1).get()` : ''}
+    (await db.select({ id: ${C}.id }).from(${C}).where(eq(${C}.${tk}, user.id)).limit(1)).length > 0${N.repeat ? ` ||\n    (await db.select({ id: ${SER}.id }).from(${SER}).where(eq(${SER}.${tk}, user.id)).limit(1)).length > 0` : ''}
   return teaches ? [user.id] : null
 }`
       : T?.userKey
@@ -429,19 +430,19 @@ export function teachesOnly(user: SessionUser): number[] | null {
  * The ${words(T.table)} \`user\` is: null = every ${words(N.c)} (admins, and the front desk — everyone no ${words(T.singular)} links to).
  * ${an(words(T.singular)).replace(/^a/, 'A')} whose row links to an account (${T.table}.${T.userKey}) sees and changes only their own ${words(N.C)}.
  */
-export function teachesOnly(user: SessionUser): number[] | null {
+export async function teachesOnly(user: SessionUser): Promise<number[] | null> {
   if (user.role === 'admin') return null
-  const mine = db.select({ id: ${T.table}.id }).from(${T.table}).where(eq(${T.table}.${T.userKey}, user.id)).all()
+  const mine = await db.select({ id: ${T.table}.id }).from(${T.table}).where(eq(${T.table}.${T.userKey}, user.id))
   return mine.length ? mine.map((r) => r.id) : null
 }`
         : `/**
  * Whose ${words(N.C)} \`user\` sees: null = every one. ${T ? `${pascal(words(T.table))} have no link to accounts here` : 'These classes have no teacher'}; with a user:ref:users field on
  * ${T ? T.table : 'a teacher table'}, a teacher would see only their own:
  *   if (user.role === 'admin') return null
- *   const mine = db.select({ id: teachers.id }).from(teachers).where(eq(teachers.userId, user.id)).all()
+ *   const mine = await db.select({ id: teachers.id }).from(teachers).where(eq(teachers.userId, user.id))
  *   return mine.length ? mine.map((r) => r.id) : null
  */
-export function teachesOnly(_user: SessionUser): number[] | null {
+export async function teachesOnly(_user: SessionUser): Promise<number[] | null> {
   return null
 }`
   const filterOf = (col) => (T ? `only ? inArray(${col}.${tk}, only) : undefined` : 'undefined')
@@ -451,7 +452,7 @@ export function teachesOnly(_user: SessionUser): number[] | null {
 // app/api/${N.path}.ts (the public schedule)` : ''}${acc ? `, app/api/${N.accFile}.ts (${acc.k} accounts)` : ''}; tests in app/test/${C}.test.ts. Instants are UTC; dates are local to APP_TZ.
 import { and, asc, count, eq, gt, gte, inArray, lt, ne, type SQL } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
-import { db } from '../db/client'
+import { db, uniqueViolation } from '../db/client'
 import { ${schema.join(', ')} } from '../db/schema'
 import { t } from '../i18n'
 import type { SessionUser } from './_guard'
@@ -477,23 +478,23 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 ${teach}
 
 /** The filter "${words(C)} \`user\` sees" for a query on ${C}${N.repeat ? ` (or ${SER})` : ''}. */
-export function seenBy(user: SessionUser): SQL | undefined {
-  const only = teachesOnly(user)
+export async function seenBy(user: SessionUser): Promise<SQL | undefined> {
+  const only = await teachesOnly(user)
   return ${filterOf(C)}
 }
 ${
   N.repeat
     ? `
-export function seriesSeenBy(user: SessionUser): SQL | undefined {
-  const only = teachesOnly(user)
+export async function seriesSeenBy(user: SessionUser): Promise<SQL | undefined> {
+  const only = await teachesOnly(user)
   return ${filterOf(SER)}
 }
 `
     : ''
 }
 /** The ${words(N.c)} \`id\` if \`user\` sees it; 404 otherwise. */
-export function classFor(user: SessionUser, id: number): Row {
-  const row = db.select().from(${C}).where(and(eq(${C}.id, id), seenBy(user))).get()
+export async function classFor(user: SessionUser, id: number): Promise<Row> {
+  const [row] = await db.select().from(${C}).where(and(eq(${C}.id, id), await seenBy(user)))
   if (!row) notFound('${words(N.c)}')
   return row
 }
@@ -501,24 +502,23 @@ ${
   T
     ? `
 /** 404 unless teacher \`id\` exists; 403 when a teacher gives ${N.aC} to someone else (or to nobody). */
-export function assertTeacher(user: SessionUser, id: number | null | undefined) {
-  if (id != null && !db.select({ id: ${T.table}.id }).from(${T.table}).where(eq(${T.table}.id, id)).get()) notFound('teacher')
-  const only = teachesOnly(user)
+export async function assertTeacher(user: SessionUser, id: number | null | undefined) {
+  if (id != null && !(await db.select({ id: ${T.table}.id }).from(${T.table}).where(eq(${T.table}.id, id))).length) notFound('teacher')
+  const only = await teachesOnly(user)
   if (only && (id == null || !only.includes(id))) throw new HTTPException(403, { message: 'a teacher adds and changes only their own classes' })
 }
 `
     : ''
 }
 /** Enrolled and waitlisted people per ${words(N.c)}. */
-export function countsOf(ids: number[]): Map<number, { enrolled: number; waitlist: number }> {
+export async function countsOf(ids: number[]): Promise<Map<number, { enrolled: number; waitlist: number }>> {
   const out = new Map(ids.map((id) => [id, { enrolled: 0, waitlist: 0 }]))
   if (!ids.length) return out
-  const rows = db
+  const rows = await db
     .select({ id: ${E}.${N.key}, status: ${E}.status, n: count() })
     .from(${E})
     .where(and(inArray(${E}.${N.key}, ids), ne(${E}.status, 'cancelled')))
     .groupBy(${E}.${N.key}, ${E}.status)
-    .all()
   for (const r of rows) {
     const c = out.get(r.id)!
     if (r.status === 'enrolled') c.enrolled = r.n
@@ -528,25 +528,24 @@ export function countsOf(ids: number[]): Map<number, { enrolled: number; waitlis
 }
 
 /** ${an(words(N.c)).replace(/^a/, 'A')} with its local day and times and its counts: enrolled, waitlist, places left. */
-export function withCounts(r: Row, n = countsOf([r.id]).get(r.id)!) {
+export function withCounts(r: Row, n: { enrolled: number; waitlist: number }) {
   return { ...r, date: localDate(r.startsAt), time: localTime(r.startsAt), endTime: localTime(r.endsAt), enrolled: n.enrolled, waitlist: n.waitlist, left: Math.max(0, r.${ck} - n.enrolled) }
 }
 
 /** ${pascal(words(C))} from local day \`from\` to \`to\` (both included) that \`filter\` lets through, with their counts and local times. */
-export function listClasses(from: string, to: string, filter: SQL | undefined = undefined) {
-  const rows = db
+export async function listClasses(from: string, to: string, filter: SQL | undefined = undefined) {
+  const rows = await db
     .select()
     .from(${C})
     .where(and(gte(${C}.startsAt, zonedTime(from, 0)), lt(${C}.startsAt, zonedTime(addDays(to, 1), 0)), filter))
     .orderBy(asc(${C}.startsAt), asc(${C}.id))
-    .all()
-  const counts = countsOf(rows.map((r) => r.id))
+  const counts = await countsOf(rows.map((r) => r.id))
   return rows.map((r) => withCounts(r, counts.get(r.id)!))
 }
 
 /** ${an(words(N.c)).replace(/^a/, 'A')} by id, for whoever already may act on it (the public and account routes); 404 when there is none. */
-export function classOf(id: number): Row {
-  const row = db.select().from(${C}).where(eq(${C}.id, id)).get()
+export async function classOf(id: number): Promise<Row> {
+  const [row] = await db.select().from(${C}).where(eq(${C}.id, id))
   if (!row) notFound('${words(N.c)}')
   return row
 }
@@ -555,10 +554,10 @@ export function classOf(id: number): Row {
  * The ${words(C)} people may still join, from local day \`from\` for DAYS_SHOWN days: not started, not cancelled. Only what a stranger
  * may see — the title, the times, the places left${T?.mode === 'table' ? ` and the ${words(T.singular)}'s ${T.label}` : ''}; never who else has a place.
  */
-export function openClasses(from: string, now = new Date()) {
+export async function openClasses(from: string, now = new Date()) {
   const today = localDate(now)
   const start = from < today ? today : from
-  return listClasses(start, addDays(start, DAYS_SHOWN - 1), eq(${C}.status, 'scheduled'))
+  return (await listClasses(start, addDays(start, DAYS_SHOWN - 1), eq(${C}.status, 'scheduled')))
     .filter((r) => r.startsAt > now)
     .map((r) => ({ id: r.id, title: r.title, startsAt: r.startsAt.toISOString(), date: r.date, time: r.time, endTime: r.endTime, left: r.left, full: r.left === 0, waitlist: WAITLIST${T?.mode === 'table' ? `, ${T.key}: r.${tk}` : ''} }))
 }
@@ -566,132 +565,123 @@ export function openClasses(from: string, now = new Date()) {
 export type PlaceInput = { ${N.key}: number; name: string; email: string | null; phone: string | null; ${acc ? `${acc.recordKey}?: number | null; ` : ''}createdBy: number | null }
 
 /** Enrolled places of ${N.aC}, inside a transaction. */
-function enrolledIn(tx: Tx, id: number): number {
-  return tx.select({ n: count() }).from(${E}).where(and(eq(${E}.${N.key}, id), eq(${E}.status, 'enrolled'))).get()?.n ?? 0
+async function enrolledIn(tx: Tx, id: number): Promise<number> {
+  return (await tx.select({ n: count() }).from(${E}).where(and(eq(${E}.${N.key}, id), eq(${E}.status, 'enrolled'))))[0]?.n ?? 0
 }
 
 /**
- * Takes a place in one IMMEDIATE transaction: the count of places and the write cannot be split by another request or process,
+ * Takes a place in one transaction that takes the write lock first (app/db/client.ts): the count of places and the write cannot
+ * be split by another request, process or server,
  * so two people racing for the last place get it once. A full ${words(N.c)} answers 409${N.waitlist ? ' (WAITLIST: the place goes on the waitlist)' : ''}.
  * One place per person and ${words(N.c)}: 409 when they have one; a cancelled place of theirs comes back. 409 on a started or cancelled ${words(N.c)}.
  */
-export function enroll(input: PlaceInput, now = new Date()): Place {
-  return db.transaction(
-    (tx) => {
-      const row = tx.select().from(${C}).where(eq(${C}.id, input.${N.key})).get()
-      if (!row) notFound('${words(N.c)}')
-      if (row.status === 'cancelled') throw new HTTPException(409, { message: 'this class is cancelled' })
-      if (row.startsAt <= now) throw new HTTPException(409, { message: 'this class has already started' })
-      const email = input.email ? input.email.trim().toLowerCase() : null
-      const same = ${acc ? `input.${acc.recordKey} != null ? eq(${E}.${acc.recordKey}, input.${acc.recordKey}) : ` : ''}email ? eq(${E}.email, email) : undefined
-      const twin = same ? tx.select().from(${E}).where(and(eq(${E}.${N.key}, row.id), same)).get() : undefined
-      if (twin && twin.status !== 'cancelled') throw new HTTPException(409, { message: twin.status === 'waitlist' ? 'already on the waitlist of this class' : 'already has a place in this class' })
-      let status: 'enrolled' | 'waitlist' = 'enrolled'
-      if (enrolledIn(tx, row.id) >= row.${ck}) {
-        if (!WAITLIST) throw new HTTPException(409, { message: 'this class is full' })
-        status = 'waitlist'
-      }
-      const values = { ...input, email, status, attendance: null, startsAt: row.startsAt, tokenHash: null, createdAt: new Date() }
-      try {
-        if (twin) return tx.update(${E}).set(values).where(eq(${E}.id, twin.id)).returning().get()
-        return tx.insert(${E}).values(values).returning().get()
-      } catch (e) {
-        // The unique pair (${N.key}, email${acc ? ` / ${acc.recordKey}` : ''}): the same person once per ${words(N.c)}, whatever the race.
-        if (String(e).includes('UNIQUE')) throw new HTTPException(409, { message: 'already has a place in this class' })
-        throw e
-      }
-    },
-    { behavior: 'immediate' },
-  )
+export async function enroll(input: PlaceInput, now = new Date()): Promise<Place> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(${C}).where(eq(${C}.id, input.${N.key}))
+    if (!row) notFound('${words(N.c)}')
+    if (row.status === 'cancelled') throw new HTTPException(409, { message: 'this class is cancelled' })
+    if (row.startsAt <= now) throw new HTTPException(409, { message: 'this class has already started' })
+    const email = input.email ? input.email.trim().toLowerCase() : null
+    const same = ${acc ? `input.${acc.recordKey} != null ? eq(${E}.${acc.recordKey}, input.${acc.recordKey}) : ` : ''}email ? eq(${E}.email, email) : undefined
+    const [twin] = same ? await tx.select().from(${E}).where(and(eq(${E}.${N.key}, row.id), same)) : []
+    if (twin && twin.status !== 'cancelled') throw new HTTPException(409, { message: twin.status === 'waitlist' ? 'already on the waitlist of this class' : 'already has a place in this class' })
+    let status: 'enrolled' | 'waitlist' = 'enrolled'
+    if ((await enrolledIn(tx, row.id)) >= row.${ck}) {
+      if (!WAITLIST) throw new HTTPException(409, { message: 'this class is full' })
+      status = 'waitlist'
+    }
+    const values = { ...input, email, status, attendance: null, startsAt: row.startsAt, tokenHash: null, createdAt: new Date() }
+    try {
+      const [place] = twin ? await tx.update(${E}).set(values).where(eq(${E}.id, twin.id)).returning() : await tx.insert(${E}).values(values).returning()
+      return place
+    } catch (e) {
+      // The unique pair (${N.key}, email${acc ? ` / ${acc.recordKey}` : ''}): the same person once per ${words(N.c)}, whatever the race.
+      if (uniqueViolation(e)) throw new HTTPException(409, { message: 'already has a place in this class' })
+      throw e
+    }
+  })
 }
 
 /** Moves people up from the waitlist (first come, first served) while places are free; inside a transaction. */
-function fillFromWaitlist(tx: Tx, row: Row): Place[] {
+async function fillFromWaitlist(tx: Tx, row: Row): Promise<Place[]> {
   if (!WAITLIST || row.status === 'cancelled') return []
-  const free = row.${ck} - enrolledIn(tx, row.id)
+  const free = row.${ck} - (await enrolledIn(tx, row.id))
   if (free <= 0) return []
-  const next = tx
+  const next = await tx
     .select()
     .from(${E})
     .where(and(eq(${E}.${N.key}, row.id), eq(${E}.status, 'waitlist')))
     .orderBy(asc(${E}.createdAt), asc(${E}.id))
     .limit(free)
-    .all()
-  for (const p of next) tx.update(${E}).set({ status: 'enrolled' }).where(eq(${E}.id, p.id)).run()
+  for (const p of next) await tx.update(${E}).set({ status: 'enrolled' }).where(eq(${E}.id, p.id))
   return next.map((p) => ({ ...p, status: 'enrolled' as const }))
 }
 
 /**
- * Cancels place \`id\` in one IMMEDIATE transaction${N.waitlist ? '; a freed place goes to the first on the waitlist (they get an e-mail)' : ''}.
+ * Cancels place \`id\` in one transaction${N.waitlist ? '; a freed place goes to the first on the waitlist (they get an e-mail)' : ''}.
  * 409 once the ${words(N.c)} has started. Answers the place and who moved up.
  */
-export function cancelSpot(id: number, now = new Date()): { place: Place; promoted: Place[] } {
-  const done = db.transaction(
-    (tx) => {
-      const place = tx.select().from(${E}).where(eq(${E}.id, id)).get()
-      if (!place) notFound('place')
-      const row = tx.select().from(${C}).where(eq(${C}.id, place.${N.key})).get()
-      if (!row) notFound('${words(N.c)}')
-      if (row.startsAt <= now) throw new HTTPException(409, { message: 'this class has already started' })
-      if (place.status === 'cancelled') return { place, promoted: [] as Place[], row }
-      const cancelled = tx.update(${E}).set({ status: 'cancelled' }).where(eq(${E}.id, id)).returning().get()
-      return { place: cancelled ?? place, promoted: place.status === 'enrolled' ? fillFromWaitlist(tx, row) : [], row }
-    },
-    { behavior: 'immediate' },
-  )
-  for (const p of done.promoted) sendMovedUp(p, done.row)
+export async function cancelSpot(id: number, now = new Date()): Promise<{ place: Place; promoted: Place[] }> {
+  const done = await db.transaction(async (tx) => {
+    const [place] = await tx.select().from(${E}).where(eq(${E}.id, id))
+    if (!place) notFound('place')
+    const [row] = await tx.select().from(${C}).where(eq(${C}.id, place.${N.key}))
+    if (!row) notFound('${words(N.c)}')
+    if (row.startsAt <= now) throw new HTTPException(409, { message: 'this class has already started' })
+    if (place.status === 'cancelled') return { place, promoted: [] as Place[], row }
+    const [cancelled] = await tx.update(${E}).set({ status: 'cancelled' }).where(eq(${E}.id, id)).returning()
+    return { place: cancelled ?? place, promoted: place.status === 'enrolled' ? await fillFromWaitlist(tx, row) : [], row }
+  })
+  for (const p of done.promoted) await sendMovedUp(p, done.row)
   return { place: done.place, promoted: done.promoted }
 }
 
 export type ClassValues = { title: string; startsAt: Date; endsAt: Date; ${ck}: number;${T ? ` ${tk}: number | null;` : ''} note: string | null; status?: 'scheduled' | 'cancelled'${N.repeat ? '; custom?: boolean' : ''} }
 
 /**
- * Adds ${N.aC} (or, with \`id\`, changes that one) in one IMMEDIATE transaction: fewer places than people enrolled answer 409; more
+ * Adds ${N.aC} (or, with \`id\`, changes that one) in one transaction: fewer places than people enrolled answer 409; more
  * places move people up from the waitlist; a new time moves the places' startsAt (reminders follow it).
  */
-export function saveClass(values: ClassValues, id?: number): Row {
+export async function saveClass(values: ClassValues, id?: number): Promise<Row> {
   if (values.endsAt <= values.startsAt) throw new HTTPException(400, { message: 'a class ends after it starts' })
-  const done = db.transaction(
-    (tx) => {
-      if (id === undefined) return { row: tx.insert(${C}).values(values).returning().get(), promoted: [] as Place[] }
-      if (values.${ck} < enrolledIn(tx, id)) throw new HTTPException(409, { message: 'more people are enrolled than these places' })
-      const row = tx.update(${C}).set(values).where(eq(${C}.id, id)).returning().get()
-      if (!row) notFound('${words(N.c)}')
-      tx.update(${E}).set({ startsAt: row.startsAt }).where(eq(${E}.${N.key}, id)).run()
-      return { row, promoted: fillFromWaitlist(tx, row) }
-    },
-    { behavior: 'immediate' },
-  )
-  for (const p of done.promoted) sendMovedUp(p, done.row)
+  const done = await db.transaction(async (tx) => {
+    if (id === undefined) return { row: (await tx.insert(${C}).values(values).returning())[0], promoted: [] as Place[] }
+    if (values.${ck} < (await enrolledIn(tx, id))) throw new HTTPException(409, { message: 'more people are enrolled than these places' })
+    const [row] = await tx.update(${C}).set(values).where(eq(${C}.id, id)).returning()
+    if (!row) notFound('${words(N.c)}')
+    await tx.update(${E}).set({ startsAt: row.startsAt }).where(eq(${E}.${N.key}, id))
+    return { row, promoted: await fillFromWaitlist(tx, row) }
+  })
+  for (const p of done.promoted) await sendMovedUp(p, done.row)
   return done.row
 }
 
 /** Marks attendance of a whole ${words(N.c)} at once: only its enrolled people (404 for any other id); from ATTENDANCE_OPENS_MS before the start on. */
-export function markAttendance(row: Row, marks: { id: number; attendance: 'present' | 'absent' | null }[], now = new Date()) {
+export async function markAttendance(row: Row, marks: { id: number; attendance: 'present' | 'absent' | null }[], now = new Date()) {
   if (row.status === 'cancelled') throw new HTTPException(409, { message: 'this class is cancelled' })
   if (row.startsAt.getTime() - ATTENDANCE_OPENS_MS > now.getTime()) throw new HTTPException(409, { message: 'attendance is marked from one hour before the class' })
-  db.transaction((tx) => {
+  await db.transaction(async (tx) => {
     for (const m of marks) {
-      const done = tx
+      const [done] = await tx
         .update(${E})
         .set({ attendance: m.attendance })
         .where(and(eq(${E}.id, m.id), eq(${E}.${N.key}, row.id), eq(${E}.status, 'enrolled')))
         .returning({ id: ${E}.id })
-        .get()
       if (!done) notFound('enrolled person')
     }
   })
 }
 
 /** People of ${N.aC} for the roster: enrolled first, then the waitlist in its order, then cancelled; no link hashes. */
-export function rosterOf(id: number) {
+export async function rosterOf(id: number) {
   const order = { enrolled: 0, waitlist: 1, cancelled: 2 }
-  return db
-    .select()
-    .from(${E})
-    .where(eq(${E}.${N.key}, id))
-    .orderBy(asc(${E}.createdAt), asc(${E}.id))
-    .all()
+  return (
+    await db
+      .select()
+      .from(${E})
+      .where(eq(${E}.${N.key}, id))
+      .orderBy(asc(${E}.createdAt), asc(${E}.id))
+  )
     .sort((a, b) => order[a.status] - order[b.status])
     .map(shownPlace)
 }
@@ -703,17 +693,17 @@ export function shownPlace(p: Place): Omit<Place, 'tokenHash'> {
 }
 
 /** A new private link to place \`id\` (/#/${N.path ?? '<path>'}/spot/<token>); only the token's hash is stored. */
-export function issueLink(id: number): string {
+export async function issueLink(id: number): Promise<string> {
   const { token, tokenHash } = newToken()
-  db.update(${E}).set({ tokenHash }).where(eq(${E}.id, id)).run()
+  await db.update(${E}).set({ tokenHash }).where(eq(${E}.id, id))
   return appLink(\`/${N.path ?? 'schedule'}/spot/\${token}\`)
 }
 
 /** The place a private link points at, with its ${words(N.c)}; 404 for a token nobody has. */
-export function byLink(token: string) {
-  const place = db.select().from(${E}).where(eq(${E}.tokenHash, hashToken(token))).get()
+export async function byLink(token: string) {
+  const [place] = await db.select().from(${E}).where(eq(${E}.tokenHash, hashToken(token)))
   if (!place) notFound('place')
-  const row = db.select().from(${C}).where(eq(${C}.id, place.${N.key})).get()
+  const [row] = await db.select().from(${C}).where(eq(${C}.id, place.${N.key}))
   if (!row) notFound('${words(N.c)}')
   return { place, row }
 }
@@ -721,17 +711,17 @@ export function byLink(token: string) {
 const whenOf = (row: Row) => \`\${row.title}, \${localDate(row.startsAt)} \${localTime(row.startsAt)}\`
 
 /** The confirmation through the outbox (app/api/_mail.ts): the place or the waitlist, and the cancel link when there is one. */
-export function sendConfirmation(place: Place, row: Row, link: string | null) {
+export async function sendConfirmation(place: Place, row: Row, link: string | null) {
   if (!place.email) return
   const subject = place.status === 'waitlist' ? t('On the waitlist: {what}', { what: whenOf(row) }) : t('Your place: {what}', { what: whenOf(row) })
-  sendMail({ to: place.email, subject, text: [subject, link ? t('To cancel, open this link: {link}', { link }) : ''].filter(Boolean).join('\\n\\n') })
+  await sendMail({ to: place.email, subject, text: [subject, link ? t('To cancel, open this link: {link}', { link }) : ''].filter(Boolean).join('\\n\\n') })
 }
 
 /** Someone moved up from the waitlist: they have a place now. */
-function sendMovedUp(place: Place, row: Row) {
+async function sendMovedUp(place: Place, row: Row) {
   if (!place.email) return
   const subject = t('A place opened: you are in {what}', { what: whenOf(row) })
-  sendMail({ to: place.email, subject, text: subject })
+  await sendMail({ to: place.email, subject, text: subject })
 }
 `)
   if (N.repeat) {
@@ -750,32 +740,28 @@ function datesOf(s: Series, from: string, to: string): string[] {
  * Adds the ${words(C)} of series \`s\` from today up to WEEKS_AHEAD weeks ahead that are not there yet (one per local date; a date
  * already made is never made again, also when its ${words(N.c)} was moved or cancelled). Answers how many it added.
  */
-export function makeSessions(s: Series, now = new Date()): number {
+export async function makeSessions(s: Series, now = new Date()): Promise<number> {
   const today = localDate(now)
   let made = 0
   for (const date of datesOf(s, today, addDays(today, WEEKS_AHEAD * 7))) {
     const startsAt = zonedTime(date, s.startMinutes)
     if (startsAt <= now) continue
-    const added = db
+    const added = await db
       .insert(${C})
       .values({ title: s.title, startsAt, endsAt: new Date(startsAt.getTime() + s.minutes * MINUTE), ${ck}: s.${ck},${T ? ` ${tk}: s.${tk},` : ''} note: s.note, seriesId: s.id, seriesDate: date, createdBy: s.createdBy })
       .onConflictDoNothing()
       .returning({ id: ${C}.id })
-      .all()
     made += added.length
   }
   return made
 }
 
 /** Every series that has not ended makes its next ${words(C)} (the daily job ${N.job}). */
-export function extendSeries(now = new Date()): number {
+export async function extendSeries(now = new Date()): Promise<number> {
   const today = localDate(now)
-  return db
-    .select()
-    .from(${SER})
-    .all()
-    .filter((s) => !s.untilDate || s.untilDate >= today)
-    .reduce((n, s) => n + makeSessions(s, now), 0)
+  let made = 0
+  for (const s of await db.select().from(${SER})) if (!s.untilDate || s.untilDate >= today) made += await makeSessions(s, now)
+  return made
 }
 
 /**
@@ -783,40 +769,36 @@ export function extendSeries(now = new Date()): number {
  * places${T ? ', teacher' : ''} and note; dates after untilDate go (deleted when nobody has a place, cancelled otherwise).
  * 409 when a ${words(N.c)} would get fewer places than people enrolled. Answers how many ${words(C)} changed.
  */
-export function applySeries(s: Series, now = new Date()): number {
-  const changed = db.transaction(
-    (tx) => {
-      const future = tx.select().from(${C}).where(and(eq(${C}.seriesId, s.id), gt(${C}.startsAt, now))).all()
-      let n = 0
-      const promoted: { place: Place; row: Row }[] = []
-      for (const row of future) {
-        const ended = !!s.untilDate && !!row.seriesDate && row.seriesDate > s.untilDate
-        if (ended) {
-          const people = enrolledIn(tx, row.id) + (tx.select({ n: count() }).from(${E}).where(and(eq(${E}.${N.key}, row.id), eq(${E}.status, 'waitlist'))).get()?.n ?? 0)
-          if (people) tx.update(${C}).set({ status: 'cancelled' }).where(eq(${C}.id, row.id)).run()
-          else tx.delete(${C}).where(eq(${C}.id, row.id)).run()
-          n++
-          continue
-        }
-        if (row.custom || !row.seriesDate) continue
-        if (s.${ck} < enrolledIn(tx, row.id)) throw new HTTPException(409, { message: 'more people are enrolled than these places' })
-        const startsAt = zonedTime(row.seriesDate, s.startMinutes)
-        const next = tx
-          .update(${C})
-          .set({ title: s.title, startsAt, endsAt: new Date(startsAt.getTime() + s.minutes * MINUTE), ${ck}: s.${ck},${T ? ` ${tk}: s.${tk},` : ''} note: s.note })
-          .where(eq(${C}.id, row.id))
-          .returning()
-          .get()!
-        tx.update(${E}).set({ startsAt }).where(eq(${E}.${N.key}, row.id)).run()
-        for (const p of fillFromWaitlist(tx, next)) promoted.push({ place: p, row: next })
+export async function applySeries(s: Series, now = new Date()): Promise<number> {
+  const changed = await db.transaction(async (tx) => {
+    const future = await tx.select().from(${C}).where(and(eq(${C}.seriesId, s.id), gt(${C}.startsAt, now)))
+    let n = 0
+    const promoted: { place: Place; row: Row }[] = []
+    for (const row of future) {
+      const ended = !!s.untilDate && !!row.seriesDate && row.seriesDate > s.untilDate
+      if (ended) {
+        const people = (await enrolledIn(tx, row.id)) + ((await tx.select({ n: count() }).from(${E}).where(and(eq(${E}.${N.key}, row.id), eq(${E}.status, 'waitlist'))))[0]?.n ?? 0)
+        if (people) await tx.update(${C}).set({ status: 'cancelled' }).where(eq(${C}.id, row.id))
+        else await tx.delete(${C}).where(eq(${C}.id, row.id))
         n++
+        continue
       }
-      return { n, promoted }
-    },
-    { behavior: 'immediate' },
-  )
-  for (const p of changed.promoted) sendMovedUp(p.place, p.row)
-  makeSessions(s, now)
+      if (row.custom || !row.seriesDate) continue
+      if (s.${ck} < (await enrolledIn(tx, row.id))) throw new HTTPException(409, { message: 'more people are enrolled than these places' })
+      const startsAt = zonedTime(row.seriesDate, s.startMinutes)
+      const [next] = await tx
+        .update(${C})
+        .set({ title: s.title, startsAt, endsAt: new Date(startsAt.getTime() + s.minutes * MINUTE), ${ck}: s.${ck},${T ? ` ${tk}: s.${tk},` : ''} note: s.note })
+        .where(eq(${C}.id, row.id))
+        .returning()
+      await tx.update(${E}).set({ startsAt }).where(eq(${E}.${N.key}, row.id))
+      for (const p of await fillFromWaitlist(tx, next)) promoted.push({ place: p, row: next })
+      n++
+    }
+    return { n, promoted }
+  })
+  for (const p of changed.promoted) await sendMovedUp(p.place, p.row)
+  await makeSessions(s, now)
   return changed.n
 }
 `)
@@ -830,13 +812,13 @@ function staffApi(N) {
   const { T, acc, cap, E, C, SER } = N
   const ck = cap.key
   const tk = T?.key
-  const helpers = ['assertTeacher', 'cancelSpot', 'classFor', 'enroll', 'listClasses', 'withCounts', 'markAttendance', 'rosterOf', 'saveClass', 'seenBy', 'shownPlace', 'teachesOnly', ...(N.repeat ? ['applySeries', 'makeSessions', 'seriesSeenBy'] : []), ...(cap.n ? ['CAPACITY'] : []), ...(N.path ? ['issueLink'] : []), 'sendConfirmation'].filter((h) => T || h !== 'assertTeacher')
+  const helpers = ['assertTeacher', 'cancelSpot', 'classFor', 'countsOf', 'enroll', 'listClasses', 'withCounts', 'markAttendance', 'rosterOf', 'saveClass', 'seenBy', 'shownPlace', 'teachesOnly', ...(N.repeat ? ['applySeries', 'makeSessions', 'seriesSeenBy'] : []), ...(cap.n ? ['CAPACITY'] : []), ...(N.path ? ['issueLink'] : []), 'sendConfirmation'].filter((h) => T || h !== 'assertTeacher')
   const capZ = `z.number().int().min(1).max(100000)${cap.n ? '.optional()' : ''}`
   const teacherList =
     T?.mode === 'users'
-      ? `db.select({ id: users.id, name: users.name }).from(users).orderBy(asc(users.name)).all()`
+      ? `await db.select({ id: users.id, name: users.name }).from(users).orderBy(asc(users.name))`
       : T
-        ? `db.select({ id: ${T.table}.id, name: ${T.table}.${T.label} }).from(${T.table}).orderBy(asc(${T.table}.id)).all()`
+        ? `await db.select({ id: ${T.table}.id, name: ${T.table}.${T.label} }).from(${T.table}).orderBy(asc(${T.table}.id))`
         : null
   const schema = [C, E, N.MARK, N.STATUS, ...(N.repeat ? [SER] : []), ...(T ? [T.table] : [])]
   return `// ${pascal(words(C))}: the staff side, generated by \`crmrails add classes\`. Rules live in app/api/${N.helper}.ts.
@@ -891,109 +873,107 @@ const seriesChange = seriesInput.omit({ weekday: true, from: true }).partial()
 }const summary = (r: { title: string; startsAt: Date }) => \`\${r.title}, \${localDate(r.startsAt)} \${localTime(r.startsAt)}\`
 
 /** The place \`id\` if \`user\` sees its ${words(N.c)}; 404 otherwise. */
-function placeFor(user: Env['Variables']['user'], id: number) {
-  const place = db.select().from(${E}).where(eq(${E}.id, id)).get()
+async function placeFor(user: Env['Variables']['user'], id: number) {
+  const [place] = await db.select().from(${E}).where(eq(${E}.id, id))
   if (!place) notFound('place')
-  classFor(user, place.${N.key})
+  await classFor(user, place.${N.key})
   return place
 }
 
 export const ${N.routes} = new Hono<Env>()
   .use('*', requireUser)
   // ?from=&to= (local dates; this day and the 6 after when left out): the ${words(C)} the user sees, with places taken and left
-  .get('/', query(z.object({ from: date.optional(), to: date.optional() })), (c) => {
+  .get('/', query(z.object({ from: date.optional(), to: date.optional() })), async (c) => {
     const user = c.get('user')
     const q = c.req.valid('query')
     const from = q.from ?? localDate(new Date())
     const to = q.to && q.to >= from && q.to <= addDays(from, 92) ? q.to : addDays(from, 6)
-    return c.json({ from, to, tz: appTz(), mine: teachesOnly(user), ${N.C}: listClasses(from, to, seenBy(user))${teacherList ? `, teachers: ${teacherList}` : ''}${cap.n ? ', capacity: CAPACITY' : ''} })
+    return c.json({ from, to, tz: appTz(), mine: await teachesOnly(user), ${N.C}: await listClasses(from, to, await seenBy(user))${teacherList ? `, teachers: ${teacherList}` : ''}${cap.n ? ', capacity: CAPACITY' : ''} })
   })
   // One ${words(N.c)}: { minutes } is its length; a teacher adds only their own
-  .post('/', body(classInput), (c) => {
+  .post('/', body(classInput), async (c) => {
     const user = c.get('user')
     const data = c.req.valid('json')
-${T ? `    assertTeacher(user, data.${tk} ?? null)\n` : ''}    const row = saveClass({ title: data.title, startsAt: data.startsAt, endsAt: new Date(data.startsAt.getTime() + data.minutes * MINUTE), ${ck}: data.${ck}${cap.n ? ' ?? CAPACITY' : ''},${T ? ` ${tk}: data.${tk} ?? null,` : ''} note: data.note ?? null })
-    logActivity(user, '${N.c}', row.id, 'created', summary(row))
+${T ? `    await assertTeacher(user, data.${tk} ?? null)\n` : ''}    const row = await saveClass({ title: data.title, startsAt: data.startsAt, endsAt: new Date(data.startsAt.getTime() + data.minutes * MINUTE), ${ck}: data.${ck}${cap.n ? ' ?? CAPACITY' : ''},${T ? ` ${tk}: data.${tk} ?? null,` : ''} note: data.note ?? null })
+    await logActivity(user, '${N.c}', row.id, 'created', summary(row))
     return c.json(row)
   })
 ${
   N.repeat
     ? `  // Series the user sees, by weekday and time
-  .get('/series', (c) => {
-    const rows = db.select().from(${SER}).where(seriesSeenBy(c.get('user'))).orderBy(asc(${SER}.weekday), asc(${SER}.startMinutes)).all()
+  .get('/series', async (c) => {
+    const rows = await db.select().from(${SER}).where(await seriesSeenBy(c.get('user'))).orderBy(asc(${SER}.weekday), asc(${SER}.startMinutes))
     return c.json({ series: rows.map((s) => ({ ...s, time: hhmm(s.startMinutes) })) })
   })
   // A weekly series: its ${words(C)} are made WEEKS_AHEAD weeks ahead at once (app/api/${N.helper}.ts)
-  .post('/series', body(seriesInput), (c) => {
+  .post('/series', body(seriesInput), async (c) => {
     const user = c.get('user')
     const data = c.req.valid('json')
-${T ? `    assertTeacher(user, data.${tk} ?? null)\n` : ''}    if (data.until && data.until < data.from) throw new HTTPException(400, { message: 'until: a date on or after from' })
-    const s = db
+${T ? `    await assertTeacher(user, data.${tk} ?? null)\n` : ''}    if (data.until && data.until < data.from) throw new HTTPException(400, { message: 'until: a date on or after from' })
+    const [s] = await db
       .insert(${SER})
       .values({ title: data.title, weekday: data.weekday, startMinutes: minutesOf(data.time), minutes: data.minutes, ${ck}: data.${ck}${cap.n ? ' ?? CAPACITY' : ''},${T ? ` ${tk}: data.${tk} ?? null,` : ''} fromDate: data.from, untilDate: data.until ?? null, note: data.note ?? null, createdBy: user.id })
       .returning()
-      .get()
-    const made = makeSessions(s)
-    logActivity(user, '${N.c} series', s.id, 'created', \`\${s.title}: \${made} ${words(C)}\`)
+    const made = await makeSessions(s)
+    await logActivity(user, '${N.c} series', s.id, 'created', \`\${s.title}: \${made} ${words(C)}\`)
     return c.json({ ...s, time: hhmm(s.startMinutes), made })
   })
   // Change a series: its ${words(C)} not started and not changed on their own follow; { until } ends it
-  .patch('/series/:id', body(seriesChange), (c) => {
+  .patch('/series/:id', body(seriesChange), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
     const data = c.req.valid('json')
     if (!Object.keys(data).length) throw new HTTPException(400, { message: 'nothing to change: send at least one field' })
-    const before = db.select().from(${SER}).where(and(eq(${SER}.id, id), seriesSeenBy(user))).get()
+    const [before] = await db.select().from(${SER}).where(and(eq(${SER}.id, id), await seriesSeenBy(user)))
     if (!before) notFound('series')
-${T ? `    if (data.${tk} !== undefined) assertTeacher(user, data.${tk})\n` : ''}    if (data.until && data.until < before.fromDate) throw new HTTPException(400, { message: 'until: a date on or after from' })
+${T ? `    if (data.${tk} !== undefined) await assertTeacher(user, data.${tk})\n` : ''}    if (data.until && data.until < before.fromDate) throw new HTTPException(400, { message: 'until: a date on or after from' })
     const { time, until, ...rest } = data
-    const s = db
+    const [s] = await db
       .update(${SER})
       .set({ ...rest, ...(time ? { startMinutes: minutesOf(time) } : {}), ...(until !== undefined ? { untilDate: until } : {}) })
       .where(eq(${SER}.id, id))
       .returning()
-      .get()!
-    const changed = applySeries(s)
-    logActivity(user, '${N.c} series', id, 'updated', \`\${s.title}: \${changed} ${words(C)} changed\`)
+    const changed = await applySeries(s)
+    await logActivity(user, '${N.c} series', id, 'updated', \`\${s.title}: \${changed} ${words(C)} changed\`)
     return c.json({ ...s, time: hhmm(s.startMinutes), changed })
   })
   // End a series today: its later ${words(C)} go (cancelled when someone has a place); the past ones stay
-  .delete('/series/:id', (c) => {
+  .delete('/series/:id', async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
-    const before = db.select().from(${SER}).where(and(eq(${SER}.id, id), seriesSeenBy(user))).get()
+    const [before] = await db.select().from(${SER}).where(and(eq(${SER}.id, id), await seriesSeenBy(user)))
     if (!before) notFound('series')
     // Its last date is yesterday (before fromDate for a series that has not begun): from today on nothing is made.
-    const s = db.update(${SER}).set({ untilDate: addDays(localDate(new Date()), -1) }).where(eq(${SER}.id, id)).returning().get()!
-    const changed = applySeries(s)
-    logActivity(user, '${N.c} series', id, 'updated', \`\${s.title}: ended, \${changed} ${words(C)} removed or cancelled\`)
+    const [s] = await db.update(${SER}).set({ untilDate: addDays(localDate(new Date()), -1) }).where(eq(${SER}.id, id)).returning()
+    const changed = await applySeries(s)
+    await logActivity(user, '${N.c} series', id, 'updated', \`\${s.title}: ended, \${changed} ${words(C)} removed or cancelled\`)
     return c.json({ ok: true, changed })
   })
 `
     : ''
 }  // A person's place: cancel it (the first on the waitlist moves up)
-  .post('/enrollments/:id/cancel', (c) => {
+  .post('/enrollments/:id/cancel', async (c) => {
     const user = c.get('user')
-    const place = placeFor(user, Number(c.req.param('id')))
-    const done = cancelSpot(place.id)
-    logActivity(user, '${N.c}', place.${N.key}, 'updated', \`\${place.name}: place cancelled\${done.promoted.length ? \`; moved up: \${done.promoted.map((p) => p.name).join(', ')}\` : ''}\`)
+    const place = await placeFor(user, Number(c.req.param('id')))
+    const done = await cancelSpot(place.id)
+    await logActivity(user, '${N.c}', place.${N.key}, 'updated', \`\${place.name}: place cancelled\${done.promoted.length ? \`; moved up: \${done.promoted.map((p) => p.name).join(', ')}\` : ''}\`)
     return c.json({ place: shownPlace(done.place), promoted: done.promoted.map(shownPlace) })
   })
   // One ${words(N.c)} with its roster (enrolled, waitlist, cancelled; attendance)
-  .get('/:id', (c) => {
-    const row = classFor(c.get('user'), Number(c.req.param('id')))
-    return c.json({ ...withCounts(row), people: rosterOf(row.id)${teacherList ? `, teachers: ${teacherList}` : ''} })
+  .get('/:id', async (c) => {
+    const row = await classFor(c.get('user'), Number(c.req.param('id')))
+    return c.json({ ...withCounts(row, (await countsOf([row.id])).get(row.id)!), people: await rosterOf(row.id)${teacherList ? `, teachers: ${teacherList}` : ''} })
   })
   // Change one ${words(N.c)} (title, startsAt, minutes, ${ck}${T ? `, ${tk}` : ''}, note) or cancel it ({ status: 'cancelled' })${N.repeat ? '; it then keeps its changes when its series changes' : ''}
-  .patch('/:id', body(classChange), (c) => {
+  .patch('/:id', body(classChange), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
     const data = c.req.valid('json')
     if (!Object.keys(data).length) throw new HTTPException(400, { message: 'nothing to change: send at least one field' })
-    const before = classFor(user, id)
-${T ? `    if (data.${tk} !== undefined) assertTeacher(user, data.${tk})\n` : ''}    const startsAt = data.startsAt ?? before.startsAt
+    const before = await classFor(user, id)
+${T ? `    if (data.${tk} !== undefined) await assertTeacher(user, data.${tk})\n` : ''}    const startsAt = data.startsAt ?? before.startsAt
     const minutes = data.minutes ?? Math.round((before.endsAt.getTime() - before.startsAt.getTime()) / MINUTE)
-    const row = saveClass(
+    const row = await saveClass(
       {
         title: data.title ?? before.title,
         startsAt,
@@ -1004,36 +984,36 @@ ${T ? `    if (data.${tk} !== undefined) assertTeacher(user, data.${tk})\n` : ''
       },
       id,
     )
-    logActivity(user, '${N.c}', id, 'updated', summary(row) + (row.status !== before.status ? \` → \${row.status}\` : ''))
+    await logActivity(user, '${N.c}', id, 'updated', summary(row) + (row.status !== before.status ? \` → \${row.status}\` : ''))
     return c.json(row)
   })
   // Only ${N.aC} nobody has a place in${N.repeat ? ' and that is not part of a series (a deleted date of a series would come back): cancel it instead' : ''}
-  .delete('/:id', (c) => {
+  .delete('/:id', async (c) => {
     const user = c.get('user')
-    const row = classFor(user, Number(c.req.param('id')))
-${N.repeat ? `    if (row.seriesId !== null) throw new HTTPException(409, { message: 'this class is part of a series: cancel it instead' })\n` : ''}    if (rosterOf(row.id).some((p) => p.status !== 'cancelled')) throw new HTTPException(409, { message: 'people have places in this class: cancel it instead' })
-    db.delete(${C}).where(eq(${C}.id, row.id)).run()
-    logActivity(user, '${N.c}', row.id, 'deleted', summary(row))
+    const row = await classFor(user, Number(c.req.param('id')))
+${N.repeat ? `    if (row.seriesId !== null) throw new HTTPException(409, { message: 'this class is part of a series: cancel it instead' })\n` : ''}    if ((await rosterOf(row.id)).some((p) => p.status !== 'cancelled')) throw new HTTPException(409, { message: 'people have places in this class: cancel it instead' })
+    await db.delete(${C}).where(eq(${C}.id, row.id))
+    await logActivity(user, '${N.c}', row.id, 'deleted', summary(row))
     return c.json({ ok: true })
   })
   // Staff give someone a place (or a place on the waitlist); 409 when full${N.waitlist ? ' and there is no waitlist' : ''} or they have one
-  .post('/:id/enrollments', body(placeInput), (c) => {
+  .post('/:id/enrollments', body(placeInput), async (c) => {
     const user = c.get('user')
-    const row = classFor(user, Number(c.req.param('id')))
+    const row = await classFor(user, Number(c.req.param('id')))
     const data = c.req.valid('json')
-    const place = enroll({ ${N.key}: row.id, name: data.name, email: data.email || null, phone: data.phone || null, createdBy: user.id })
-    ${N.path ? 'const link = place.email ? issueLink(place.id) : null\n    sendConfirmation(place, row, link)' : 'sendConfirmation(place, row, null)'}
-    logActivity(user, '${N.c}', row.id, 'updated', \`\${place.name}: \${place.status}\`)
+    const place = await enroll({ ${N.key}: row.id, name: data.name, email: data.email || null, phone: data.phone || null, createdBy: user.id })
+    ${N.path ? 'const link = place.email ? await issueLink(place.id) : null\n    await sendConfirmation(place, row, link)' : 'await sendConfirmation(place, row, null)'}
+    await logActivity(user, '${N.c}', row.id, 'updated', \`\${place.name}: \${place.status}\`)
     return c.json(shownPlace(place))
   })
   // Attendance of the whole ${words(N.c)} at once: { marks: [{ id, attendance: 'present' | 'absent' | null }] } for its enrolled people
-  .put('/:id/attendance', body(attendanceInput), (c) => {
+  .put('/:id/attendance', body(attendanceInput), async (c) => {
     const user = c.get('user')
-    const row = classFor(user, Number(c.req.param('id')))
+    const row = await classFor(user, Number(c.req.param('id')))
     const { marks } = c.req.valid('json')
-    markAttendance(row, marks)
-    logActivity(user, '${N.c}', row.id, 'updated', \`attendance: \${marks.filter((m) => m.attendance === 'present').length} present\`)
-    return c.json({ ok: true, people: rosterOf(row.id) })
+    await markAttendance(row, marks)
+    await logActivity(user, '${N.c}', row.id, 'updated', \`attendance: \${marks.filter((m) => m.attendance === 'present').length} present\`)
+    return c.json({ ok: true, people: await rosterOf(row.id) })
   })
 `
 }
@@ -1046,7 +1026,7 @@ function publicApi(N) {
     T?.mode === 'table'
       ? `\n    // Teachers' names only (public-read): who teaches what
     const ids = [...new Set(rows.map((r) => r.${T.key}).filter((id): id is number => id !== null))]
-    const names = ids.length ? db.select({ id: ${T.table}.id, name: ${T.table}.${T.label} }).from(${T.table}).where(inArray(${T.table}.id, ids)).all() : []`
+    const names = ids.length ? await db.select({ id: ${T.table}.id, name: ${T.table}.${T.label} }).from(${T.table}).where(inArray(${T.table}.id, ids)) : []`
       : ''
   return `// crmrails:public — the class schedule /#/${N.path}: ${words(C)} with their times and places left, a form to take a place (name,
 // e-mail, phone), and the private link to cancel it. Generated by \`crmrails add classes\`. Visitors read ${C} (marked crmrails:public-read
@@ -1070,32 +1050,32 @@ const place = z.object({
 })
 
 /** What a person sees of their own place: the ${words(N.c)} and their status, nothing about anyone else. */
-function placeOf({ place, row }: ReturnType<typeof byLink>) {
+function placeOf({ place, row }: Awaited<ReturnType<typeof byLink>>) {
   return { status: place.status, name: place.name, title: row.title, ${N.c}Status: row.status, startsAt: row.startsAt.toISOString(), date: localDate(row.startsAt), time: localTime(row.startsAt), endTime: localTime(row.endsAt) }
 }
 
 export const ${N.publicRouter} = new Hono()
   // ?from=YYYY-MM-DD (today when left out): { from, ${C}: [{ id, title, startsAt, date, time, endTime, left, full, waitlist }] }
-  .get('/', rateLimit({ max: 120, windowSec: 60 }), query(z.object({ from: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional() })), (c) => {
+  .get('/', rateLimit({ max: 120, windowSec: 60 }), query(z.object({ from: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional() })), async (c) => {
     const from = c.req.valid('query').from ?? localDate(new Date())
-    const rows = openClasses(from)${teachers}
+    const rows = await openClasses(from)${teachers}
     return c.json({ from, ${C}: rows${T?.mode === 'table' ? ', teachers: names' : ''} })
   })
-  .post('/', rateLimit({ max: 5, windowSec: 600 }), body(place), (c) => {
+  .post('/', rateLimit({ max: 5, windowSec: 600 }), body(place), async (c) => {
     const { website, name, email, phone, ${N.key} } = c.req.valid('json')
     if (website) return c.json({ ok: true, status: 'enrolled' as 'enrolled' | 'waitlist', link: appLink(\`/${N.path}/spot/\${newToken().token}\`) }) // a bot: the same answer, nothing stored
-    const taken = enroll({ ${N.key}, name, email, phone: phone || null, createdBy: null })
-    const link = issueLink(taken.id)
-    sendConfirmation(taken, classOf(taken.${N.key}), link)
+    const taken = await enroll({ ${N.key}, name, email, phone: phone || null, createdBy: null })
+    const link = await issueLink(taken.id)
+    await sendConfirmation(taken, await classOf(taken.${N.key}), link)
     return c.json({ ok: true, status: taken.status as 'enrolled' | 'waitlist', link })
   })
   // The person's own place, by the private link /#/${N.path}/spot/<token>: see it, cancel it
-  .get('/spot/:token', rateLimit({ max: 60, windowSec: 600 }), (c) => c.json(placeOf(byLink(c.req.param('token')))))
-  .post('/spot/:token/cancel', rateLimit({ max: 10, windowSec: 600 }), (c) => {
-    const found = byLink(c.req.param('token'))
+  .get('/spot/:token', rateLimit({ max: 60, windowSec: 600 }), async (c) => c.json(placeOf(await byLink(c.req.param('token')))))
+  .post('/spot/:token/cancel', rateLimit({ max: 10, windowSec: 600 }), async (c) => {
+    const found = await byLink(c.req.param('token'))
     if (found.place.status === 'cancelled') throw new HTTPException(409, { message: 'this place is already cancelled' })
-    cancelSpot(found.place.id)
-    return c.json(placeOf(byLink(c.req.param('token'))))
+    await cancelSpot(found.place.id)
+    return c.json(placeOf(await byLink(c.req.param('token'))))
   })
 `
 }
@@ -1127,39 +1107,37 @@ const placeFields = { id: ${E}.id, ${N.key}: ${E}.${N.key}, status: ${E}.status,
 export const ${N.accRoutes} = new Hono<AccountEnv>()
   .use('*', requireAccount)
   // The schedule from ?from= (today when left out): titles, times, places left
-  .get('/${C}', query(z.object({ from: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional() })), (c) => {
+  .get('/${C}', query(z.object({ from: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional() })), async (c) => {
     const from = c.req.valid('query').from ?? localDate(new Date())
-    return c.json({ from, ${C}: openClasses(from) })
+    return c.json({ from, ${C}: await openClasses(from) })
   })
   // Their own places, the coming ones first
-  .get('/${E}', (c) => {
-    const rows = db
+  .get('/${E}', async (c) => {
+    const rows = await db
       .select(placeFields)
       .from(${E})
       .innerJoin(${C}, eq(${C}.id, ${E}.${N.key}))
       .where(and(mine(c.get('account'), ${E}.${rk}), gt(${C}.startsAt, new Date(Date.now() - 30 * 86400_000))))
       .orderBy(asc(${C}.startsAt))
-      .all()
     return c.json({ rows: rows.map((r) => ({ ...r, date: localDate(r.startsAt), time: localTime(r.startsAt) })), total: rows.length })
   })
   // A place for the account's own ${words(singularOf(acc.record))}, whatever the body says
-  .post('/${E}', body(z.object({ ${N.key}: z.number().int() })), (c) => {
+  .post('/${E}', body(z.object({ ${N.key}: z.number().int() })), async (c) => {
     const account = c.get('account')
-    const record = db.select({ name: ${acc.record}.${acc.label} }).from(${acc.record}).where(eq(${acc.record}.id, account.${rk})).get()
+    const [record] = await db.select({ name: ${acc.record}.${acc.label} }).from(${acc.record}).where(eq(${acc.record}.id, account.${rk}))
     if (!record) notFound('${words(singularOf(acc.record))}')
-    const place = enroll({ ${N.key}: c.req.valid('json').${N.key}, name: String(record.name ?? account.name), email: account.email, phone: null, ${rk}: account.${rk}, createdBy: null })
-    sendConfirmation(place, classOf(place.${N.key}), null)
+    const place = await enroll({ ${N.key}: c.req.valid('json').${N.key}, name: String(record.name ?? account.name), email: account.email, phone: null, ${rk}: account.${rk}, createdBy: null })
+    await sendConfirmation(place, await classOf(place.${N.key}), null)
     return c.json({ id: place.id, ${N.key}: place.${N.key}, status: place.status })
   })
-  .post('/${E}/:id/cancel', (c) => {
-    const place = db
+  .post('/${E}/:id/cancel', async (c) => {
+    const [place] = await db
       .select({ id: ${E}.id, status: ${E}.status })
       .from(${E})
       .where(and(eq(${E}.id, Number(c.req.param('id'))), mine(c.get('account'), ${E}.${rk})))
-      .get()
     if (!place) notFound('place')
     if (place.status === 'cancelled') throw new HTTPException(409, { message: 'this place is already cancelled' })
-    const done = cancelSpot(place.id)
+    const done = await cancelSpot(place.id)
     return c.json({ id: done.place.id, status: done.place.status })
   })
 `
@@ -1179,7 +1157,7 @@ export const ${N.job}: Job = {
   at: '03:00',
   startsAt: new Date('2020-01-01T00:00:00.000Z'),
   async run({ now }) {
-    extendSeries(now)
+    await extendSeries(now)
   },
 }
 `
@@ -1199,20 +1177,20 @@ import { addDays, localDate, weekday } from '../api/_zone'
 test('${N.job} adds the next weeks of a series once, also when it runs again', async () => {
   const now = new Date()
   const today = localDate(now)
-  const s = db
+  const [s] = await db
     .insert(${SER})
     .values({ title: 'Job series', weekday: weekday(addDays(today, 2)), startMinutes: 10 * 60, minutes: 60, ${cap.key}: 5,${T ? ` ${T.key}: null,` : ''} fromDate: today })
     .returning()
-    .get()
-  const sessions = () => db.select().from(${C}).where(and(eq(${C}.seriesId, s.id))).all()
-  expect(sessions()).toHaveLength(0)
+  const sessions = () => db.select().from(${C}).where(and(eq(${C}.seriesId, s.id)))
+  expect(await sessions()).toHaveLength(0)
   await runJobs([${N.job}], now)
-  const made = sessions().length
+  const made = (await sessions()).length
   expect(made).toBeGreaterThanOrEqual(8)
   await runJobs([${N.job}], new Date(now.getTime() + 1000))
   await runJobs([${N.job}], new Date(now.getTime() + 2 * 86400_000))
-  expect(sessions().length).toBeLessThanOrEqual(made + 1)
-  expect(new Set(sessions().map((r) => r.seriesDate)).size).toBe(sessions().length)
+  const after = await sessions()
+  expect(after.length).toBeLessThanOrEqual(made + 1)
+  expect(new Set(after.map((r) => r.seriesDate)).size).toBe(after.length)
 })
 `
 }
@@ -1252,8 +1230,8 @@ async function newClass(days: number, places: number${T ? ', teacher: number | n
   expect(res.status).toBe(200)
   return { admin, id: res.body.id as number }
 }
-const placesOf = (id: number) => db.select().from(${E}).where(eq(${E}.${N.key}, id)).all()
-const join = (id: number, who = person()) => as('manager').request('POST', \`/${C}/\${id}/enrollments\`, who)
+const placesOf = (id: number) => db.select().from(${E}).where(eq(${E}.${N.key}, id))
+const join = async (id: number, who = person()) => (await as('manager')).request('POST', \`/${C}/\${id}/enrollments\`, who)
 `)
   L.push(`test('places: two people race for the last place: one gets it, the other ${N.waitlist ? 'goes on the waitlist' : 'gets 409'}; nobody gets two', async () => {
   const k = await newClass(3, 2)
@@ -1282,7 +1260,7 @@ test('one place per person and ${words(N.c)}: the same e-mail again is 409; afte
 test('nobody joins or leaves ${N.aC} that has started or is cancelled', async () => {
   const k = await newClass(5, 5)
   const taken = await join(k.id)
-  db.update(${C}).set({ startsAt: new Date(Date.now() - 60_000) }).where(eq(${C}.id, k.id)).run()
+  await db.update(${C}).set({ startsAt: new Date(Date.now() - 60_000) }).where(eq(${C}.id, k.id))
   expect((await join(k.id)).status).toBe(409)
   expect((await as('manager').request('POST', \`/${C}/enrollments/\${taken.body.id}/cancel\`)).status).toBe(409)
   const other = await newClass(5, 5)
@@ -1299,7 +1277,7 @@ test('fewer places than people enrolled is refused; ${N.waitlist ? 'more places 
   expect((await k.admin.request('PATCH', \`/${C}/\${k.id}\`, { ${ck}: 2 })).status).toBe(200)
   expect(placesOf(k.id).find((p) => p.id === waiting.body.id)?.status).toBe('enrolled')
   // The waitlist e-mail, then "a place opened"
-  expect(db.select().from(mailOutbox).where(eq(mailOutbox.to, waiting.body.email)).all()).toHaveLength(2)` : `expect((await join(k.id)).status).toBe(409)
+  expect(await db.select().from(mailOutbox).where(eq(mailOutbox.to, waiting.body.email))).toHaveLength(2)` : `expect((await join(k.id)).status).toBe(409)
   expect((await k.admin.request('PATCH', \`/${C}/\${k.id}\`, { ${ck}: 2 })).status).toBe(200)
   expect((await join(k.id)).status).toBe(200)`}
   await join(k.id)
@@ -1316,7 +1294,7 @@ test('attendance: the whole ${words(N.c)} at once, enrolled people only, from an
     { id: b.id, attendance: 'absent' },
   ]
   expect((await k.admin.request('PUT', \`/${C}/\${k.id}/attendance\`, { marks })).status).toBe(409)
-  db.update(${C}).set({ startsAt: new Date(Date.now() + 30 * 60_000) }).where(eq(${C}.id, k.id)).run()
+  await db.update(${C}).set({ startsAt: new Date(Date.now() + 30 * 60_000) }).where(eq(${C}.id, k.id))
   const done = await k.admin.request('PUT', \`/${C}/\${k.id}/attendance\`, { marks })
   expect(done.status).toBe(200)
   expect(placesOf(k.id).map((p) => p.attendance).sort()).toEqual(['absent', 'present'])
@@ -1340,7 +1318,7 @@ test('attendance: the whole ${words(N.c)} at once, enrolled people only, from an
   expect(now.find((p) => p.id === second.id)?.status).toBe('enrolled')
   expect(now.find((p) => p.id === third.id)?.status).toBe('waitlist')
   // The waitlist e-mail, then "a place opened"
-  expect(db.select().from(mailOutbox).where(eq(mailOutbox.to, second.email)).all()).toHaveLength(2)
+  expect(await db.select().from(mailOutbox).where(eq(mailOutbox.to, second.email))).toHaveLength(2)
 })
 `)
   }
@@ -1415,7 +1393,7 @@ test('public: a bot that fills the hidden field gets ok and takes nothing; one a
   const made = await admin.request('POST', '/${C}/series', { title: 'Weekly', weekday: 2, time: '18:00', minutes: 60, ${ck}: 4, from: later(0) })
   expect(made.status).toBe(200)
   expect(made.body.made).toBeGreaterThanOrEqual(8)
-  const rows = () => db.select().from(${C}).where(eq(${C}.seriesId, made.body.id)).all().sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+  const rows = async () => (await db.select().from(${C}).where(eq(${C}.seriesId, made.body.id))).sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
   const [first, second] = rows()
   expect(first.endsAt.getTime() - first.startsAt.getTime()).toBe(60 * 60_000)
   expect((await admin.request('PATCH', \`/${C}/\${first.id}\`, { title: 'Special', ${ck}: 9 })).status).toBe(200)
@@ -1434,11 +1412,11 @@ test('public: a bot that fills the hidden field gets ok and takes nothing; one a
   if (acc) {
     L.push(`test('${acc.k} accounts take places for their own ${words(singularOf(acc.record))} only, whatever the body says', async () => {
   // Two ${acc.k} accounts, signed in with a session row each (app/test/${acc.k}-accounts.test.ts tests the sign-in itself).
-  const account = (n: number) => {
+  const account = async (n: number) => {
     const record = seed(${acc.record})
-    const row = db.insert(${acc.k}Accounts).values({ ${acc.recordKey}: record.id, email: \`${acc.k}-\${n}-\${crypto.randomUUID().slice(0, 6)}@example.test\`, name: \`Account \${n}\`, passwordHash: 'x' }).returning().get()
+    const [row] = await db.insert(${acc.k}Accounts).values({ ${acc.recordKey}: record.id, email: \`${acc.k}-\${n}-\${crypto.randomUUID().slice(0, 6)}@example.test\`, name: \`Account \${n}\`, passwordHash: 'x' }).returning()
     const sid = crypto.randomUUID()
-    db.insert(${acc.k}Sessions).values({ id: sid, accountId: row.id, expiresAt: new Date(Date.now() + 86400_000) }).run()
+    await db.insert(${acc.k}Sessions).values({ id: sid, accountId: row.id, expiresAt: new Date(Date.now() + 86400_000) })
     const send = async (method: string, path: string, json?: unknown) => {
       const res = await api.request(\`/api/${N.accFile}\${path}\`, { method, headers: { 'content-type': 'application/json', cookie: \`\${COOKIE}=\${sid}\` }, body: json === undefined ? undefined : JSON.stringify(json) }, { ip: \`account-\${n}\` })
       return { status: res.status, body: await res.json() }
@@ -1446,8 +1424,8 @@ test('public: a bot that fills the hidden field gets ok and takes nothing; one a
     return { record, send }
   }
   const k = await newClass(11, 5)
-  const one = account(1)
-  const two = account(2)
+  const one = await account(1)
+  const two = await account(2)
   const schedule = await one.send('GET', \`/${C}?from=\${later(11)}\`)
   expect(schedule.body.${C}.some((r: { id: number }) => r.id === k.id)).toBe(true)
   const mine = await one.send('POST', '/${E}', { ${N.key}: k.id, ${acc.recordKey}: two.record.id })
@@ -1462,7 +1440,7 @@ test('public: a bot that fills the hidden field gets ok and takes nothing; one a
 })
 `)
   }
-  return L.join('\n')
+  return awaitHelpers(L.join('\n'), ['as', 'seed', 'newOrg', 'placesOf', 'rows'])
 }
 
 // ---------------------------------------------------------------------------- Russian texts

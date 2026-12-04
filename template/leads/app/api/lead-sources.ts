@@ -13,13 +13,13 @@ const tables = {
   // crmrails:lead-tables
 }
 
-export const leadSourceRoutes = new Hono<Env>().use('*', requireUser).get('/:entity/:id', (c) => {
+export const leadSourceRoutes = new Hono<Env>().use('*', requireUser).get('/:entity/:id', async (c) => {
   const entity = c.req.param('entity')
   const id = Number(c.req.param('id'))
   const table = Object.entries(tables).find(([name]) => name === entity)?.[1]
   if (!table || !Number.isInteger(id)) throw new HTTPException(404, { message: 'record not found' })
-  assertVisible(c.get('user'), table, id, 'record')
-  const row = db
+  await assertVisible(c.get('user'), table, id, 'record')
+  const [row] = await db
     .select({
       via: leadSources.via,
       utmSource: leadSources.utmSource,
@@ -34,6 +34,6 @@ export const leadSourceRoutes = new Hono<Env>().use('*', requireUser).get('/:ent
     .from(leadSources)
     .where(and(eq(leadSources.entity, entity), eq(leadSources.rowId, id)))
     .orderBy(desc(leadSources.id))
-    .get()
+    .limit(1)
   return c.json({ source: row ?? null })
 })

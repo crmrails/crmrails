@@ -481,18 +481,27 @@ async function* apiPages(client: Client, cfg: Json, ent: Json, start: Position |
 
 async function main() {
   const client = await import(join(root, 'app', 'db', 'client.ts'))
-  client.runMigrations()
+  try {
+    await client.runMigrations()
+    // SQLite: the running app may hold the write lock for a moment; wait for it instead of failing.
+    client.sqlite?.exec('PRAGMA busy_timeout = 5000')
+    return await importRows(client)
+  } finally {
+    await client.closeDb?.()
+  }
+}
+
+async function importRows(client: Json) {
   const db = client.db
-  const sqlite = db.$client
-  sqlite.exec('PRAGMA busy_timeout = 5000')
   const schema = await import(join(root, 'app', 'db', 'schema.ts'))
   const orm = await import(Bun.resolveSync('drizzle-orm', root + '/'))
-  const core = await import(Bun.resolveSync('drizzle-orm/sqlite-core', root + '/'))
+  const pg = !client.sqlite
+  const core = await import(Bun.resolveSync(pg ? 'drizzle-orm/pg-core' : 'drizzle-orm/sqlite-core', root + '/'))
   const { and, eq, asc, getTableColumns, getTableName, is } = orm
 
   const tables = new Map<string, Json>()
   for (const [name, v] of Object.entries(schema)) {
-    if (!is(v, core.SQLiteTable)) continue
+    if (!is(v, pg ? core.PgTable : core.SQLiteTable)) continue
     tables.set(name, v)
     tables.set(getTableName(v), v)
   }
@@ -519,7 +528,7 @@ async function main() {
     if (!cols.orgId) throw new Fatal(`table ${opts.entity} has no orgId column; in an app with organizations every imported table needs one`)
     if (!opts.org && !opts.owner) throw new Fatal('this app has organizations: pass --org <slug> (the code shown under the menu) or --owner <email>')
     if (opts.org) {
-      const org = db.select().from(schema.organizations).where(eq(schema.organizations.slug, opts.org)).get()
+      const [org] = await db.select().from(schema.organizations).where(eq(schema.organizations.slug, opts.org))
       if (!org) throw new Fatal(`no organization with the code ${opts.org}`)
       orgId = org.id
     }
@@ -527,9 +536,9 @@ async function main() {
   const sameOrg = (column: Json) => (orgId === null ? undefined : eq(column, orgId))
   let ownerId: number | null = null
   if (ownerKey || tenant) {
-    const u = opts.owner
-      ? db.select().from(users).where(and(eq(users.email, opts.owner.toLowerCase()), tenant ? sameOrg(users.orgId) : undefined)).get()
-      : db.select().from(users).where(and(eq(users.role, 'admin'), tenant ? sameOrg(users.orgId) : undefined)).orderBy(asc(users.id)).get()
+    const [u] = opts.owner
+      ? await db.select().from(users).where(and(eq(users.email, opts.owner.toLowerCase()), tenant ? sameOrg(users.orgId) : undefined))
+      : await db.select().from(users).where(and(eq(users.role, 'admin'), tenant ? sameOrg(users.orgId) : undefined)).orderBy(asc(users.id)).limit(1)
     if (!u) throw new Fatal(opts.owner ? `no user with e-mail ${opts.owner}${opts.org ? ` in organization ${opts.org}` : ''}` : 'there are no users yet: start the app (bun run dev), create the first account, then import')
     ownerId = u.id
     if (tenant) orgId = u.orgId
@@ -545,7 +554,7 @@ async function main() {
   if (ent.forEach) {
     if (fileSource) throw new Fatal('"forEach" is for APIs; a file already has every row')
     const { table: pt } = tableOf(ent.forEach)
-    parents = db.select({ ext: pt.externalId }).from(pt).where(and(eq(pt.externalSource, source), inOrg(pt))).orderBy(asc(pt.id)).all().map((r: Json) => String(r.ext))
+    parents = (await db.select({ ext: pt.externalId }).from(pt).where(and(eq(pt.externalSource, source), inOrg(pt))).orderBy(asc(pt.id))).map((r: Json) => String(r.ext))
     if (!parents.length) throw new Fatal(`no ${ent.forEach} imported from ${source} yet: import ${ent.forEach} first, then ${opts.entity}`)
   }
   const pages = fileSource ? filePages(cfg, opts.state?.next ?? null) : apiPages(api!, cfg, ent, opts.state?.next ?? null, parents)
@@ -608,19 +617,19 @@ async function main() {
     }
   }
   const appUsers = new Map<string, number | null>()
-  const appUser = (email: string) => {
+  const appUser = async (email: string) => {
     const e = email.trim().toLowerCase()
-    if (!appUsers.has(e)) appUsers.set(e, db.select({ id: users.id }).from(users).where(and(eq(users.email, e), tenant ? sameOrg(users.orgId) : undefined)).get()?.id ?? null)
+    if (!appUsers.has(e)) appUsers.set(e, (await db.select({ id: users.id }).from(users).where(and(eq(users.email, e), tenant ? sameOrg(users.orgId) : undefined)))[0]?.id ?? null)
     return appUsers.get(e)!
   }
-  function ownerOf(raw: Json): { id: number } | { miss: { source: string; email?: string; reason: string } } {
+  async function ownerOf(raw: Json): Promise<{ id: number } | { miss: { source: string; email?: string; reason: string } }> {
     const { users: map, usersFrom, ...spec } = ownerSpec
     const v = valueOf(raw, spec, ownerKey!)
     if (v === undefined || v === null || v === '') return { miss: { source: '(empty)', reason: `no value at "${spec.path}"` } }
     const key = String(v)
     const email = map === 'email' ? key : isObjectLike(map) && key in map ? map[key] : sourceEmails?.get(key)
     if (!email) return { miss: { source: key, reason: isObjectLike(map) && !sourceEmails ? 'not in "users"' : 'no e-mail for this user in the source' } }
-    const id = appUser(email)
+    const id = await appUser(email)
     return id ? { id } : { miss: { source: key, email, reason: 'no user with this e-mail in the app: add the user, then import again' } }
   }
   function noteMiss(m: { source: string; email?: string; reason: string }) {
@@ -632,13 +641,13 @@ async function main() {
   const appConfig = existsSync(join(root, 'crmrails.json')) ? JSON.parse(readFileSync(join(root, 'crmrails.json'), 'utf8')) : {}
   const ownerFromKey: string | null = !ownerSpec && ownerKey === 'ownerId' ? (appConfig.entities?.[opts.entity]?.ownerFrom ?? null) : null
   const linkOwners = new Map<string, number | null>()
-  function linkedOwner(id: number): number | null {
+  async function linkedOwner(id: number): Promise<number | null> {
     const spec: Json = ent.fields?.[ownerFromKey!]
     if (!isObjectLike(spec) || !spec.ref) return null
     const k = `${spec.ref}\u0000${id}`
     if (!linkOwners.has(k)) {
       const { table: t, cols: c } = tableOf(spec.ref)
-      linkOwners.set(k, c.ownerId ? (db.select({ o: t.ownerId }).from(t).where(eq(t.id, id)).get()?.o ?? null) : null)
+      linkOwners.set(k, c.ownerId ? ((await db.select({ o: t.ownerId }).from(t).where(eq(t.id, id)))[0]?.o ?? null) : null)
     }
     return linkOwners.get(k)!
   }
@@ -647,13 +656,13 @@ async function main() {
   const seenOpening = new Set<string>()
 
   const refCache = new Map<string, number | null>()
-  function refId(spec: Json, value: Json, field: string): number | null {
+  async function refId(spec: Json, value: Json, field: string): Promise<number | null> {
     if (value === undefined || value === null || value === '') return null
     const src = spec.source ?? source
     const k = `${spec.ref}\u0000${src}\u0000${value}`
     if (!refCache.has(k)) {
       const { table: t } = tableOf(spec.ref)
-      refCache.set(k, db.select({ id: t.id }).from(t).where(and(eq(t.externalSource, src), eq(t.externalId, String(value)), inOrg(t))).get()?.id ?? null)
+      refCache.set(k, (await db.select({ id: t.id }).from(t).where(and(eq(t.externalSource, src), eq(t.externalId, String(value)), inOrg(t))))[0]?.id ?? null)
     }
     const id = refCache.get(k)
     if (id == null) throw new Error(`${field}: ${spec.ref} with external id ${value} (source ${src}) is not imported; import ${spec.ref} first`)
@@ -667,7 +676,7 @@ async function main() {
 
   /** One source row → created | updated | unchanged; throws with the reason to reject it. */
   type Owner = { by: 'mapped' | 'fallback' | 'fromLink'; miss?: { source: string; email?: string; reason: string } } | null
-  function upsert(raw: Json): { result: keyof Counts; ext: string; owner: Owner } {
+  async function upsert(raw: Json): Promise<{ result: keyof Counts; ext: string; owner: Owner }> {
     // "id" is a path, or a template when one id is not unique ("{item}/{store}").
     const extRaw = idPath!.includes('{') ? valueOf(raw, { template: idPath! }, 'id') : get(raw, idPath!)
     if (extRaw === undefined || extRaw === null || extRaw === '') throw Object.assign(new Error(`no id at "${idPath}"`), { ext: null })
@@ -678,31 +687,31 @@ async function main() {
       for (const [key, spec] of Object.entries(fields!)) {
         if (key === ownerKey && ownerSpec) continue
         const v = valueOf(raw, spec, key)
-        values[key] = typeof spec === 'object' && spec.ref ? refId(spec, v, key) : coerce(key, v)
+        values[key] = typeof spec === 'object' && spec.ref ? await refId(spec, v, key) : coerce(key, v)
       }
       let owner: Owner = null
       let rowOwner = ownerId
       if (ownerSpec) {
-        const o = ownerOf(raw)
+        const o = await ownerOf(raw)
         if ('id' in o) {
           rowOwner = o.id
           owner = { by: 'mapped' }
         } else owner = { by: 'fallback', miss: o.miss }
       } else if (ownerFromKey && typeof values[ownerFromKey] === 'number') {
-        const o = linkedOwner(values[ownerFromKey])
+        const o = await linkedOwner(values[ownerFromKey])
         if (o !== null) {
           rowOwner = o
           owner = { by: 'fromLink' }
         }
       }
-      const existing = db.select().from(table).where(and(eq(cols.externalSource, source), eq(cols.externalId, ext), inOrg(table))).get()
+      const [existing] = await db.select().from(table).where(and(eq(cols.externalSource, source), eq(cols.externalId, ext), inOrg(table)))
       if (existing) {
         const changes: Record<string, Json> = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== undefined && !same(existing[k], v)))
         // A mapped owner follows the source; a fallback never takes a row from the owner it has.
         if (ownerKey && (owner?.by === 'mapped' || (owner?.by === 'fromLink' && ownerFromKey! in changes)) && existing[ownerKey] !== rowOwner) changes[ownerKey] = rowOwner
         if (!Object.keys(changes).length) return { result: 'unchanged', ext, owner }
         for (const [k, v] of Object.entries(changes)) if (v === null && cols[k].notNull) throw new Error(`${k} is required but empty in the source`)
-        db.update(table).set(changes).where(eq(cols.id, existing.id)).run()
+        await db.update(table).set(changes).where(eq(cols.id, existing.id))
         return { result: 'updated', ext, owner }
       }
       for (const [key, col] of Object.entries<Json>(cols)) {
@@ -714,7 +723,7 @@ async function main() {
       row.externalId = ext
       if (ownerKey) row[ownerKey] = rowOwner
       if (orgId !== null) row.orgId = orgId
-      db.insert(table).values(row).run()
+      await db.insert(table).values(row)
       if (opts.dryRun && dryCreated.has(ext)) return { result: 'updated', ext, owner }
       if (opts.dryRun) dryCreated.add(ext)
       return { result: 'created', ext, owner }
@@ -736,31 +745,30 @@ async function main() {
         checked = true
       }
       const before = { ...counts }
-      sqlite.exec('BEGIN IMMEDIATE')
+      // One transaction per page (rolled back at the end of a dry run); each row in a savepoint of its own, so a refused
+      // row is undone alone. Queries on db inside it belong to it (app/db/client.ts).
+      const dryRun = new Error('dry run')
       try {
-        page.rows.forEach((raw, i) => {
-          sqlite.exec('SAVEPOINT row')
-          try {
-            const r = upsert(raw)
-            counts[r.result]++
-            if (opening) seenOpening.add(r.ext)
-            if (r.owner) owners[r.owner.by]++
-            if (r.owner?.miss) noteMiss(r.owner.miss)
-            sqlite.exec('RELEASE row')
-          } catch (e) {
-            sqlite.exec('ROLLBACK TO row')
-            sqlite.exec('RELEASE row')
-            if (e instanceof Fatal) throw e
-            counts.rejected++
-            const cause = (e as { cause?: Error }).cause?.message
-            const reason = (cause ?? (e as Error).message).replace(/^Failed query: [\s\S]*?params: [^\n]*\n?/, '').split('\n')[0].slice(0, 300)
-            if (rejects.length < MAX_REJECTS) rejects.push({ externalId: (e as { ext?: string }).ext ?? null, at: page.firstRow ? `row ${page.firstRow + i}` : `${page.label}, item ${i + 1}`, reason })
+        await db.transaction(async (tx: Json) => {
+          for (const [i, raw] of page.rows.entries()) {
+            try {
+              const r = await tx.transaction(() => upsert(raw))
+              counts[r.result]++
+              if (opening) seenOpening.add(r.ext)
+              if (r.owner) owners[r.owner.by]++
+              if (r.owner?.miss) noteMiss(r.owner.miss)
+            } catch (e) {
+              if (e instanceof Fatal) throw e
+              counts.rejected++
+              const cause = (e as { cause?: Error }).cause?.message
+              const reason = (cause ?? (e as Error).message).replace(/^Failed query: [\s\S]*?params: [^\n]*\n?/, '').split('\n')[0].slice(0, 300)
+              if (rejects.length < MAX_REJECTS) rejects.push({ externalId: (e as { ext?: string }).ext ?? null, at: page.firstRow ? `row ${page.firstRow + i}` : `${page.label}, item ${i + 1}`, reason })
+            }
           }
+          if (opts.dryRun) throw dryRun
         })
-        sqlite.exec(opts.dryRun ? 'ROLLBACK' : 'COMMIT')
       } catch (e) {
-        if (sqlite.inTransaction) sqlite.exec('ROLLBACK')
-        throw e
+        if (e !== dryRun) throw e
       }
       stats.pages++
       if (!opts.dryRun) {
@@ -774,16 +782,16 @@ async function main() {
     }
   } catch (e) {
     if (!(e instanceof Fatal) && !(e instanceof TypeError) && !(e instanceof SyntaxError)) throw e
-    return finish({ ok: false, error: (e as Error).message, stoppedAt: current }, counts, rejects, from, source, resumedFrom, ignored, extra())
+    return finish({ ok: false, error: (e as Error).message, stoppedAt: current }, counts, rejects, from, source, resumedFrom, ignored, await extra())
   }
   if (!opts.dryRun) rmSync(opts.statePath, { force: true })
-  return finish({ ok: true }, counts, rejects, from, source, resumedFrom, ignored, extra())
+  return finish({ ok: true }, counts, rejects, from, source, resumedFrom, ignored, await extra())
 
   /** What the report says about owners and opening rows. */
-  function extra(): Record<string, unknown> {
+  async function extra(): Promise<Record<string, unknown>> {
     const out: Record<string, unknown> = {}
     if (ownerSpec) {
-      const fallbackTo = ownerId === null ? null : db.select({ email: users.email }).from(users).where(eq(users.id, ownerId)).get()?.email
+      const fallbackTo = ownerId === null ? null : (await db.select({ email: users.email }).from(users).where(eq(users.id, ownerId)))[0]?.email
       out.owners = { mapped: owners.mapped, fallback: owners.fallback, ...(owners.fallback ? { fallbackTo } : {}), unmapped: owners.unmapped }
     } else if (owners.fromLink) out.owners = { fromLink: owners.fromLink }
     if (opening) out.opening = true

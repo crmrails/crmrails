@@ -18,9 +18,9 @@ const input = z.object({
 export const dealRoutes = new Hono<Env>()
   .use('*', requireUser)
   // ?contactId= / ?companyId= — deals of one contact or company (record pages).
-  .get('/', query(z.object({ contactId: z.coerce.number().int().optional(), companyId: z.coerce.number().int().optional() })), (c) => {
+  .get('/', query(z.object({ contactId: z.coerce.number().int().optional(), companyId: z.coerce.number().int().optional() })), async (c) => {
     const { contactId, companyId } = c.req.valid('query')
-    const rows = db
+    const rows = await db
       .select({ ...getTableColumns(deals), contactName: contacts.name, companyName: companies.name })
       .from(deals)
       .leftJoin(contacts, eq(contacts.id, deals.contactId))
@@ -33,41 +33,39 @@ export const dealRoutes = new Hono<Env>()
         ),
       )
       .orderBy(desc(deals.updatedAt))
-      .all()
     return c.json(rows)
   })
-  .post('/', body(input), (c) => {
+  .post('/', body(input), async (c) => {
     const user = c.get('user')
     const data = c.req.valid('json')
-    assertContact(user, data.contactId)
-    assertCompany(user, data.companyId)
-    const row = db.insert(deals).values({ ...data, ownerId: user.id }).returning().get()
-    logActivity(user, 'deal', row.id, 'created', row.title)
+    await assertContact(user, data.contactId)
+    await assertCompany(user, data.companyId)
+    const [row] = await db.insert(deals).values({ ...data, ownerId: user.id }).returning()
+    await logActivity(user, 'deal', row.id, 'created', row.title)
     return c.json(row)
   })
   // An empty body answers 400; drizzle cannot update a row with no columns.
-  .patch('/:id', body(input.partial().refine((d) => Object.keys(d).length > 0, 'nothing to change: send at least one field')), (c) => {
+  .patch('/:id', body(input.partial().refine((d) => Object.keys(d).length > 0, 'nothing to change: send at least one field')), async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
     const data = c.req.valid('json')
-    assertContact(user, data.contactId)
-    assertCompany(user, data.companyId)
-    const before = db.select({ stage: deals.stage }).from(deals).where(and(eq(deals.id, id), visibleTo(user, deals.ownerId))).get()
+    await assertContact(user, data.contactId)
+    await assertCompany(user, data.companyId)
+    const [before] = await db.select({ stage: deals.stage }).from(deals).where(and(eq(deals.id, id), visibleTo(user, deals.ownerId)))
     if (!before) notFound('deal')
-    const row = db.update(deals).set(data).where(eq(deals.id, id)).returning().get()
+    const [row] = await db.update(deals).set(data).where(eq(deals.id, id)).returning()
     const moved = data.stage && data.stage !== before.stage ? ` → ${data.stage}` : ''
-    logActivity(user, 'deal', id, 'updated', `${row.title}${moved}`)
+    await logActivity(user, 'deal', id, 'updated', `${row.title}${moved}`)
     return c.json(row)
   })
-  .delete('/:id', (c) => {
+  .delete('/:id', async (c) => {
     const user = c.get('user')
     const id = Number(c.req.param('id'))
-    const row = db
+    const [row] = await db
       .delete(deals)
       .where(and(eq(deals.id, id), visibleTo(user, deals.ownerId)))
       .returning()
-      .get()
     if (!row) notFound('deal')
-    logActivity(user, 'deal', id, 'deleted', row.title)
+    await logActivity(user, 'deal', id, 'deleted', row.title)
     return c.json({ ok: true })
   })

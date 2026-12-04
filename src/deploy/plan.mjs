@@ -6,8 +6,10 @@
 //   current -> releases/<id>
 //   shared/.env         secrets (mode 600), from the local .env.production
 //   shared/release.env  CRMRAILS_RELEASE=<id>, read by the service
-//   shared/data.db      the database; shared/uploads/ the uploaded files; shared/app.log (local: targets)
-//   backups/            pre-<id>.db before each deploy, db-<day>.db and uploads-<day>.tgz daily
+//   shared/data.db      the database (SQLite); shared/uploads/ the uploaded files; shared/app.log (local: targets)
+//   shared/database.env DATABASE_URL of a Postgres made on the server by ship init --with-postgres (Postgres apps)
+//   backups/            pre-<id>.db before each deploy, db-<day>.db and uploads-<day>.tgz daily (Postgres apps: pg_dump
+//                       files, pre-<id>.dump and db-<day>.dump)
 //   etc/                the systemd units and the Caddyfile, as written (installed only on a real server)
 //   bin/svc             local: targets only — start/stop/restart/status instead of systemctl
 
@@ -16,7 +18,7 @@ export const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`
 
 export const KEEP_RELEASES = 5
 /** Never copied to the server: local data, secrets, dependencies (installed there), crmrails' own files. */
-export const UPLOAD_EXCLUDES = ['node_modules', 'data.db*', '.env*', '.crmrails', 'uploads', 'backups', '.git']
+export const UPLOAD_EXCLUDES = ['node_modules', 'data.db*', 'data.pglite', '.env*', '.crmrails', 'uploads', 'backups', '.git']
 /** Settings ship controls; kept out of shared/.env so a copied .env.example cannot point the server at another database. */
 export const RESERVED_ENV = ['NODE_ENV', 'PORT', 'DATABASE_PATH', 'UPLOADS_DIR', 'TRUST_PROXY', 'CRMRAILS_RELEASE']
 
@@ -41,23 +43,44 @@ function preamble(t) {
     // A consistent copy of the live database (also while the app writes to it): VACUUM INTO, source read-only.
     `db_copy() { "$BUN" -e 'import { Database } from "bun:sqlite"; const [src, dest] = process.argv.slice(-2); const d = new Database(src, { readonly: true }); d.run("VACUUM INTO ?", [dest]); d.close()' "$1" "$2"; }`,
     'BUN=$(command -v bun || true)',
+    ...(t.db === 'postgres' ? postgresHelpers() : []),
     '',
   ].join('\n')
+}
+
+/**
+ * Postgres apps: DATABASE_URL comes from shared/.env (.env.production) or shared/database.env (ship init --with-postgres);
+ * backups are pg_dump files (custom format); a restore drops the app's tables (public schema, and drizzle's migration
+ * journal) and loads the dump, so tables a failed release created are gone too.
+ */
+function postgresHelpers() {
+  return [
+    // the first DATABASE_URL line, quotes taken off (\042 and \047 are " and ')
+    `db_url() { sed -n 's/^DATABASE_URL=//p' "$DIR/shared/database.env" "$DIR/shared/.env" 2>/dev/null | head -n 1 | tr -d '\\042\\047'; }`,
+    'need_pg() { command -v pg_dump >/dev/null 2>&1 && command -v pg_restore >/dev/null 2>&1 && command -v psql >/dev/null 2>&1 || fail "pg_dump, pg_restore and psql are needed on the target (Debian/Ubuntu: crmrails ship init installs postgresql-client)"; [ -n "$(db_url)" ] || fail "DATABASE_URL is not set on the target: put DATABASE_URL=postgres://... in .env.production (or run ship init --with-postgres)"; }',
+    'pg_save() { pg_dump --format=custom --no-owner --no-privileges --file "$2" "$1"; }',
+    `pg_put() {
+  psql "$1" -v ON_ERROR_STOP=1 -q >/dev/null <<'CRMRAILS_SQL' || return 1
+DROP SCHEMA IF EXISTS drizzle CASCADE;
+DO $$ DECLARE r record; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP EXECUTE 'DROP TABLE IF EXISTS public.' || quote_ident(r.tablename) || ' CASCADE'; END LOOP; END $$;
+CRMRAILS_SQL
+  pg_restore --no-owner --no-privileges --exit-on-error --dbname "$1" "$2"
+}`,
+  ]
 }
 
 function unitFile(t) {
   return `[Unit]
 Description=crmrails app ${t.app}
-After=network.target
+After=network.target${t.withPostgres ? ' postgresql.service' : ''}
 
 [Service]
 WorkingDirectory=${t.dir}/current
 EnvironmentFile=${t.dir}/shared/.env
-EnvironmentFile=${t.dir}/shared/release.env
+${t.db === 'postgres' ? `EnvironmentFile=-${t.dir}/shared/database.env\n` : ''}EnvironmentFile=${t.dir}/shared/release.env
 Environment=NODE_ENV=production
 Environment=PORT=${t.port}
-Environment=DATABASE_PATH=${t.dir}/shared/data.db
-Environment=UPLOADS_DIR=${t.dir}/shared/uploads
+${t.db === 'postgres' ? '' : `Environment=DATABASE_PATH=${t.dir}/shared/data.db\n`}Environment=UPLOADS_DIR=${t.dir}/shared/uploads
 Environment=TRUST_PROXY=1
 ExecStart=@BUN@ server.ts
 Restart=on-failure
@@ -75,7 +98,7 @@ Description=crmrails backup of ${t.app}
 [Service]
 Type=oneshot
 WorkingDirectory=${t.dir}
-Environment=DATABASE_PATH=${t.dir}/shared/data.db
+${t.db === 'postgres' ? `EnvironmentFile=${t.dir}/shared/.env\nEnvironmentFile=-${t.dir}/shared/database.env` : `Environment=DATABASE_PATH=${t.dir}/shared/data.db`}
 Environment=UPLOADS_DIR=${t.dir}/shared/uploads
 Environment=BACKUP_DIR=${t.dir}/backups
 Environment=KEEP=${t.keep}
@@ -116,8 +139,9 @@ start() {
   cd "$DIR/current" || exit 1
   (
     loadenv "$DIR/shared/.env"
+    loadenv "$DIR/shared/database.env"
     loadenv "$DIR/shared/release.env"
-    export NODE_ENV=production PORT=${q(t.port)} DATABASE_PATH="$DIR/shared/data.db" UPLOADS_DIR="$DIR/shared/uploads" TRUST_PROXY=1
+    export NODE_ENV=production PORT=${q(t.port)}${t.db === 'postgres' ? '' : ' DATABASE_PATH="$DIR/shared/data.db"'} UPLOADS_DIR="$DIR/shared/uploads" TRUST_PROXY=1
     exec nohup "$BUN" server.ts
   ) </dev/null >>"$LOG" 2>&1 &
   echo $! > "$PID"
@@ -165,7 +189,7 @@ if [ -n "$DOMAIN" ]; then
   printf '%s {\\n\\treverse_proxy 127.0.0.1:%s\\n}\\n' "$DOMAIN" "$PORT" > "$DIR/etc/Caddyfile"
 fi
 step "unit files in $DIR/etc"
-if [ "$MODE" = local ]; then
+${t.db === 'postgres' ? postgresSetup(t) : ''}if [ "$MODE" = local ]; then
   mkdir -p "$DIR/bin"
 ${writeFile('"$DIR/bin/svc"', svcScript(t))}  sed -i.bak "s#@BUN@#$BUN#" "$DIR/bin/svc" && rm -f "$DIR/bin/svc.bak"
   chmod +x "$DIR/bin/svc"
@@ -192,6 +216,40 @@ echo "@@ok@@"
 `
 }
 
+/**
+ * Postgres apps: pg_dump, pg_restore and psql on the server (the PostgreSQL project's apt repository, so the tools are as new
+ * as the database server, managed ones included); with --with-postgres also the server itself, a database and a user named
+ * after the app, and shared/database.env with its DATABASE_URL (the password never leaves the server).
+ */
+function postgresSetup(t) {
+  const user = t.app.replace(/[^a-z0-9]/g, '_')
+  return `if [ "$MODE" = local ]; then
+  command -v pg_dump >/dev/null 2>&1 || fail "pg_dump is not installed on this machine (Postgres client tools)"
+else
+  if ! command -v pg_dump >/dev/null 2>&1; then
+    step "installing postgresql-client (pg_dump for backups)"
+    (apt-get update -qq && apt-get install -y -qq postgresql-common && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && apt-get install -y -qq postgresql-client-17) >/dev/null 2>&1 || (apt-get install -y -qq postgresql-client) >/dev/null 2>&1 || fail "could not install postgresql-client with apt"
+  fi
+${
+  t.withPostgres
+    ? `  if ! command -v pg_ctlcluster >/dev/null 2>&1 || [ -z "$(ls /etc/postgresql 2>/dev/null)" ]; then
+    step "installing postgresql"
+    (apt-get update -qq && apt-get install -y -qq postgresql) >/dev/null 2>&1 || fail "could not install postgresql with apt"
+  fi
+  systemctl enable --now postgresql >/dev/null 2>&1
+  if [ ! -s "$DIR/shared/database.env" ]; then
+    pw=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' | head -c 32)
+    su postgres -c "psql -v ON_ERROR_STOP=1 -q -c \\"CREATE ROLE ${user} LOGIN PASSWORD '$pw'\\"" >/dev/null 2>&1 || su postgres -c "psql -v ON_ERROR_STOP=1 -q -c \\"ALTER ROLE ${user} PASSWORD '$pw'\\"" >/dev/null || fail "could not create the database user ${user}"
+    su postgres -c "createdb -O ${user} ${user}" >/dev/null 2>&1 || true
+    ( umask 077; echo "DATABASE_URL=postgres://${user}:$pw@127.0.0.1:5432/${user}" > "$DIR/shared/database.env" )
+  fi
+  step "postgres on this server: database ${user}, DATABASE_URL in shared/database.env (mode 600)"
+`
+    : ''
+}fi
+`
+}
+
 /** After the upload: install dependencies in the new release. Prints the release that is live now. */
 export function releaseScript(t, id) {
   return `${preamble(t)}
@@ -205,6 +263,14 @@ echo "@@ok@@"
 
 /** A copy of the live database before the switch, so a failed deploy can put the data back. */
 export function backupBeforeScript(t, id) {
+  if (t.db === 'postgres') {
+    return `${preamble(t)}
+need_pg
+pg_save "$(db_url)" "$DIR/backups/pre-${id}.dump" || fail "could not back up the database (pg_dump); is DATABASE_URL right and is the server up?"
+echo "@@predb@@backups/pre-${id}.dump"
+echo "@@ok@@"
+`
+  }
   return `${preamble(t)}
 if [ -f "$DIR/shared/data.db" ]; then
   db_copy "$DIR/shared/data.db" "$DIR/backups/pre-${id}.db" || fail "could not back up the database"
@@ -268,11 +334,18 @@ svc stop
 if [ -n ${q(prev)} ]; then
   ln -sfn "$DIR/releases/${prev}" "$DIR/current" || fail "cannot switch current back"
   echo "CRMRAILS_RELEASE=${prev}" > "$DIR/shared/release.env"
-  if [ -f "$DIR/backups/pre-${failed}.db" ]; then
+${
+  t.db === 'postgres'
+    ? `  if [ -f "$DIR/backups/pre-${failed}.dump" ]; then
+    pg_put "$(db_url)" "$DIR/backups/pre-${failed}.dump" || fail "could not restore the database from backups/pre-${failed}.dump"
+    echo "@@restored@@backups/pre-${failed}.dump"
+  fi`
+    : `  if [ -f "$DIR/backups/pre-${failed}.db" ]; then
     rm -f "$DIR/shared/data.db-wal" "$DIR/shared/data.db-shm"
     cp "$DIR/backups/pre-${failed}.db" "$DIR/shared/data.db.restore" && mv "$DIR/shared/data.db.restore" "$DIR/shared/data.db" || fail "could not restore the database from backups/pre-${failed}.db"
     echo "@@restored@@backups/pre-${failed}.db"
-  fi
+  fi`
+}
   svc start || fail "the previous release did not start"
 fi
 rm -rf "$DIR/releases/${failed}"
@@ -287,13 +360,17 @@ cur=$(release_of)
 [ -n "$cur" ] || fail "nothing is deployed yet"
 prev=$(ls -1 "$DIR/releases" | sort | awk -v c="$cur" '$0 < c' | tail -n 1)
 [ -n "$prev" ] || fail "there is no release before $cur to go back to"
-${data ? `[ -f "$DIR/backups/pre-$cur.db" ] || fail "backups/pre-$cur.db is missing: the data from before $cur was not saved (first deploy?)"
+${data && t.db === 'postgres' ? `need_pg
+[ -f "$DIR/backups/pre-$cur.dump" ] || fail "backups/pre-$cur.dump is missing: the data from before $cur was not saved"
+pg_save "$(db_url)" "$DIR/backups/replaced-${stamp}.dump" || fail "could not save the current database first"
+echo "@@saved@@backups/replaced-${stamp}.dump"` : ''}${data && t.db !== 'postgres' ? `[ -f "$DIR/backups/pre-$cur.db" ] || fail "backups/pre-$cur.db is missing: the data from before $cur was not saved (first deploy?)"
 db_copy "$DIR/shared/data.db" "$DIR/backups/replaced-${stamp}.db" || fail "could not save the current database first"
 echo "@@saved@@backups/replaced-${stamp}.db"` : ''}
 svc stop
 ln -sfn "$DIR/releases/$prev" "$DIR/current" || fail "cannot switch current back"
 echo "CRMRAILS_RELEASE=$prev" > "$DIR/shared/release.env"
-${data ? `rm -f "$DIR/shared/data.db-wal" "$DIR/shared/data.db-shm"
+${data && t.db === 'postgres' ? `pg_put "$(db_url)" "$DIR/backups/pre-$cur.dump" || fail "could not restore the database"
+echo "@@restored@@backups/pre-$cur.dump"` : ''}${data && t.db !== 'postgres' ? `rm -f "$DIR/shared/data.db-wal" "$DIR/shared/data.db-shm"
 cp "$DIR/backups/pre-$cur.db" "$DIR/shared/data.db.restore" && mv "$DIR/shared/data.db.restore" "$DIR/shared/data.db" || fail "could not restore the database"
 echo "@@restored@@backups/pre-$cur.db"` : ''}
 svc start || fail "the previous release did not start"
@@ -317,9 +394,9 @@ if [ "$n" -gt ${KEEP_RELEASES} ]; then
     echo "@@pruned@@$r"
   done
 fi
-for f in "$DIR"/backups/pre-*.db; do
+for f in "$DIR"/backups/pre-*.db "$DIR"/backups/pre-*.dump; do
   [ -f "$f" ] || continue
-  r=\${f##*/pre-}; r=\${r%.db}
+  r=\${f##*/pre-}; r=\${r%.db}; r=\${r%.dump}
   [ -d "$DIR/releases/$r" ] || rm -f "$f"
 done
 echo "@@ok@@"
@@ -330,8 +407,8 @@ echo "@@ok@@"
 export function backupNowScript(t) {
   return `${preamble(t)}
 [ -f "$DIR/current/deploy/backup.ts" ] || fail "the live release has no deploy/backup.ts; ship first"
-cd "$DIR" && DATABASE_PATH="$DIR/shared/data.db" UPLOADS_DIR="$DIR/shared/uploads" BACKUP_DIR="$DIR/backups" KEEP=${q(t.keep)} "$BUN" "$DIR/current/deploy/backup.ts" || fail "backup.ts failed"
-echo "@@db@@$(ls -1 "$DIR"/backups/db-*.db 2>/dev/null | sort | tail -n 1)"
+${t.db === 'postgres' ? 'need_pg\n' : ''}cd "$DIR" && ${t.db === 'postgres' ? 'DATABASE_URL="$(db_url)"' : 'DATABASE_PATH="$DIR/shared/data.db"'} UPLOADS_DIR="$DIR/shared/uploads" BACKUP_DIR="$DIR/backups" KEEP=${q(t.keep)} "$BUN" "$DIR/current/deploy/backup.ts" || fail "backup.ts failed"
+echo "@@db@@$(ls -1 "$DIR"/backups/db-*.${t.db === 'postgres' ? 'dump' : 'db'} 2>/dev/null | sort | tail -n 1)"
 echo "@@uploads@@$(ls -1 "$DIR"/backups/uploads-*.tgz 2>/dev/null | sort | tail -n 1)"
 echo "@@ok@@"
 `

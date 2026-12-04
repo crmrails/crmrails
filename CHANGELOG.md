@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+### Postgres as the app's own database (backlog item 21a)
+
+- `crmrails create <dir> --db postgres` (crmrails.json `"db": "postgres"`): Drizzle's pg dialect over node-postgres, `DATABASE_URL` from `.env`; without one the app runs on PGlite in `./data.pglite` (nothing to install). Migrations by drizzle-kit with `dialect: 'postgresql'`, applied on start. SQLite stays the default and unchanged for the user.
+- One code path for both: every generator and template now writes awaited Drizzle queries (`const [row] = await db.select()…`, no `.get()/.all()/.run()`), `db.transaction(async (tx) => …)`, sums with `.mapWith(Number)`, search with `ilike` on Postgres. A Postgres app gets the same files passed through one converter (`pgTable`, `serial`, `bigint` cents, `timestamp`, `boolean`, `jsonb`). Transactions on Postgres take `pg_advisory_xact_lock` first, so the race rules (no double booking, the last seat, stock and credits not below 0) hold as on SQLite; queries on `db` inside a transaction join it. `uniqueViolation(e)` / `isForeignKeyError(e)` read both databases' errors.
+- `crmrails check`, `try` and `bun test` run a Postgres app on PGlite in memory: the probe plants rows and calls every route as on SQLite, and each migration is replayed on a database with rows (inside a transaction that is rolled back). New guard (`check: "database"`): `drizzle-orm/sqlite-core` or `bun:sqlite` in a Postgres app, or `pg-core` in a SQLite app, fails the check; broken on purpose in the smoke test.
+- `ship` for Postgres: `DATABASE_URL` in `.env.production` (a managed Postgres), or `ship init --with-postgres` installs Postgres on the server with a database and a user named after the app (`shared/database.env`, mode 600). `ship init` installs the Postgres client tools; every deploy saves `backups/pre-<id>.dump` (pg_dump, custom format), a failed health check restores it, `ship rollback --data` restores it by request, and the daily timer writes `db-<day>.dump`. A `pglite:` URL in `.env.production` is refused.
+- `crmrails db --to postgres [--url …]`: moves a SQLite app, code and rows (read through the app's tables, written parents first in one transaction, sequences continued); `data.db` is left as it was and `crmrails undo --code` puts the SQLite code back. `crmrails help database` has the recipe; AGENTS.md mentions it in one line.
+- Snapshots (`add`, `import`, `crmrails snapshot`) of a Postgres app hold its data too: the PGlite folder packed with tar, or a `pg_dump` of a `postgres://` database when `pg_dump` is installed (else code only, and `snapshot` and `import` say so); `crmrails undo` puts it back and keeps the replaced data in `.crmrails/undone/`.
+- Smoke: `SMOKE_DB=postgres node scripts/smoke.mjs` starts a throwaway Postgres cluster (initdb) and runs the sections listed in `PG_SECTIONS` with every app on `--db postgres`.
+- Not done: MySQL; frozen packs (`--with crm|helpdesk|portal|shop`) stay SQLite-only and are refused in Postgres apps; `--with-postgres` was exercised only through the generated scripts and the local target, not on a real Debian server.
+
 ## 0.4.0 — 2026-12-04
 
 ### Dates relative to today, saved views, period totals, public catalogs

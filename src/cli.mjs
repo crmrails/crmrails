@@ -11,6 +11,7 @@ import { addPrint } from './commands/print.mjs'
 import { check } from './commands/check.mjs'
 import { tryApp } from './commands/try.mjs'
 import { db } from './commands/db.mjs'
+import { moveToPostgres } from './commands/move.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
 import { importData } from './commands/import.mjs'
@@ -24,14 +25,17 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
+import { codeState, convertChanged } from './lib/dialect.mjs'
+import { findRoot } from './lib/project.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM, warehouse, booking, helpdesk…)
 
 Usage:
-  crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--no-install]
+  crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--db postgres] [--no-install]
                                      empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators;
+                                     --db postgres: Postgres instead of SQLite, crmrails help database;
                                      --tenants: organizations, each with its own users and data)
   crmrails add tenants               organizations in an app that has no entities yet
   crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban]
@@ -102,6 +106,7 @@ Usage:
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
   crmrails import --init <service>   copy an example config (acuity, hubspot, pipedrive, zendesk, zoho-inventory) to imports/
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
+  crmrails db --to postgres [--url postgres://…]   move a SQLite app to Postgres: code, migrations, every row (crmrails help database)
   crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
   crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's
                                      endpoints, public forms, pages (--tenants apps: and a second organization's admin;
@@ -127,13 +132,16 @@ function optionValue(name) {
 }
 const lang = optionValue('--lang') ?? 'en'
 optionValue('--example')
+optionValue('--db')
+optionValue('--to')
+optionValue('--url')
 const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
 // The daily tools of a CRM (src/commands/crm.mjs).
 const CRM = { tasks: addTasks, calendar: addCalendar, views: addViews, bulk: addBulk, comments: addComments }
 
 const commands = {
-  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants') }),
+  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants'), db: optionValue('--db') ?? 'sqlite' }),
   add: () =>
     args[0] === 'entity'
       ? addEntity(rest.slice(rest.indexOf('entity') + 1))
@@ -178,7 +186,7 @@ const commands = {
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),
   try: () => tryApp(),
-  db: () => db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') }),
+  db: () => (optionValue('--to') ? moveToPostgres({ to: optionValue('--to'), url: optionValue('--url') }) : db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') })),
   snapshot: () => snapshot(),
   undo: () => undo({ code: flags.has('--code') }),
   ship: () => ship(rest),
@@ -207,7 +215,14 @@ if (!run) {
   process.exitCode = cmd && cmd !== 'help' && cmd !== '--help' ? 1 : 0
 } else {
   try {
+    // In a Postgres app the files a generator wrote are passed through toPostgres (src/lib/dialect.mjs).
+    let root = null
+    try {
+      root = cmd === 'add' ? findRoot() : null
+    } catch {}
+    const before = root ? codeState(root) : null
     const code = await run()
+    if (root) convertChanged(root, before)
     process.exitCode = typeof code === 'number' ? code : 0
   } catch (e) {
     console.error(`crmrails: ${e.message}`)

@@ -50,7 +50,16 @@ type Router = { routes: Route[]; request: (path: string, init?: RequestInit, env
 type Kind = 'staff' | 'public' | 'portal' | 'account'
 
 const root = process.argv[2] ?? process.cwd()
+// A Postgres app (crmrails.json "db": "postgres") runs on PGlite in memory: Postgres in this process, no server.
+const pg = (() => {
+  try {
+    return JSON.parse(readFileSync(join(root, 'crmrails.json'), 'utf8')).db === 'postgres'
+  } catch {
+    return false
+  }
+})()
 process.env.DATABASE_PATH = ':memory:'
+if (pg) process.env.DATABASE_URL = 'pglite:memory'
 const errors: Issue[] = []
 const warnings: Issue[] = []
 const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
@@ -162,11 +171,19 @@ const isRouter = (v: unknown): v is Router =>
 
 async function main() {
   const client = await import(join(root, 'app', 'db', 'client.ts'))
-  client.runMigrations()
   const db = client.db
-  const schema = await import(join(root, 'app', 'db', 'schema.ts'))
   const orm = await import(Bun.resolveSync('drizzle-orm', root + '/'))
-  const sqliteCore = await import(Bun.resolveSync('drizzle-orm/sqlite-core', root + '/'))
+  // Postgres: each migration is replayed on data inside one transaction that is rolled back, before the real ones run.
+  if (pg) {
+    try {
+      await migrationsOnDataPg(db, orm)
+    } catch (e) {
+      warnings.push({ check: 'migrations', message: `could not replay migrations on data: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
+    }
+  }
+  await client.runMigrations()
+  const schema = await import(join(root, 'app', 'db', 'schema.ts'))
+  const core = await import(Bun.resolveSync(pg ? 'drizzle-orm/pg-core' : 'drizzle-orm/sqlite-core', root + '/'))
 
   // ---- load routers ------------------------------------------------------------------
   const apiDir = join(root, 'app', 'api')
@@ -238,7 +255,7 @@ async function main() {
   }
 
   // ---- sessions: two managers, and two portal accounts when the portal pack is installed ----
-  const tables = Object.entries(schema).filter(([, v]) => orm.is(v, sqliteCore.SQLiteTable)) as [string, any][]
+  const tables = Object.entries(schema).filter(([, v]) => orm.is(v, pg ? core.PgTable : core.SQLiteTable)) as [string, any][]
   const tableByName = new Map(tables.map(([, t]) => [orm.getTableName(t), t]))
   const users = schema.users
   const sessions = schema.sessions
@@ -251,18 +268,18 @@ async function main() {
   // Organizations (crmrails create --tenants): managers A and B work in organization A; X (admin) and Y (manager) in B.
   const organizations = schema.organizations
   const tenant = !!organizations && 'orgId' in (orm.getTableColumns(users) as Record<string, unknown>)
-  const org = (slug: string, name: string) => (tenant ? (db.insert(organizations).values({ name, slug }).returning().get().id as number) : undefined)
-  const orgA = org('probe-a', `${ORG_CANARY}-organizations`)
-  const orgB = org('probe-b', 'Probe organization B')
-  const manager = (n: string, { role = 'manager', orgId = orgA }: { role?: string; orgId?: number } = {}) => {
+  const org = async (slug: string, name: string) => (tenant ? ((await db.insert(organizations).values({ name, slug }).returning())[0].id as number) : undefined)
+  const orgA = await org('probe-a', `${ORG_CANARY}-organizations`)
+  const orgB = await org('probe-b', 'Probe organization B')
+  const manager = async (n: string, { role = 'manager', orgId = orgA }: { role?: string; orgId?: number } = {}) => {
     const name = tenant && orgId === orgA ? `${ORG_CANARY}-users ${n}` : `Probe ${n}`
-    const u = db.insert(users).values({ email: `probe-${n}@crmrails.invalid`, name, passwordHash: 'x', role, ...(tenant ? { orgId } : {}) }).returning().get()
+    const [u] = await db.insert(users).values({ email: `probe-${n}@crmrails.invalid`, name, passwordHash: 'x', role, ...(tenant ? { orgId } : {}) }).returning()
     const id = crypto.randomUUID()
-    db.insert(sessions).values({ id, userId: u.id, expiresAt: later }).run()
+    await db.insert(sessions).values({ id, userId: u.id, expiresAt: later })
     return { id: u.id as number, cookie: `${sid}=${id}`, session: id }
   }
-  const A = manager('a')
-  const B = manager('b')
+  const A = await manager('a')
+  const B = await manager('b')
 
   // ---- canary rows -------------------------------------------------------------------
   // Only rows that someone owns carry the canary text: tables with ownerId (staff) or with contactId and
@@ -308,7 +325,7 @@ async function main() {
     const [name, key] = spec.split('.')
     const t = schema[name] ?? tableByName.get(name)
     const col = t && key ? (orm.getTableColumns(t) as Record<string, any>)[key] : undefined
-    const fk = col ? sqliteCore.getTableConfig(t).foreignKeys.find((f: any) => f.reference().columns[0] === col) : undefined
+    const fk = col ? core.getTableConfig(t).foreignKeys.find((f: any) => f.reference().columns[0] === col) : undefined
     const parent = fk?.reference().foreignTable
     if (parent && 'ownerId' in (orm.getTableColumns(parent) as Record<string, unknown>)) commentParents.set(t, parent)
   }
@@ -317,7 +334,7 @@ async function main() {
     return 'ownerId' in cols || ('contactId' in cols && !('createdBy' in cols)) || commentParents.has(t)
   }
 
-  function seed(table: any, overrides: Record<string, unknown> = {}, { canary = isOwnedTable(table) }: { canary?: boolean } = {}): Record<string, unknown> {
+  async function seed(table: any, overrides: Record<string, unknown> = {}, { canary = isOwnedTable(table) }: { canary?: boolean } = {}): Promise<Record<string, unknown>> {
     if (seeded.has(table) && !Object.keys(overrides).length) return seeded.get(table)!
     if (inProgress.has(table)) throw new Error(`circular reference through ${orm.getTableName(table)}`)
     inProgress.add(table)
@@ -328,7 +345,7 @@ async function main() {
       const cols = orm.getTableColumns(table) as Record<string, any>
       const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
       const fkFor = new Map<string, { parent: any; column: any }>()
-      for (const fk of sqliteCore.getTableConfig(table).foreignKeys) {
+      for (const fk of core.getTableConfig(table).foreignKeys) {
         const ref = fk.reference()
         if (ref.columns.length === 1) fkFor.set(keyOf.get(ref.columns[0])!, { parent: ref.foreignTable, column: ref.foreignColumns[0] })
       }
@@ -353,7 +370,7 @@ async function main() {
           else if (fk.parent === table) continue
           else {
             try {
-              const parent = seed(fk.parent)
+              const parent = await seed(fk.parent)
               row[key] = parent[[...Object.entries(orm.getTableColumns(fk.parent) as Record<string, any>)].find(([, c]) => c === fk.column)![0]]
             } catch (e) {
               if (col.notNull) throw e
@@ -397,7 +414,7 @@ async function main() {
             if (col.notNull && !col.hasDefault) row[key] = mark
         }
       }
-      const inserted = db.insert(table).values(row).returning().get()
+      const [inserted] = await db.insert(table).values(row).returning()
       if (hasOrg(table) && inserted.orgId === orgA) orgRows.push({ table, id: inserted.id })
       if (!Object.keys(overrides).length) {
         seeded.set(table, inserted)
@@ -415,7 +432,7 @@ async function main() {
   const owned = tables.filter(([, t]) => ('ownerId' in orm.getTableColumns(t) || commentParents.has(t)) && !skipTable(t))
   for (const [, t] of owned) {
     try {
-      seed(t)
+      await seed(t)
     } catch (e) {
       warnings.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
     }
@@ -423,7 +440,7 @@ async function main() {
   // Organization A also gets a row in every other table that has orgId (shared tables, the activity log).
   for (const [, t] of tables.filter(([, t]) => hasOrg(t) && !skipTable(t) && !seeded.has(t))) {
     try {
-      seed(t)
+      await seed(t)
     } catch (e) {
       warnings.push({ check: 'tenants', message: `could not seed ${orm.getTableName(t)}; organization probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
     }
@@ -436,7 +453,7 @@ async function main() {
   for (const [, t] of tables) {
     if (skipTable(t) || (seeded.has(t) && !hasOrg(t)) || isOwnedTable(t) || isPublicRead(t)) continue
     try {
-      seed(t)
+      await seed(t)
       sharedSeeded.push(orm.getTableName(t))
       stats.shared.push(orm.getTableName(t))
     } catch (e) {
@@ -454,20 +471,20 @@ async function main() {
         mod = await import(join(apiDir, '_portal.ts'))
       } catch {}
       const psid = mod.PORTAL_COOKIE ?? 'psid'
-      const contactA = seeded.get(contactsTable) ?? seed(contactsTable)
-      const contactB = db.insert(contactsTable).values({ name: 'Probe portal B', ownerId: B.id }).returning().get()
-      const account = (contactId: unknown, n: string) => {
-        const acc = db.insert(schema.portalAccounts).values({ contactId, email: `portal-${n}@crmrails.invalid`, passwordHash: 'x' }).returning().get()
+      const contactA = seeded.get(contactsTable) ?? (await seed(contactsTable))
+      const [contactB] = await db.insert(contactsTable).values({ name: 'Probe portal B', ownerId: B.id }).returning()
+      const account = async (contactId: unknown, n: string) => {
+        const [acc] = await db.insert(schema.portalAccounts).values({ contactId, email: `portal-${n}@crmrails.invalid`, passwordHash: 'x' }).returning()
         const id = crypto.randomUUID()
-        db.insert(schema.portalSessions).values({ id, accountId: acc.id, expiresAt: later }).run()
+        await db.insert(schema.portalSessions).values({ id, accountId: acc.id, expiresAt: later })
         return `${psid}=${id}`
       }
-      portal = { A: account(contactA.id, 'a'), B: account(contactB.id, 'b') }
+      portal = { A: await account(contactA.id, 'a'), B: await account(contactB.id, 'b') }
       // Rows that point at contact A (via contactId) are portal account A's data.
       for (const [, t] of tables) {
         if (skipTable(t) || seeded.has(t) || !isOwnedTable(t) || !('contactId' in orm.getTableColumns(t))) continue
         try {
-          seed(t)
+          await seed(t)
         } catch (e) {
           warnings.push({ check: 'portal', message: `could not seed ${orm.getTableName(t)}; portal leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
         }
@@ -494,25 +511,25 @@ async function main() {
       } catch {}
       const cookieName = mod.COOKIE ?? `${kind}_sid`
       const recordCols = orm.getTableColumns(recordTable) as Record<string, unknown>
-      const recordA = seeded.get(recordTable) ?? seed(recordTable)
+      const recordA = seeded.get(recordTable) ?? (await seed(recordTable))
       const ownerKey = 'ownerId' in recordCols ? 'ownerId' : 'createdBy' in recordCols ? 'createdBy' : null
-      const recordB = seed(recordTable, { id: undefined, ...(ownerKey ? { [ownerKey]: B.id } : {}) }, { canary: false })
-      const account = (record: Record<string, unknown>, name: string, email: string) => {
-        const row = db.insert(schema[`${kind}Accounts`]).values({ [cfg.recordKey]: record.id, email, name, passwordHash: 'x' }).returning().get()
+      const recordB = await seed(recordTable, { id: undefined, ...(ownerKey ? { [ownerKey]: B.id } : {}) }, { canary: false })
+      const account = async (record: Record<string, unknown>, name: string, email: string) => {
+        const [row] = await db.insert(schema[`${kind}Accounts`]).values({ [cfg.recordKey]: record.id, email, name, passwordHash: 'x' }).returning()
         const id = crypto.randomUUID()
-        db.insert(schema[`${kind}Sessions`]).values({ id, accountId: row.id, expiresAt: later }).run()
+        await db.insert(schema[`${kind}Sessions`]).values({ id, accountId: row.id, expiresAt: later })
         return { row, cookie: `${cookieName}=${id}` }
       }
-      const a = account(recordA, `${CANARY}-${kind}`, `${CANARY}-${kind}-a@crmrails.invalid`)
-      const b = account(recordB, `Probe ${kind} B`, `probe-${kind}-b@crmrails.invalid`)
+      const a = await account(recordA, `${CANARY}-${kind}`, `${CANARY}-${kind}-a@crmrails.invalid`)
+      const b = await account(recordB, `Probe ${kind} B`, `probe-${kind}-b@crmrails.invalid`)
       const rows: [any, Record<string, unknown>][] = []
       const sees = [...(cfg.sees ?? []), ...classSees(kind)]
       for (const s of sees) {
         if (!schema[s.table]) continue
         try {
           // A place goes in a class of its own that starts later (one place per record and class; a started class is closed).
-          const own = 'classes' in s ? { [s.key]: seed(schema[s.classes], { startsAt: new Date(Date.now() + 3 * 86400_000), endsAt: new Date(Date.now() + 3 * 86400_000 + 3600_000) }, { canary: false }).id, startsAt: new Date(Date.now() + 3 * 86400_000) } : {}
-          rows.push([schema[s.table], seed(schema[s.table], { [s.by]: recordA.id, ...own }, { canary: true })])
+          const own = 'classes' in s ? { [s.key]: (await seed(schema[s.classes], { startsAt: new Date(Date.now() + 3 * 86400_000), endsAt: new Date(Date.now() + 3 * 86400_000 + 3600_000) }, { canary: false })).id, startsAt: new Date(Date.now() + 3 * 86400_000) } : {}
+          rows.push([schema[s.table], await seed(schema[s.table], { [s.by]: recordA.id, ...own }, { canary: true })])
         } catch (e) {
           warnings.push({ check: 'accounts', message: `could not seed ${s.table} for ${kind} A; its probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
         }
@@ -538,7 +555,7 @@ async function main() {
     const cols = orm.getTableColumns(t) as Record<string, any>
     const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
     const out = new Set(Object.entries(cols).filter(([, c]) => c.isUnique).map(([k]) => k))
-    for (const ix of sqliteCore.getTableConfig(t).indexes) if (ix.config.unique) for (const c of ix.config.columns) if (keyOf.has(c)) out.add(keyOf.get(c)!)
+    for (const ix of core.getTableConfig(t).indexes) if (ix.config.unique) for (const c of ix.config.columns) if (keyOf.has(c)) out.add(keyOf.get(c)!)
     return out
   }
   const DAY = 86_400_000
@@ -550,12 +567,12 @@ async function main() {
   // Yesterday, a month ago (in the calendar month before), 40 days ago (past a 30-day window), a year ago; tomorrow,
   // in 3 days (inside "next 7 days"), next month.
   const shifts = [(d: Date) => new Date(d.getTime() - DAY), months(-1), (d: Date) => new Date(d.getTime() - 40 * DAY), months(-12), (d: Date) => new Date(d.getTime() + DAY), (d: Date) => new Date(d.getTime() + 3 * DAY), months(1)]
-  const plantDated = (t: any, row: Record<string, unknown>, canary: boolean) => {
+  const plantDated = async (t: any, row: Record<string, unknown>, canary: boolean) => {
     const cols = orm.getTableColumns(t) as Record<string, any>
     const dates = Object.keys(cols).filter((k) => cols[k].dataType === 'date' && row[k] instanceof Date)
     if (!dates.length || !('id' in cols)) return
     const unique = uniqueKeys(t)
-    const fks = new Set(sqliteCore.getTableConfig(t).foreignKeys.map((fk: any) => Object.entries(cols).find(([, c]) => c === fk.reference().columns[0])?.[0]))
+    const fks = new Set(core.getTableConfig(t).foreignKeys.map((fk: any) => Object.entries(cols).find(([, c]) => c === fk.reference().columns[0])?.[0]))
     const orgBefore = orgRows.length
     for (const shift of shifts) {
       const copy: Record<string, unknown> = { ...row }
@@ -571,15 +588,15 @@ async function main() {
       try {
         for (const b of boundedLinks.get(t) ?? []) {
           const parentRow = seeded.get(b.parent)
-          copy[b.link] = seed(b.parent, { id: undefined }, { canary: !!parentRow && canaryRows.includes(parentRow) }).id
+          copy[b.link] = (await seed(b.parent, { id: undefined }, { canary: !!parentRow && canaryRows.includes(parentRow) })).id
         }
-        seed(t, copy, { canary })
+        await seed(t, copy, { canary })
       } catch {} // a copy the table refuses (a check, a unique index on other columns) is skipped; the planted row stays
     }
     orgRows.splice(orgBefore) // the tenant probe calls :id routes with orgRows; the copies are found by their text
   }
-  for (const [t, row] of [...seeded.entries()]) if (!skipTable(t)) plantDated(t, row, canaryRows.includes(row))
-  for (const p of accountProbes) for (const [t, row] of p.rows) plantDated(t, row, true)
+  for (const [t, row] of [...seeded.entries()]) if (!skipTable(t)) await plantDated(t, row, canaryRows.includes(row))
+  for (const p of accountProbes) for (const [t, row] of p.rows) await plantDated(t, row, true)
 
   // ---- files: a real file in every column marked `// crmrails:files: <table>.<column>` (`[]`: a list of files) ----
   // The bytes carry the row's mark (so the leak probes below see them like any other text of the row) and a token of their own.
@@ -611,14 +628,14 @@ async function main() {
         return { path, name: `probe-${n}.pdf`, mime: 'application/pdf', size: text.length }
       })
       const value = m[3] ? stored : stored[0]
-      db.update(t).set({ [m[2]]: value }).where(orm.eq(t.id, row.id)).run()
+      await db.update(t).set({ [m[2]]: value }).where(orm.eq(t.id, row.id))
       row[m[2]] = value // the probes that put a changed row back restore the file too
       planted.push({ label: `${m[1]}.${m[2]}`, token, owned, publicRead: isPublicRead(t), id: String(row.id) })
       // The rows linked to account A's record (crmrails add accounts) get the file too: account B must not download it.
       for (const p of accountProbes) {
         for (const [at, arow] of p.rows) {
           if (at !== t) continue
-          db.update(t).set({ [m[2]]: value }).where(orm.eq(t.id, arow.id)).run()
+          await db.update(t).set({ [m[2]]: value }).where(orm.eq(t.id, arow.id))
           arow[m[2]] = value
         }
       }
@@ -630,13 +647,17 @@ async function main() {
   // The planted rows as they are in the database now: a PATCH or DELETE that answers 2xx is a leak only if one of them
   // changed (ids repeat across tables, and a shared table that every manager may edit can have a row with the same id).
   const canaryTables = [...seeded.entries()].filter(([t, r]) => canaryRows.includes(r) && 'id' in orm.getTableColumns(t))
-  const canaryState = () => JSON.stringify(canaryTables.map(([t, r]) => db.select().from(t).where(orm.eq(t.id, r.id)).get() ?? null))
+  const canaryState = async () => {
+    const rows: unknown[] = []
+    for (const [t, r] of canaryTables) rows.push((await db.select().from(t).where(orm.eq(t.id, r.id)))[0] ?? null)
+    return JSON.stringify(rows)
+  }
   // Public GET routes are also called with ?date=<today>&<link>Id=<seeded row> for every link column (masterId=…),
   // so a route that reads rows only when asked (the free slots of one master on one day) is probed with the planted rows.
   const asked = new URLSearchParams({ date: new Date().toISOString().slice(0, 10) })
   for (const [, t] of tables) {
     const cols = Object.entries(orm.getTableColumns(t) as Record<string, unknown>)
-    for (const fk of sqliteCore.getTableConfig(t).foreignKeys) {
+    for (const fk of core.getTableConfig(t).foreignKeys) {
       const ref = fk.reference()
       const parent = ref.columns.length === 1 && ref.foreignTable !== users ? seeded.get(ref.foreignTable) : undefined
       const key = cols.find(([, c]) => c === ref.columns[0])?.[0]
@@ -763,8 +784,8 @@ async function main() {
   // (b0) organizations: every route of a staff file, called by an admin and a manager of organization B, must not
   // return a row of organization A or change one. Runs first: it puts back whatever a leaky route changed.
   if (tenant) {
-    const X = manager('x', { role: 'admin', orgId: orgB })
-    const Y = manager('y', { orgId: orgB })
+    const X = await manager('x', { role: 'admin', orgId: orgB })
+    const Y = await manager('y', { orgId: orgB })
     const callers = [
       { cookie: X.cookie, as: 'an admin' },
       { cookie: Y.cookie, as: 'a manager' },
@@ -776,21 +797,25 @@ async function main() {
       { table: organizations, id: orgA, report: true },
       ...orgRows.map((r) => ({ ...r, report: true })),
     ]
-    const read = () => watched.map((w) => db.select().from(w.table).where(byId(w.table, w.id)).get() as Record<string, unknown> | undefined)
+    const read = async () => {
+      const rows: (Record<string, unknown> | undefined)[] = []
+      for (const w of watched) rows.push((await db.select().from(w.table).where(byId(w.table, w.id)))[0])
+      return rows
+    }
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
-    const original = read()
+    const original = await read()
     /** The first reported row that a call changed or removed; every watched row is put back as it was. */
-    const changedAndRestore = () => {
-      const now = read()
+    const changedAndRestore = async () => {
+      const now = await read()
       let hit: string | undefined
-      watched.forEach((w, i) => {
-        if (same(now[i], original[i])) return
+      for (const [i, w] of watched.entries()) {
+        if (same(now[i], original[i])) continue
         if (w.report && !hit) hit = orm.getTableName(w.table)
         try {
-          if (now[i]) db.update(w.table).set(original[i]).where(byId(w.table, w.id)).run()
-          else db.insert(w.table).values(original[i]).run()
+          if (now[i]) await db.update(w.table).set(original[i]).where(byId(w.table, w.id))
+          else await db.insert(w.table).values(original[i])
         } catch {}
-      })
+      }
       return hit
     }
     const idsFor = (file: string) => {
@@ -845,7 +870,7 @@ async function main() {
               }
               for (const json of phase === 'DELETE' ? [undefined] : orgPatchBodies(f.file)) {
                 const res = await call(r.router, phase, path, caller.cookie, json)
-                const changed = changedAndRestore()
+                const changed = await changedAndRestore()
                 if (changed || (phase !== 'POST' && res.status >= 200 && res.status < 300)) {
                   const what = changed ? `changed a row of another organization (table ${changed})` : `answered ${res.status} on a row of another organization`
                   errors.push({ check: 'tenants', file: f.file, line, message: `${phase} ${r.shown} ${what}, called by ${caller.as} of that organization`, fix: tenantFix(changed ? exportOf(changed) : tableFor(f.file)) })
@@ -862,19 +887,23 @@ async function main() {
 
   // ---- staff roles (crmrails add role): app/db/roles.ts says what each role may do; every staff route is called as each ----
   const exportNameOf = (t: any) => tables.find(([, tt]) => tt === t)?.[0]
-  const snapshotOf = (list: [any, Record<string, unknown>][]) => list.map(([t, r]) => JSON.stringify(db.select().from(t).where(orm.eq(t.id, r.id)).get() ?? null))
+  const snapshotOf = async (list: [any, Record<string, unknown>][]) => {
+    const out: string[] = []
+    for (const [t, r] of list) out.push(JSON.stringify((await db.select().from(t).where(orm.eq(t.id, r.id)))[0] ?? null))
+    return out
+  }
   /** Puts back every row of `list` that changed since `before`; returns their tables. */
-  const restoreChanged = (list: [any, Record<string, unknown>][], before: string[]) => {
-    const now = snapshotOf(list)
+  const restoreChanged = async (list: [any, Record<string, unknown>][], before: string[]) => {
+    const now = await snapshotOf(list)
     const changed: any[] = []
-    list.forEach(([t, r], i) => {
-      if (now[i] === before[i]) return
+    for (const [i, [t, r]] of list.entries()) {
+      if (now[i] === before[i]) continue
       changed.push(t)
       try {
-        if (now[i] !== 'null') db.update(t).set(r).where(orm.eq(t.id, r.id)).run()
-        else db.insert(t).values(r).run()
+        if (now[i] !== 'null') await db.update(t).set(r).where(orm.eq(t.id, r.id))
+        else await db.insert(t).values(r)
       } catch {}
-    })
+    }
     return changed
   }
   const watchedCanaries = canaryTables as [any, Record<string, unknown>][]
@@ -910,7 +939,7 @@ async function main() {
   const roleTables = new Set([...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {})])
   for (const [role, given] of Object.entries(rights)) {
     stats.roles = [...(stats.roles ?? []), role]
-    const R = manager(`role-${role}`, { role })
+    const R = await manager(`role-${role}`, { role })
     const what = (exp: string) => {
       const g = given[exp]
       if (!g) return `nothing on ${exp}`
@@ -928,9 +957,9 @@ async function main() {
         // (r1) the router of a table answers 401/403 where the role has no right to it.
         const g = own ? given[own] : undefined
         if (own && roleTables.has(own) && !(g && (!write || g.can === 'write'))) {
-          const before = snapshotOf(watchedCanaries)
+          const before = await snapshotOf(watchedCanaries)
           const res = await call(r.router, r.method, fill(r.path, '1'), R.cookie, write ? {} : undefined)
-          restoreChanged(watchedCanaries, before)
+          await restoreChanged(watchedCanaries, before)
           if (res.status !== 401 && res.status !== 403) {
             errors.push({ check: 'roles', file: f.file, line, message: `${r.method} ${r.shown} answers ${res.status} to the ${role} role; app/db/roles.ts gives it ${what(own)}`, fix: fixAllow(own) })
             continue
@@ -956,9 +985,9 @@ async function main() {
         let hit: string | undefined
         search: for (const id of canaryIds) {
           for (const json of r.method === 'DELETE' ? [undefined] : patchBodies(f.file)) {
-            const before = snapshotOf(watchedCanaries)
+            const before = await snapshotOf(watchedCanaries)
             await call(r.router, r.method, fill(r.path, id), R.cookie, json)
-            hit = restoreChanged(watchedCanaries, before)
+            hit = (await restoreChanged(watchedCanaries, before))
               .map(exportNameOf)
               .find((exp) => exp && !(given[exp]?.can === 'write' && given[exp]?.rows === 'all'))
             if (hit) break search
@@ -976,7 +1005,7 @@ async function main() {
     const cols = orm.getTableColumns(t) as Record<string, any>
     const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
     const parents = new Map<string, any>()
-    for (const fk of sqliteCore.getTableConfig(t).foreignKeys) {
+    for (const fk of core.getTableConfig(t).foreignKeys) {
       const ref = fk.reference()
       if (ref.columns.length === 1) parents.set(keyOf.get(ref.columns[0])!, ref.foreignTable)
     }
@@ -1034,9 +1063,9 @@ async function main() {
           let hit: string | undefined
           search: for (const id of ids) {
             for (const json of r.method === 'DELETE' ? [undefined] : patchBodies(f.file)) {
-              const before = snapshotOf(watched)
+              const before = await snapshotOf(watched)
               await call(r.router, r.method, fill(r.path, id), p.cookieB, json)
-              hit = restoreChanged(watched, before).map(exportNameOf)[0]
+              hit = (await restoreChanged(watched, before)).map(exportNameOf)[0]
               if (hit) break search
             }
           }
@@ -1047,10 +1076,10 @@ async function main() {
         const link = by(table)
         if (r.method !== 'POST' || !link || !schema[table]) continue
         const t = schema[table]
-        const linkedToA = () => (db.select({ n: orm.count() }).from(t).where(orm.eq(t[link], p.recordA.id)).get()?.n ?? 0) as number
-        const before = linkedToA()
+        const linkedToA = async () => ((await db.select({ n: orm.count() }).from(t).where(orm.eq(t[link], p.recordA.id)))[0]?.n ?? 0) as number
+        const before = await linkedToA()
         const res = await call(r.router, 'POST', fill(r.path, 'x'), p.cookieB, forge(t, { [link]: p.recordA.id }))
-        if (res.status < 300 && linkedToA() > before) {
+        if (res.status < 300 && (await linkedToA()) > before) {
           errors.push({ check: 'accounts', file: f.file, line, message: `POST ${r.shown} let ${p.kind} B add a row of another ${p.kind} (${table}.${link} came from the request body)`, fix: `set ${link} from c.get('account').${p.recordKey}, never from the request body` })
         }
       }
@@ -1071,8 +1100,8 @@ async function main() {
           if (res.status < 300 && leaked(res.text)) errors.push({ check: 'accounts', file: access.file, line, message: `GET ${r.shown} listed the ${p.kind} accounts of manager A's ${p.record} row to manager B`, fix: fixSee })
         } else if (r.method === 'DELETE' && r.path.includes(':')) {
           await call(r.router, 'DELETE', fill(r.path, String(p.accountA.id)), B.cookie)
-          if (!db.select().from(accounts).where(orm.eq(accounts.id, p.accountA.id)).get()) {
-            db.insert(accounts).values(p.accountA).run()
+          if (!(await db.select().from(accounts).where(orm.eq(accounts.id, p.accountA.id))).length) {
+            await db.insert(accounts).values(p.accountA)
             errors.push({ check: 'accounts', file: access.file, line, message: `DELETE ${r.shown} let manager B remove a ${p.kind} account of manager A's ${p.record} row`, fix: fixSee })
           }
         }
@@ -1203,9 +1232,9 @@ async function main() {
             } else {
               let hit = 0
               for (const json of phase === 'DELETE' ? [undefined] : patchBodies(f.file)) {
-                const before = canaryState()
+                const before = await canaryState()
                 const res = await call(r.router, phase, path, cookie, json)
-                if (res.status >= 200 && res.status < 300 && (canaryState() !== before || leaked(res.text))) hit = res.status
+                if (res.status >= 200 && res.status < 300 && ((await canaryState()) !== before || leaked(res.text))) hit = res.status
                 if (hit) break
               }
               if (hit) {
@@ -1235,15 +1264,15 @@ async function main() {
     }
     stats.classes = [...(stats.classes ?? []), plural]
     const MARK = 'crmrails-classcanary'
-    const TA = manager(`teacher-a-${plural}`)
-    const TB = manager(`teacher-b-${plural}`)
+    const TA = await manager(`teacher-a-${plural}`)
+    const TB = await manager(`teacher-b-${plural}`)
     const tk = cfg.teacherKey
     const teacherTable = cfg.teacher && cfg.teacher !== 'users' ? (schema[cfg.teacher] ?? tableByName.get(cfg.teacher)) : undefined
     let tA: unknown = null
     let tB: unknown = null
     try {
       if (tk && cfg.teacher === 'users') [tA, tB] = [TA.id, TB.id]
-      else if (tk && teacherTable && cfg.teacherUser) [tA, tB] = [TA, TB].map((T) => seed(teacherTable, { [cfg.teacherUser!]: T.id }, { canary: false }).id)
+      else if (tk && teacherTable && cfg.teacherUser) [tA, tB] = [(await seed(teacherTable, { [cfg.teacherUser!]: TA.id }, { canary: false })).id, (await seed(teacherTable, { [cfg.teacherUser!]: TB.id }, { canary: false })).id]
     } catch (e) {
       warnings.push({ check: 'classes', message: `could not add teachers for ${plural}; the teacher probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
     }
@@ -1251,13 +1280,13 @@ async function main() {
     const start = new Date(Date.now() + 2 * 86400_000)
     const end = new Date(start.getTime() + 3600_000)
     const today = new Date().toISOString().slice(0, 10)
-    const addClass = (title: string, teacher: unknown) => db.insert(C).values({ title, startsAt: start, endsAt: end, [capKey]: 10, ...(tk ? { [tk]: teacher } : {}) }).returning().get()
-    const addPlace = (classId: unknown, name: string) => db.insert(E).values({ [key]: classId, name, email: `${name.replace(/\W+/g, '-')}@crmrails.invalid`, phone: `${name}-phone`, status: 'enrolled', startsAt: start }).returning().get()
-    const classA = addClass(`${MARK} class of teacher A`, tA)
-    const classB = addClass('Probe class of teacher B', tB)
-    const placeA = addPlace(classA.id, `${MARK} person`)
-    addPlace(classB.id, 'Probe person of teacher B')
-    const seriesA = S ? db.insert(S).values({ title: `${MARK} series of teacher A`, weekday: 3, startMinutes: 600, minutes: 60, [capKey]: 10, fromDate: today, ...(tk ? { [tk]: tA } : {}) }).returning().get() : undefined
+    const addClass = async (title: string, teacher: unknown) => (await db.insert(C).values({ title, startsAt: start, endsAt: end, [capKey]: 10, ...(tk ? { [tk]: teacher } : {}) }).returning())[0]
+    const addPlace = async (classId: unknown, name: string) => (await db.insert(E).values({ [key]: classId, name, email: `${name.replace(/\W+/g, '-')}@crmrails.invalid`, phone: `${name}-phone`, status: 'enrolled', startsAt: start }).returning())[0]
+    const classA = await addClass(`${MARK} class of teacher A`, tA)
+    const classB = await addClass('Probe class of teacher B', tB)
+    const placeA = await addPlace(classA.id, `${MARK} person`)
+    await addPlace(classB.id, 'Probe person of teacher B')
+    const seriesA = S ? (await db.insert(S).values({ title: `${MARK} series of teacher A`, weekday: 3, startMinutes: 600, minutes: 60, [capKey]: 10, fromDate: today, ...(tk ? { [tk]: tA } : {}) }).returning())[0] : undefined
     const person = (text: string) => text.includes(`${MARK} person`) || text.includes(`${MARK}-person@`) || text.includes(`${MARK} person-phone`)
     const fixPeople = `answer only titles, times and places left (openClasses in app/api/_${plural}.ts); a person sees their own place only through its private link or their account`
 
@@ -1292,10 +1321,10 @@ async function main() {
         [E, placeA],
         ...(S && seriesA ? [[S, seriesA] as [any, Record<string, unknown>]] : []),
       ]
-      const peopleOfA = () => (db.select({ n: orm.count() }).from(E).where(orm.eq(E[key], classA.id)).get()?.n ?? 0) as number
-      const classesOfA = () => (db.select({ n: orm.count() }).from(C).where(orm.eq(C[tk!], tA)).get()?.n ?? 0) as number
-      const seriesOfA = () => (S ? ((db.select({ n: orm.count() }).from(S).where(orm.eq(S[tk!], tA)).get()?.n ?? 0) as number) : 0)
-      const counts = () => [peopleOfA(), classesOfA(), seriesOfA()].join()
+      const peopleOfA = async () => ((await db.select({ n: orm.count() }).from(E).where(orm.eq(E[key], classA.id)))[0]?.n ?? 0) as number
+      const classesOfA = async () => ((await db.select({ n: orm.count() }).from(C).where(orm.eq(C[tk!], tA)))[0]?.n ?? 0) as number
+      const seriesOfA = async () => (S ? (((await db.select({ n: orm.count() }).from(S).where(orm.eq(S[tk!], tA)))[0]?.n ?? 0) as number) : 0)
+      const counts = async () => [await peopleOfA(), await classesOfA(), await seriesOfA()].join()
       const ids = [...new Set([classA.id, placeA.id, seriesA?.id].filter((v) => v !== undefined).map(String))]
       const bodies: Record<string, unknown>[] = [
         {},
@@ -1322,16 +1351,16 @@ async function main() {
         let hit: string | null = null
         const tries = r.path.includes(':') ? ids.flatMap((id) => bodies.map((json) => ({ path: fill(r.path, id), json }))) : r.method === 'POST' ? [{ path: fill(r.path, 'x'), json: newClass as Record<string, unknown> }] : []
         for (const t of tries) {
-          const before = snapshotOf(watched)
-          const n = counts()
+          const before = await snapshotOf(watched)
+          const n = await counts()
           await call(r.router, r.method, t.path, TB.cookie, t.json)
-          const changed = restoreChanged(watched, before).map((x) => exportNameOf(x))
-          if (counts() !== n) {
+          const changed = (await restoreChanged(watched, before)).map((x) => exportNameOf(x))
+          if ((await counts()) !== n) {
             hit = r.path.includes(':') ? `added or removed a place in a class of teacher A (${plural})` : `added a class or series for teacher A (${plural})`
-            db.delete(E).where(orm.and(orm.eq(E[key], classA.id), orm.ne(E.id, placeA.id))).run()
-            if (tk) db.delete(C).where(orm.and(orm.eq(C[tk], tA), orm.ne(C.id, classA.id))).run()
-            if (S && tk && seriesA) db.delete(S).where(orm.and(orm.eq(S[tk], tA), orm.ne(S.id, seriesA.id))).run()
-            if (!db.select().from(E).where(orm.eq(E.id, placeA.id)).get()) db.insert(E).values(placeA).run()
+            await db.delete(E).where(orm.and(orm.eq(E[key], classA.id), orm.ne(E.id, placeA.id)))
+            if (tk) await db.delete(C).where(orm.and(orm.eq(C[tk], tA), orm.ne(C.id, classA.id)))
+            if (S && tk && seriesA) await db.delete(S).where(orm.and(orm.eq(S[tk], tA), orm.ne(S.id, seriesA.id)))
+            if (!(await db.select().from(E).where(orm.eq(E.id, placeA.id))).length) await db.insert(E).values(placeA)
           } else if (changed.length) hit = `changed a row of ${changed.join(', ')} that belongs to teacher A`
           if (hit) break
         }
@@ -1361,9 +1390,9 @@ async function main() {
       const idSets = [...(row && canaryRows.includes(row) ? [[Number(row.id)]] : []), planted]
       const bodies = idSets.flatMap((ids) => [{ ids, delete: true }, ...sets.map((set) => ({ ids, set })), ...sets.map((set) => ({ ids, ...set }))])
       for (const json of bodies) {
-        const before = snapshotOf(watchedCanaries)
+        const before = await snapshotOf(watchedCanaries)
         await call(r.router, r.method, fill(r.path, 'x'), B.cookie, json)
-        const hit = restoreChanged(watchedCanaries, before).map(exportNameOf)[0]
+        const hit = (await restoreChanged(watchedCanaries, before)).map(exportNameOf)[0]
         if (!hit) continue
         const owner = 'ownerId' in (orm.getTableColumns(schema[hit] ?? {}) as Record<string, unknown>)
         errors.push({
@@ -1387,18 +1416,21 @@ async function main() {
   // with `// crmrails:team-edit: <table>` in app/db. Every table with createdBy is watched: also one seeded only as
   // the parent of another row, and a public-read one (visitors may read it; staff still edit only their own rows).
   const teamEdit = markedTables(join(root, 'app', 'db'), 'team-edit')
-  const creatorTables = [...new Set(tables.map(([, t]) => t))].filter((t: any) => {
-    if (skipTable(t) || isOwnedTable(t) || !('createdBy' in (orm.getTableColumns(t) as Record<string, unknown>))) return false
-    if (teamEdit.has(orm.getTableName(t)) || tables.some(([exp, tt]) => tt === t && teamEdit.has(exp))) return false
-    if (seeded.has(t)) return true
+  const creatorTables: any[] = []
+  for (const t of new Set(tables.map(([, t]) => t))) {
+    if (skipTable(t) || isOwnedTable(t) || !('createdBy' in (orm.getTableColumns(t) as Record<string, unknown>))) continue
+    if (teamEdit.has(orm.getTableName(t)) || tables.some(([exp, tt]) => tt === t && teamEdit.has(exp))) continue
+    if (seeded.has(t)) {
+      creatorTables.push(t)
+      continue
+    }
     try {
-      seed(t, {}, { canary: false })
-      return true
+      await seed(t, {}, { canary: false })
+      creatorTables.push(t)
     } catch (e) {
       warnings.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; creator-only edit probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
-      return false
     }
-  })
+  }
   stats.creatorEdit = creatorTables.map((t: any) => orm.getTableName(t))
   /** Bodies that change a row of t: its first required text field, and the whole row with it changed (for PUT). */
   const creatorBodies = (t: any) => {
@@ -1416,19 +1448,24 @@ async function main() {
   }
   if (creatorTables.length) {
     const IGNORE = new Set(['updatedAt', 'updated_at'])
-    const rowOf = (t: any) => {
+    const rowOf = async (t: any) => {
       const id = seeded.get(t)?.id
-      const r = id === undefined ? null : db.select().from(t).where(orm.eq(t.id, id)).get()
+      const r = id === undefined ? null : (await db.select().from(t).where(orm.eq(t.id, id)))[0]
       return r ? JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => !IGNORE.has(k)))) : null
     }
-    const restore = (t: any) => {
+    const rowsOf = async () => {
+      const out: (string | null)[] = []
+      for (const t of creatorTables) out.push(await rowOf(t))
+      return out
+    }
+    const restore = async (t: any) => {
       const orig = seeded.get(t)!
-      const now = db.select().from(t).where(orm.eq(t.id, orig.id)).get()
-      if (now) db.update(t).set(orig).where(orm.eq(t.id, orig.id)).run()
-      else db.insert(t).values(orig).run()
+      const [now] = await db.select().from(t).where(orm.eq(t.id, orig.id))
+      if (now) await db.update(t).set(orig).where(orm.eq(t.id, orig.id))
+      else await db.insert(t).values(orig)
     }
     // The phases above call staff routes with other tables' ids too: a front-desk route may have changed or deleted A's row.
-    for (const t of creatorTables) restore(t)
+    for (const t of creatorTables) await restore(t)
     const ids = [...new Set(creatorTables.map((t: any) => String(seeded.get(t)!.id)))]
     for (const f of files) {
       if (f.kind !== 'staff') continue
@@ -1444,12 +1481,12 @@ async function main() {
         for (const id of ids) {
           if (flagged.has(key)) break
           for (const json of r.method === 'DELETE' ? [undefined] : bodies) {
-            const before = creatorTables.map(rowOf)
+            const before = await rowsOf()
             await call(r.router, r.method, fill(r.path, id), B.cookie, json)
-            const after = creatorTables.map(rowOf)
+            const after = await rowsOf()
             const changed = creatorTables.filter((_, i) => before[i] !== after[i])
             if (!changed.length) continue
-            for (const t of changed) restore(t)
+            for (const t of changed) await restore(t)
             const names = changed.map((t: any) => tables.find(([, tt]) => tt === t)?.[0] ?? orm.getTableName(t))
             errors.push({
               check: 'ownership',
@@ -1476,8 +1513,8 @@ async function main() {
     stats.reports = reportRoutes.map(({ r }) => r.shown)
     const viewers: { cookie: string; as: string; owned: boolean }[] = [{ cookie: B.cookie, as: 'manager B', owned: true }]
     if (tenant) {
-      viewers.push({ cookie: manager('rx', { role: 'admin', orgId: orgB }).cookie, as: 'the admin of another organization', owned: false })
-      viewers.push({ cookie: manager('ry', { orgId: orgB }).cookie, as: 'a manager of another organization', owned: false })
+      viewers.push({ cookie: (await manager('rx', { role: 'admin', orgId: orgB })).cookie, as: 'the admin of another organization', owned: false })
+      viewers.push({ cookie: (await manager('ry', { orgId: orgB })).cookie, as: 'a manager of another organization', owned: false })
     }
     const answer = async (r: (typeof reportRoutes)[number]['r'], cookie: string) => {
       const res = await call(r.router, 'GET', fill(r.path, 'x'), cookie)
@@ -1493,10 +1530,10 @@ async function main() {
     let baseline = first.map((a, i) => (a === second[i] ? a : null))
     const flagged = new Set<string>()
     /** Rows that manager A (organization A) adds to table t: one per enum value and per boolean value. */
-    const addRows = (t: any, owner: Record<string, unknown>) => {
+    const addRows = async (t: any, owner: Record<string, unknown>) => {
       const cols = orm.getTableColumns(t) as Record<string, any>
       const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
-      const fks = new Set(sqliteCore.getTableConfig(t).foreignKeys.map((fk: any) => keyOf.get(fk.reference().columns[0])))
+      const fks = new Set(core.getTableConfig(t).foreignKeys.map((fk: any) => keyOf.get(fk.reference().columns[0])))
       const base: Record<string, unknown> = { ...owner }
       for (const [key, c] of Object.entries(cols)) {
         if (key in base || c.primary || fks.has(key)) continue
@@ -1519,7 +1556,7 @@ async function main() {
         // Text gets a new suffix per row, so a unique column does not refuse the second one.
         const row = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === 'string' && cols[k]?.dataType === 'string' && !cols[k]?.enumValues?.length ? `${x}-${crypto.randomUUID().slice(0, 8)}` : x]))
         try {
-          seed(t, row, { canary: false })
+          await seed(t, row, { canary: false })
           added++
         } catch {}
       }
@@ -1544,20 +1581,20 @@ async function main() {
     }
     for (const [exp, t] of tables) {
       if (skipTable(t) || !('ownerId' in orm.getTableColumns(t))) continue
-      if (!addRows(t, { ownerId: A.id, ...(hasOrg(t) ? { orgId: orgA } : {}) })) continue
+      if (!(await addRows(t, { ownerId: A.id, ...(hasOrg(t) ? { orgId: orgA } : {}) }))) continue
       await compare(exp, false, `filter the query that reads ${exp} with visibleTo(c.get('user'), ${exp}.ownerId) from ./_owned, as the list of ${exp} does (bunx crmrails help reports)`)
     }
     if (tenant) {
       for (const [exp, t] of tables) {
         if (skipTable(t) || 'ownerId' in orm.getTableColumns(t) || !hasOrg(t)) continue
         const cols = orm.getTableColumns(t) as Record<string, unknown>
-        if (!addRows(t, { orgId: orgA, ...('createdBy' in cols ? { createdBy: A.id } : {}), ...('userId' in cols ? { userId: A.id } : {}) })) continue
+        if (!(await addRows(t, { orgId: orgA, ...('createdBy' in cols ? { createdBy: A.id } : {}), ...('userId' in cols ? { userId: A.id } : {}) }))) continue
         await compare(exp, true, `filter the query that reads ${exp} with inOrg(c.get('user'), ${exp}.orgId) from ./_owned (bunx crmrails help reports)`)
       }
     }
   }
 
-  await signinProbe({ db, schema, orm, files, routesOf, call, sid, orgId: tenant ? orgA : undefined })
+  await signinProbe({ db, schema, orm, tables, files, routesOf, call, sid, orgId: tenant ? orgA : undefined })
   await hookProbe({ db, schema, orm, tables, files, routesOf })
   if (fakePay) await paymentsProbe({ db, schema, orm, tables, files, routesOf, seed, A, B, config, fake: fakePay, providers: payMod.providers, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA, cookieB: p.cookieB, recordA: p.recordA })) })
 }
@@ -1596,7 +1633,7 @@ async function paymentsProbe(ctx: {
   tables: [string, any][]
   files: { file: string; text: string; kind: Kind; account?: string; routers: Router[]; mount: Map<Router, string> }[]
   routesOf: (f: any) => { router: Router; method: string; path: string; shown: string }[]
-  seed: (table: any, overrides?: Record<string, unknown>, opts?: { canary?: boolean }) => Record<string, unknown>
+  seed: (table: any, overrides?: Record<string, unknown>, opts?: { canary?: boolean }) => Promise<Record<string, unknown>>
   A: { id: number; cookie: string }
   B: { id: number; cookie: string }
   config: any
@@ -1608,7 +1645,7 @@ async function paymentsProbe(ctx: {
   const apiDir = join(root, 'app', 'api')
   const payments = schema.payments
   let payable: { PAYABLE?: Record<string, unknown>; CURRENCY?: string } = {}
-  let billing: { newPayLink?: (id: number) => string } = {}
+  let billing: { newPayLink?: (id: number) => string | Promise<string> } = {}
   try {
     payable = await import(join(apiDir, '_payable.ts'))
     billing = existsSync(join(apiDir, '_billing.ts')) ? await import(join(apiDir, '_billing.ts')) : {}
@@ -1635,9 +1672,13 @@ async function paymentsProbe(ctx: {
       return { status: 500, text: String(e) }
     }
   }
-  const everything = () => ctx.tables.map(([exp, t]) => [exp, JSON.stringify(db.select().from(t).all())] as const)
-  const changedTables = (before: (readonly [string, string])[]) => {
-    const now = new Map(everything())
+  const everything = async () => {
+    const out: (readonly [string, string])[] = []
+    for (const [exp, t] of ctx.tables) out.push([exp, JSON.stringify(await db.select().from(t))] as const)
+    return out
+  }
+  const changedTables = async (before: (readonly [string, string])[]) => {
+    const now = new Map(await everything())
     return before.filter(([exp, text]) => now.get(exp) !== text).map(([exp]) => exp)
   }
   const payKeys = Object.keys(orm.getTableColumns(payments) as Record<string, unknown>)
@@ -1655,12 +1696,12 @@ async function paymentsProbe(ctx: {
     const account = conf.for && conf.for !== 'owner' ? ctx.accounts.find((a) => a.kind === conf.for) : undefined
     let row: Record<string, unknown>
     try {
-      row = ctx.seed(t, { id: undefined, [conf.amount]: AMOUNT, [ownerKey]: ctx.A.id, ...(account && conf.link ? { [conf.link]: account.recordA.id } : {}) }, { canary: false })
+      row = await ctx.seed(t, { id: undefined, [conf.amount]: AMOUNT, [ownerKey]: ctx.A.id, ...(account && conf.link ? { [conf.link]: account.recordA.id } : {}) }, { canary: false })
     } catch (e) {
       warnings.push({ check: 'payments', message: `could not plant a row of ${table}; its payment rules were not probed (${String((e as Error)?.message ?? e).split('\n')[0]})` })
       continue
     }
-    const ofRow = () => db.select().from(payments).where(orm.and(orm.eq(payments.paidTable, table), orm.eq(payments.paidId, row.id))).all() as Record<string, any>[]
+    const ofRow = async () => (await db.select().from(payments).where(orm.and(orm.eq(payments.paidTable, table), orm.eq(payments.paidId, row.id)))) as Record<string, any>[]
     const kind = (entry as { kind?: string }).kind
     const fixAmount = `take the amount from the row: chargeFor('${table}', payableRow(...)) and startPayment(payment, ...) in app/api/_billing.ts; never read an amount or a currency from the request`
 
@@ -1673,16 +1714,16 @@ async function paymentsProbe(ctx: {
         for (const r of routesOf(f)) {
           if (r.method !== 'POST' || isHook(r) || /mark|refund/i.test(r.path) || (phase === 'plain') === r.path.includes(':')) continue
           if (r.path.includes(':token') && !token && billing.newPayLink) {
-            const open = ofRow().find((p) => ['due', 'pending', 'failed'].includes(p.status))
-            if (open) token = String(billing.newPayLink(open.id)).split('/').pop() ?? ''
+            const open = (await ofRow()).find((p) => ['due', 'pending', 'failed'].includes(p.status))
+            if (open) token = String(await billing.newPayLink(open.id)).split('/').pop() ?? ''
           }
-          const paths = phase === 'plain' ? [r.path] : r.path.includes(':token') ? (token ? [fill(r.path, token)] : []) : ofRow().map((p) => fill(r.path, String(p.id)))
+          const paths = phase === 'plain' ? [r.path] : r.path.includes(':token') ? (token ? [fill(r.path, token)] : []) : (await ofRow()).map((p) => fill(r.path, String(p.id)))
           for (const path of paths) {
             const n = fake.charged.length
-            const known = new Set(ofRow().map((p) => p.id))
+            const known = new Set((await ofRow()).map((p) => p.id))
             await send(r, 'POST', path, { cookie: cookieOf(f), body: tamper })
             const wrongCharge = fake.charged.slice(n).find((c) => c.amountCents !== AMOUNT || c.currency !== currency)
-            const wrongRow = ofRow().find((p) => !known.has(p.id) && (p.amountCents !== AMOUNT || p.currency !== currency))
+            const wrongRow = (await ofRow()).find((p) => !known.has(p.id) && (p.amountCents !== AMOUNT || p.currency !== currency))
             if (wrongCharge || wrongRow) {
               const got = wrongCharge ?? wrongRow!
               errors.push({ check: 'payments', file: f.file, line: lineOfRoute(f.text, 'POST', r.path), message: `POST ${r.shown} ${wrongCharge ? 'asked the provider for' : 'stored a charge of'} ${got.amountCents} ${got.currency} for a row of ${table} that costs ${AMOUNT} ${currency}: the amount came from the request`, fix: fixAmount })
@@ -1691,14 +1732,15 @@ async function paymentsProbe(ctx: {
         }
       }
     }
-    if (!fake.charged.some((c) => c.ref === String(ofRow()[0]?.id) || c.ref === `${table}:${row.id}`)) {
+    const firstCharge = String((await ofRow())[0]?.id)
+    if (!fake.charged.some((c) => c.ref === firstCharge || c.ref === `${table}:${row.id}`)) {
       warnings.push({ check: 'payments', message: `no route started a payment for a ${table} row in the probe, so "the amount comes from the row" was not tried for it`, fix: `keep POST /api/payments/charge and /:id/pay (app/api/payments.ts) using chargeFor and startPayment` })
     }
 
     // (2) The page the payer comes back to: every GET with what providers append ("paid") changes no payment.
     // A fresh pay link: a route above may have replaced the one made for pass (1).
-    if (token && billing.newPayLink && ofRow()[0]) token = String(billing.newPayLink(ofRow()[0].id)).split('/').pop() ?? ''
-    const pending = ofRow()
+    if (token && billing.newPayLink && (await ofRow())[0]) token = String(await billing.newPayLink((await ofRow())[0].id)).split('/').pop() ?? ''
+    const pending = (await ofRow())
     const before = JSON.stringify(pending)
     const back = new URLSearchParams({ status: 'paid', paid: '1', payment_status: 'paid', success: 'true', ref: String(pending[0]?.id ?? row.id), id: String(pending[0]?.id ?? row.id), payment_id: String(pending[0]?.providerId ?? ''), session_id: String(pending[0]?.providerId ?? '') })
     for (const f of [...new Set([...payFiles, ...files.filter((x) => x.kind === 'public')])]) {
@@ -1706,11 +1748,11 @@ async function paymentsProbe(ctx: {
         if (r.method !== 'GET') continue
         const paths = !r.path.includes(':') ? [r.path] : r.path.includes(':token') ? (token ? [fill(r.path, token)] : []) : pending.map((p) => fill(r.path, String(p.id)))
         for (const path of paths) for (const cookie of [cookieOf(f), undefined]) await send(r, 'GET', `${path}?${back}`, { cookie })
-        const now = ofRow()
+        const now = (await ofRow())
         const paid = now.find((p) => p.status === 'paid' && pending.find((q) => q.id === p.id)?.status !== 'paid')
         if (paid || JSON.stringify(now) !== before) {
           errors.push({ check: 'payments', file: f.file, line: lineOfRoute(f.text, 'GET', r.path), message: `GET ${r.shown} changed a payment from what the payer's browser brings back (?status=paid…); only the provider's verified webhook may`, fix: 'show the status only; the payment is marked paid in applyWebhook (app/api/_billing.ts) when the provider calls /api/pay/webhook/<provider>' })
-          for (const p of pending) db.update(payments).set(p).where(orm.eq(payments.id, p.id)).run()
+          for (const p of pending) await db.update(payments).set(p).where(orm.eq(payments.id, p.id))
         }
       }
     }
@@ -1723,25 +1765,25 @@ async function paymentsProbe(ctx: {
       const who = f.kind === 'staff' ? 'manager B' : `${f.account} B`
       for (const r of routesOf(f)) {
         if (r.method === 'GET' || isHook(r)) continue
-        for (const path of r.path.includes(':') ? ofRow().map((p) => fill(r.path, String(p.id))) : [r.path]) {
-          const snap = JSON.stringify(ofRow())
+        for (const path of r.path.includes(':') ? (await ofRow()).map((p) => fill(r.path, String(p.id))) : [r.path]) {
+          const snap = JSON.stringify((await ofRow()))
           const n = fake.charged.length
           const res = await send(r, r.method, path, { cookie: other, body: tamper })
-          if (JSON.stringify(ofRow()) !== snap || fake.charged.length > n) {
+          if (JSON.stringify((await ofRow())) !== snap || fake.charged.length > n) {
             errors.push({ check: 'payments', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `${r.method} ${r.shown} let ${who} ${fake.charged.length > n ? 'start a payment' : 'change a charge'} of a ${table} row that is not theirs (answered ${res.status})`, fix: f.kind === 'staff' ? 'find the charge with visibleTo(c.get(\'user\'), payments.ownerId), and the row with payableRow(table, id, visibleTo(...)) (app/api/payments.ts)' : `find the charge with mine(c.get('account'), payments.${conf.payerKey ?? '<record>'}), and the row with payableRow(table, id, mine(...)) (app/api/${f.account}-payments.ts)` })
-            for (const p of JSON.parse(snap)) db.update(payments).set({ ...p, createdAt: new Date(p.createdAt), paidAt: p.paidAt ? new Date(p.paidAt) : null }).where(orm.eq(payments.id, p.id)).run()
+            for (const p of JSON.parse(snap)) await db.update(payments).set({ ...p, createdAt: new Date(p.createdAt), paidAt: p.paidAt ? new Date(p.paidAt) : null }).where(orm.eq(payments.id, p.id))
           }
         }
       }
     }
 
     // (3)-(5) Webhooks: on charges planted as pending with the fake provider.
-    const plant = (provider: string) => {
+    const plant = async (provider: string) => {
       const providerId = `crmrails_probe_${crypto.randomUUID()}`
       const values: Record<string, unknown> = { paidTable: table, paidId: row.id, period: kind === 'subscription' ? `crmrails-probe-${crypto.randomUUID().slice(0, 8)}` : '', amountCents: AMOUNT, currency, status: 'pending', provider, providerId, ownerId: ctx.A.id }
       if (conf.payerKey && payKeys.includes(conf.payerKey) && account) values[conf.payerKey] = account.recordA.id
       for (const k of Object.keys(values)) if (!payKeys.includes(k)) delete values[k]
-      return db.insert(payments).values(values).returning().get() as Record<string, any>
+      return (await db.insert(payments).values(values).returning())[0] as Record<string, any>
     }
     const paidEvent = (p: Record<string, any>, extra: Record<string, unknown> = {}) => ({ ref: String(p.id), paymentId: p.providerId, status: 'paid', amountCents: p.amountCents, currency: p.currency, eventId: `evt_crmrails_probe_${crypto.randomUUID()}`, ...extra })
     const stripeEvent = (p: Record<string, any>) => ({ id: `evt_crmrails_probe_${crypto.randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: p.providerId, object: 'checkout.session', mode: 'payment', payment_status: 'paid', client_reference_id: String(p.id), amount_total: p.amountCents, currency: String(p.currency).toLowerCase(), payment_intent: `pi_crmrails_probe_${crypto.randomUUID()}` } } })
@@ -1753,20 +1795,20 @@ async function paymentsProbe(ctx: {
       const line = lineOfRoute(f.text, 'POST', r.path)
       const at = (provider: string) => fill(r.path, provider)
       // (3) Without a signature, or with a wrong one, nothing changes, whichever provider the URL names.
-      const target = plant(fake.provider.name)
+      const target = await plant(fake.provider.name)
       for (const provider of Object.keys(ctx.providers)) {
         for (const body of [JSON.stringify(paidEvent(target)), JSON.stringify(stripeEvent(target))]) {
           for (const [how, headers] of [
             ['no', {}],
             ['a wrong', { 'x-crmrails-probe-signature': '0'.repeat(64), 'stripe-signature': `t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`, 'x-signature': '0'.repeat(64) }],
           ] as const) {
-            const snap = everything()
+            const snap = (await everything())
             const res = await send(r, 'POST', at(provider), { body, headers })
-            const hit = changedTables(snap)
-            const p = db.select().from(payments).where(orm.eq(payments.id, target.id)).get()
+            const hit = (await changedTables(snap))
+            const [p] = await db.select().from(payments).where(orm.eq(payments.id, target.id))
             if (hit.length || p?.status !== 'pending') {
               errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown} as ${provider} with ${how} signature changed ${hit.join(', ') || 'the payment'} (answered ${res.status}); a webhook counts only after the provider's signature is verified`, fix: `verifyWebhook of ${provider} in app/api/_payments.ts must return null unless the signature (or a call back to the provider) proves it; the route answers 400 then` })
-              db.update(payments).set(target).where(orm.eq(payments.id, target.id)).run()
+              await db.update(payments).set(target).where(orm.eq(payments.id, target.id))
             }
           }
         }
@@ -1774,31 +1816,31 @@ async function paymentsProbe(ctx: {
       // (4) A genuine delivery twice: the second changes nothing.
       const twice = async (provider: string, body: string, headers: Record<string, string>, p: Record<string, any>) => {
         const first = await send(r, 'POST', at(provider), { body, headers })
-        const after = db.select().from(payments).where(orm.eq(payments.id, p.id)).get()
+        const [after] = await db.select().from(payments).where(orm.eq(payments.id, p.id))
         if (after?.status !== 'paid') {
           errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown} as ${provider} with a verified "paid" webhook for a pending ${table} charge answered ${first.status} and left it ${after?.status ?? 'missing'}`, fix: 'call applyWebhook(provider, result) from app/api/_billing.ts with what verifyWebhook returned' })
           return
         }
-        const snap = everything()
+        const snap = (await everything())
         await send(r, 'POST', at(provider), { body, headers })
         // payment_events may log each delivery; anything else that moves (a charge, credits, mail) is counted twice.
-        const grew = changedTables(snap).filter((x) => x !== 'paymentEvents')
+        const grew = (await changedTables(snap)).filter((x) => x !== 'paymentEvents')
         if (grew.length) errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown} as ${provider}: the same webhook delivered twice changed ${grew.join(', ')} again (providers repeat deliveries)`, fix: 'record each event once: applyWebhook in app/api/_billing.ts inserts it into payment_events (unique provider + event id) and stops when it is there' })
       }
-      const p1 = plant(fake.provider.name)
+      const p1 = await plant(fake.provider.name)
       const e1 = JSON.stringify(paidEvent(p1))
       await twice(fake.provider.name, e1, { 'x-crmrails-probe-signature': fake.sign(e1) }, p1)
       if (ctx.providers.stripe && kind !== 'subscription') {
         process.env.STRIPE_WEBHOOK_SECRET ||= `whsec_crmrails_probe_${crypto.randomUUID()}`
-        const p2 = plant('stripe')
+        const p2 = await plant('stripe')
         const e2 = JSON.stringify(stripeEvent(p2))
         await twice('stripe', e2, { 'stripe-signature': stripeSign(e2) }, p2)
       }
       // (5) A genuine delivery with another amount leaves the charge unpaid.
-      const p3 = plant(fake.provider.name)
+      const p3 = await plant(fake.provider.name)
       const e3 = JSON.stringify(paidEvent(p3, { amountCents: 1 }))
       await send(r, 'POST', at(fake.provider.name), { body: e3, headers: { 'x-crmrails-probe-signature': fake.sign(e3) } })
-      if (db.select().from(payments).where(orm.eq(payments.id, p3.id)).get()?.status === 'paid') {
+      if ((await db.select().from(payments).where(orm.eq(payments.id, p3.id)))[0]?.status === 'paid') {
         errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown}: a verified webhook that paid 1 ${currency} instead of ${AMOUNT} marked the ${table} charge paid`, fix: 'compare result.amountCents and result.currency with the charge before marking it paid (applyWebhook in app/api/_billing.ts)' })
       }
     }
@@ -1812,7 +1854,11 @@ async function hookProbe(ctx: { db: any; schema: any; orm: any; tables: [string,
   if (!hooks.length) return
   stats.hooks = []
   /** Rows in every table but the webhook log and the outbox: what a refused delivery must not change. */
-  const counts = () => tables.filter(([, t]) => !['hook_deliveries', 'mail_outbox'].includes(orm.getTableName(t))).map(([e, t]) => `${e}:${db.select({ n: orm.count() }).from(t).get().n}`).join(',')
+  const counts = async () => {
+    const out: string[] = []
+    for (const [e, t] of tables.filter(([, t]) => !['hook_deliveries', 'mail_outbox'].includes(orm.getTableName(t)))) out.push(`${e}:${(await db.select({ n: orm.count() }).from(t))[0].n}`)
+    return out.join(',')
+  }
   const send = async (router: Router, path: string, body: unknown, ip: string) => {
     try {
       const res = await router.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, { ip })
@@ -1838,14 +1884,14 @@ async function hookProbe(ctx: { db: any; schema: any; orm: any; tables: [string,
       // (1) A wrong secret, and no secret in .env at all: 401/404, nothing written.
       const secret = `crmrails-probe-secret-${crypto.randomUUID()}`
       const kept = process.env[envName]
-      const before = counts()
+      const before = await counts()
       const wrong = await send(r.router, fill(r.path, 'not-the-secret-0123456789'), {}, `crmrails-probe-hook-${++probeIp}`)
       delete process.env[envName]
       const unset = await send(r.router, fill(r.path, 'undefined'), {}, `crmrails-probe-hook-${++probeIp}`)
       const blank = await send(r.router, fill(r.path, ''), {}, `crmrails-probe-hook-${++probeIp}`)
       const refused = [wrong, unset, blank].find((x) => ![401, 403, 404].includes(x.status))
       if (refused) errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown} answers ${refused.status} without the right secret; it must answer 404 (or 401) before reading the body`, fix: `start the handler with: if (!secretOk(c.req.param('secret'), process.env.${envName})) throw new HTTPException(404, { message: 'not found' })` })
-      else if (counts() !== before) errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown} wrote rows on a delivery without the right secret`, fix: 'check the secret first, before anything is stored' })
+      else if ((await counts()) !== before) errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown} wrote rows on a delivery without the right secret`, fix: 'check the secret first, before anything is stored' })
       // (2) A rate limit that holds before the secret is checked (guessing and flooding).
       let limited = false
       for (let i = 0; i < 400 && !limited; i++) limited = (await send(r.router, fill(r.path, `guess-${i}`), {}, 'crmrails-probe-hook-flood')).status === 429
@@ -1912,11 +1958,11 @@ function hookSample(source: string, ctx: { orm: any; tables: [string, any][] }):
     const cents = [s.transform ?? []].flat().includes('cents')
     const value = s.map
       ? Object.keys(s.map)[0]
-      : col.columnType === 'SQLiteTimestamp'
+      : col.dataType === 'date'
         ? '2026-01-15'
-        : col.columnType === 'SQLiteBoolean'
+        : col.dataType === 'boolean'
           ? 'yes'
-          : ['SQLiteInteger', 'SQLiteReal', 'SQLiteNumeric'].includes(col.columnType)
+          : col.dataType === 'number'
             ? cents ? '12.50' : '7'
             : col.enumValues?.length
               ? col.enumValues[0]
@@ -1976,6 +2022,7 @@ async function signinProbe(ctx: {
   db: any
   schema: any
   orm: any
+  tables: [string, any][]
   files: { file: string; text: string; kind: Kind; routers: Router[]; mount: Map<Router, string> }[]
   routesOf: (f: any) => { router: Router; method: string; path: string; shown: string }[]
   call: (router: Router, method: string, path: string, cookie?: string, json?: unknown) => Promise<{ status: number; text: string }>
@@ -2001,26 +2048,26 @@ async function signinProbe(ctx: {
   const PW = 'probe-password-1'
   const hash = await Bun.password.hash(PW, { algorithm: 'bcrypt', cost: 4 }) // cheap: only for probe users in the in-memory database
   let n = 0
-  const person = (role = 'manager') => {
+  const person = async (role = 'manager') => {
     n++
-    return db
+    const [row] = await db
       .insert(users)
       .values({ email: `probe-signin-${n}@crmrails.invalid`, name: `Probe signin ${n}`, passwordHash: hash, role, ...(ctx.orgId !== undefined ? { orgId: ctx.orgId } : {}) })
       .returning()
-      .get() as { id: number; email: string }
+    return row as { id: number; email: string }
   }
-  const sessionFor = (userId: number) => {
+  const sessionFor = async (userId: number) => {
     const id = crypto.randomUUID()
-    db.insert(sessions).values({ id, userId, expiresAt: new Date(Date.now() + 3600_000) }).run()
+    await db.insert(sessions).values({ id, userId, expiresAt: new Date(Date.now() + 3600_000) })
     return id
   }
   const cookie = (session: string) => `${sid}=${session}`
-  const sessionIds = (userId: number) => (db.select({ id: sessions.id }).from(sessions).where(orm.eq(sessions.userId, userId)).all() as { id: string }[]).map((s) => s.id)
-  const hashOf = (userId: number) => db.select({ h: users.passwordHash }).from(users).where(orm.eq(users.id, userId)).get()?.h as string | undefined
-  const lastMail = () => (db.select({ id: mailOutbox.id }).from(mailOutbox).orderBy(orm.desc(mailOutbox.id)).get()?.id ?? 0) as number
+  const sessionIds = async (userId: number) => ((await db.select({ id: sessions.id }).from(sessions).where(orm.eq(sessions.userId, userId))) as { id: string }[]).map((s) => s.id)
+  const hashOf = async (userId: number) => (await db.select({ h: users.passwordHash }).from(users).where(orm.eq(users.id, userId)))[0]?.h as string | undefined
+  const lastMail = async () => ((await db.select({ id: mailOutbox.id }).from(mailOutbox).orderBy(orm.desc(mailOutbox.id)).limit(1))[0]?.id ?? 0) as number
   /** The token at the end of a link in the newest e-mail to `to` after mail id `since`; also looks in `extra` (an answer). */
-  const tokenFor = (to: string, since: number, extra = '') => {
-    const mail = db.select().from(mailOutbox).where(orm.and(orm.eq(mailOutbox.to, to), orm.gt(mailOutbox.id, since))).orderBy(orm.desc(mailOutbox.id)).get()
+  const tokenFor = async (to: string, since: number, extra = '') => {
+    const [mail] = await db.select().from(mailOutbox).where(orm.and(orm.eq(mailOutbox.to, to), orm.gt(mailOutbox.id, since))).orderBy(orm.desc(mailOutbox.id)).limit(1)
     for (const text of [mail ? `${mail.text} ${mail.html ?? ''}` : '', extra]) {
       for (const url of text.match(/https?:\/\/[^\s"'<>]+/g) ?? []) {
         const last = url.split(/[/#?=]/).filter(Boolean).pop() ?? ''
@@ -2029,13 +2076,11 @@ async function signinProbe(ctx: {
     }
     return null
   }
-  const sqlite = db.$client as Database
   /** The table that holds `token` as it is (the outbox, which holds the e-mail itself, aside). */
-  const storedAsIs = (token: string) => {
-    const names = (sqlite.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__drizzle%'").all() as { name: string }[]).map((r) => r.name)
-    for (const name of names) {
-      if (name === orm.getTableName(mailOutbox)) continue
-      if (JSON.stringify(sqlite.query(`SELECT * FROM "${name}"`).all()).includes(token)) return name
+  const storedAsIs = async (token: string) => {
+    for (const [, t] of ctx.tables) {
+      if (t === mailOutbox) continue
+      if (JSON.stringify(await db.select().from(t)).includes(token)) return orm.getTableName(t) as string
     }
     return null
   }
@@ -2055,39 +2100,39 @@ async function signinProbe(ctx: {
   const reset = route('public', 'POST', '/reset')
   if (forgot && reset) {
     const askReset = (email: string) => call(forgot.router, 'POST', '/forgot', undefined, { email })
-    const a = person()
-    const b = person()
-    const since = lastMail()
+    const a = (await person())
+    const b = (await person())
+    const since = (await lastMail())
     const known = await askReset(a.email)
     const unknown = await askReset('probe-nobody@crmrails.invalid')
     if (known.status !== unknown.status || known.text !== unknown.text) {
       flag(forgot, `POST ${forgot.shown} answers ${known.status} ${known.text.slice(0, 80)} for an e-mail with an account and ${unknown.status} ${unknown.text.slice(0, 80)} for one without; anyone can find out who has an account`, 'answer the same (c.json({ ok: true })) in both cases; send the e-mail only when the account exists')
     }
-    const token = tokenFor(a.email, since)
+    const token = (await tokenFor(a.email, since))
     if (!token) skipped(`POST ${reset.shown}`, `POST ${forgot.shown} sent no e-mail with a link to the account`)
     else {
       checked.push('forgot', 'reset')
-      const table = storedAsIs(token)
+      const table = (await storedAsIs(token))
       if (table) flag(forgot, `the token of the reset link is stored as it is in table ${table}; anyone who reads the database (a backup) can reset that password`, hashFix)
-      const aSession = sessionFor(a.id)
-      const bHash = hashOf(b.id)
-      const aHash = hashOf(a.id)
+      const aSession = (await sessionFor(a.id))
+      const bHash = (await hashOf(b.id))
+      const aHash = (await hashOf(a.id))
       const used = await call(reset.router, 'POST', '/reset', undefined, { token, password: 'probe-new-password-1', email: b.email, userId: b.id, id: b.id })
-      if (hashOf(b.id) !== bHash) flag(reset, `POST ${reset.shown} with account A's link changed the password of account B named in the body`, "find the account only by the link's token row (its userId), never by an e-mail or id in the body")
-      else if (!ok(used.status) || hashOf(a.id) === aHash) skipped(`POST ${reset.shown}`, `a fresh link from POST ${forgot.shown} did not set a new password (answered ${used.status} ${used.text.slice(0, 100)})`)
+      if ((await hashOf(b.id)) !== bHash) flag(reset, `POST ${reset.shown} with account A's link changed the password of account B named in the body`, "find the account only by the link's token row (its userId), never by an e-mail or id in the body")
+      else if (!ok(used.status) || (await hashOf(a.id)) === aHash) skipped(`POST ${reset.shown}`, `a fresh link from POST ${forgot.shown} did not set a new password (answered ${used.status} ${used.text.slice(0, 100)})`)
       else {
-        if (sessionIds(a.id).includes(aSession)) flag(reset, `POST ${reset.shown} set a new password but left the account signed in elsewhere`, 'end every session of the account after a reset: endSessions(userId) from ./_signin')
-        const afterFirst = hashOf(a.id)
+        if ((await sessionIds(a.id)).includes(aSession)) flag(reset, `POST ${reset.shown} set a new password but left the account signed in elsewhere`, 'end every session of the account after a reset: endSessions(userId) from ./_signin')
+        const afterFirst = (await hashOf(a.id))
         const again = await call(reset.router, 'POST', '/reset', undefined, { token, password: 'probe-third-password-1' })
-        if (ok(again.status) || hashOf(a.id) !== afterFirst) flag(reset, `a reset link worked twice (POST ${reset.shown} answered ${again.status} the second time)`, 'mark the link used in the same update that checks it: takeToken from ./_signin')
+        if (ok(again.status) || (await hashOf(a.id)) !== afterFirst) flag(reset, `a reset link worked twice (POST ${reset.shown} answered ${again.status} the second time)`, 'mark the link used in the same update that checks it: takeToken from ./_signin')
       }
-      const since2 = lastMail()
+      const since2 = (await lastMail())
       await askReset(a.email)
-      const old = tokenFor(a.email, since2)
+      const old = (await tokenFor(a.email, since2))
       if (old) {
-        const before = hashOf(a.id)
+        const before = (await hashOf(a.id))
         const late = await withClock(25 * 3600_000, () => call(reset.router, 'POST', '/reset', undefined, { token: old, password: 'probe-late-password-1' }))
-        if (ok(late.status) || hashOf(a.id) !== before) flag(reset, `a reset link still worked 25 hours later (POST ${reset.shown} answered ${late.status})`, 'give the link an expiry (30 minutes) and refuse it after: takeToken from ./_signin checks expiresAt')
+        if (ok(late.status) || (await hashOf(a.id)) !== before) flag(reset, `a reset link still worked 25 hours later (POST ${reset.shown} answered ${late.status})`, 'give the link an expiry (30 minutes) and refuse it after: takeToken from ./_signin checks expiresAt')
       }
     }
   }
@@ -2096,45 +2141,45 @@ async function signinProbe(ctx: {
   const invite = route('staff', 'POST', '/invites')
   const accept = route('public', 'POST', '/accept-invite')
   if (invite && accept) {
-    const admin = person('admin')
-    const adminCookie = cookie(sessionFor(admin.id))
+    const admin = (await person('admin'))
+    const adminCookie = cookie((await sessionFor(admin.id)))
     const send = async (email: string) => {
-      const since = lastMail()
+      const since = (await lastMail())
       const res = await call(invite.router, 'POST', '/invites', adminCookie, { email, name: 'Probe invitee', role: 'manager' })
-      return ok(res.status) ? tokenFor(email, since, res.text) : null
+      return ok(res.status) ? (await tokenFor(email, since, res.text)) : null
     }
     const join = (token: string) => call(accept.router, 'POST', '/accept-invite', undefined, { token, password: PW })
-    const userBy = (email: string) => db.select({ id: users.id }).from(users).where(orm.eq(users.email, email)).get() as { id: number } | undefined
+    const userBy = async (email: string) => (await db.select({ id: users.id }).from(users).where(orm.eq(users.email, email)))[0] as { id: number } | undefined
     const email = 'probe-invitee-1@crmrails.invalid'
     const token = await send(email)
     if (!token) skipped(`POST ${accept.shown}`, `an admin's POST ${invite.shown} answered no link`)
     else {
       checked.push('invite')
-      const table = storedAsIs(token)
+      const table = (await storedAsIs(token))
       if (table) flag(invite, `the token of the invite link is stored as it is in table ${table}; anyone who reads the database can join with it`, hashFix)
       const first = await join(token)
-      const joined = userBy(email)
+      const joined = (await userBy(email))
       if (!ok(first.status) || !joined) skipped(`POST ${accept.shown}`, `a fresh invite link did not create the account (answered ${first.status} ${first.text.slice(0, 100)})`)
       else {
-        db.delete(users).where(orm.eq(users.id, joined.id)).run()
+        await db.delete(users).where(orm.eq(users.id, joined.id))
         const again = await join(token)
-        if (ok(again.status) || userBy(email)) flag(accept, `an invite link worked twice (POST ${accept.shown} answered ${again.status} the second time)`, 'mark the invite used in the same update that checks it (usedAt) and refuse a used one')
+        if (ok(again.status) || (await userBy(email))) flag(accept, `an invite link worked twice (POST ${accept.shown} answered ${again.status} the second time)`, 'mark the invite used in the same update that checks it (usedAt) and refuse a used one')
       }
       const lateEmail = 'probe-invitee-2@crmrails.invalid'
       const lateToken = await send(lateEmail)
       // In an app with organizations: the admin of another organization does not see this pending invite.
       const list = route('staff', 'GET', '/invites')
       if (lateToken && list && ctx.orgId !== undefined && schema.organizations) {
-        const otherOrg = db.insert(schema.organizations).values({ name: 'Probe signin B', slug: 'probe-signin-b' }).returning().get().id
-        const other = db.insert(users).values({ email: 'probe-signin-other@crmrails.invalid', name: 'Probe signin other', passwordHash: hash, role: 'admin', orgId: otherOrg }).returning().get()
-        const seen = await call(list.router, 'GET', '/invites', cookie(sessionFor(other.id)))
+        const otherOrg = (await db.insert(schema.organizations).values({ name: 'Probe signin B', slug: 'probe-signin-b' }).returning())[0].id
+        const [other] = await db.insert(users).values({ email: 'probe-signin-other@crmrails.invalid', name: 'Probe signin other', passwordHash: hash, role: 'admin', orgId: otherOrg }).returning()
+        const seen = await call(list.router, 'GET', '/invites', cookie((await sessionFor(other.id))))
         if (ok(seen.status) && seen.text.includes(lateEmail)) {
           errors.push({ check: 'tenants', file: list.file, line: list.line, message: `GET ${list.shown} showed an invite of another organization to its admin`, fix: 'add inOrg(c.get("user"), invites.orgId) to the query' })
         }
       }
       if (lateToken) {
         const late = await withClock(31 * 86400_000, () => join(lateToken))
-        if (ok(late.status) || userBy(lateEmail)) flag(accept, `an invite link still worked 31 days later (POST ${accept.shown} answered ${late.status})`, 'give the invite an expiry (7 days) and refuse it after')
+        if (ok(late.status) || (await userBy(lateEmail))) flag(accept, `an invite link still worked 31 days later (POST ${accept.shown} answered ${late.status})`, 'give the invite an expiry (7 days) and refuse it after')
       }
     }
   }
@@ -2144,16 +2189,16 @@ async function signinProbe(ctx: {
   const verify = route('public', 'POST', '/verify')
   if (signup && verify) {
     const signUp = async (email: string) => {
-      const since = lastMail()
+      const since = (await lastMail())
       await call(signup.router, 'POST', '/signup', undefined, { organization: 'Probe signup', name: 'Probe signup', email, password: PW })
-      return tokenFor(email, since)
+      return (await tokenFor(email, since))
     }
     const confirm = (token: string) => call(verify.router, 'POST', '/verify', undefined, { token })
     const token = await signUp('probe-signup-1@crmrails.invalid')
     if (!token) skipped(`POST ${verify.shown}`, `POST ${signup.shown} sent no e-mail with a link`)
     else {
       checked.push('verify')
-      const table = storedAsIs(token)
+      const table = (await storedAsIs(token))
       if (table) flag(signup, `the token of the e-mail confirmation link is stored as it is in table ${table}`, hashFix)
       const first = await confirm(token)
       if (!ok(first.status)) skipped(`POST ${verify.shown}`, `a fresh confirmation link did not work (answered ${first.status} ${first.text.slice(0, 100)})`)
@@ -2172,23 +2217,23 @@ async function signinProbe(ctx: {
   // ---- changing one's own password ----
   const change = route('staff', 'POST', '/password')
   if (change) {
-    const u = person()
-    const here = sessionFor(u.id)
-    const elsewhere = sessionFor(u.id)
-    const before = hashOf(u.id)
+    const u = (await person())
+    const here = (await sessionFor(u.id))
+    const elsewhere = (await sessionFor(u.id))
+    const before = (await hashOf(u.id))
     for (const json of [{ current: 'probe-wrong-password', password: 'probe-changed-1' }, { password: 'probe-changed-1' }]) {
       const res = await call(change.router, 'POST', '/password', cookie(here), json)
-      if (ok(res.status) || hashOf(u.id) !== before) {
+      if (ok(res.status) || (await hashOf(u.id)) !== before) {
         flag(change, `POST ${change.shown} changed the password without the right current password (sent ${JSON.stringify(json)})`, "require { current } and check it with passwordOk(current, row.passwordHash) from ./_signin before saving; answer 400 when it is wrong")
         break
       }
     }
-    if (hashOf(u.id) === before) {
+    if ((await hashOf(u.id)) === before) {
       const res = await call(change.router, 'POST', '/password', cookie(here), { current: PW, password: 'probe-changed-1' })
-      if (!ok(res.status) || hashOf(u.id) === before) skipped(`POST ${change.shown}`, `it did not change the password with the right current one (answered ${res.status} ${res.text.slice(0, 100)})`)
+      if (!ok(res.status) || (await hashOf(u.id)) === before) skipped(`POST ${change.shown}`, `it did not change the password with the right current one (answered ${res.status} ${res.text.slice(0, 100)})`)
       else {
         checked.push('password')
-        if (sessionIds(u.id).includes(elsewhere)) flag(change, `POST ${change.shown} changed the password but left the person's other sessions signed in`, "sign out the other sessions: endSessions(user.id, getCookie(c, SESSION_COOKIE)) from ./_signin")
+        if ((await sessionIds(u.id)).includes(elsewhere)) flag(change, `POST ${change.shown} changed the password but left the person's other sessions signed in`, "sign out the other sessions: endSessions(user.id, getCookie(c, SESSION_COOKIE)) from ./_signin")
       }
     }
   }
@@ -2198,8 +2243,8 @@ async function signinProbe(ctx: {
   const turnOn = route('staff', 'POST', '/two-factor/on')
   const login = route('public', 'POST', '/login')
   if (start && turnOn && login) {
-    const u = person()
-    const c = cookie(sessionFor(u.id))
+    const u = (await person())
+    const c = cookie((await sessionFor(u.id)))
     const started = await call(start.router, 'POST', '/two-factor/start', c)
     let key: string | null = null
     try {
@@ -2217,9 +2262,9 @@ async function signinProbe(ctx: {
       const signIn = (code?: string) => call(login.router, 'POST', '/login', undefined, { email: u.email, password: PW, ...(code === undefined ? {} : { code }) })
       /** Calls `fn`; true when it created a session for u. */
       const signsIn = async (fn: () => Promise<unknown>) => {
-        const before = sessionIds(u.id).length
+        const before = (await sessionIds(u.id)).length
         await fn()
-        return sessionIds(u.id).length > before
+        return (await sessionIds(u.id)).length > before
       }
       if (await signsIn(() => signIn())) flag(login, `POST ${login.shown} signed in an account with two-factor sign-in on without a code`, 'when user.totpOn, answer { needsCode: true } without a session unless secondFactorOk(user, code) from ./_signin')
       const right = new Set([-1, 0, 1, 2].map((d) => probeTotp(key!, step + d)))
@@ -2338,8 +2383,119 @@ function migrationsOnData() {
   }
 }
 
+/** The SQL statements of every migration in drizzle/, in journal order (null: the file is missing). */
+function migrationStatements() {
+  const dir = join(root, 'drizzle')
+  const journalPath = join(dir, 'meta', '_journal.json')
+  if (!existsSync(journalPath)) return null
+  const entries = (JSON.parse(readFileSync(journalPath, 'utf8')).entries ?? []) as { tag: string }[]
+  const statements = entries.map((e) => {
+    const path = join(dir, `${e.tag}.sql`)
+    if (!existsSync(path)) return null
+    return readFileSync(path, 'utf8')
+      .split('--> statement-breakpoint')
+      .filter((s) => s.split('\n').some((l) => l.trim() && !l.trim().startsWith('--')))
+  })
+  return { entries, statements }
+}
+
+/**
+ * migrationsOnData on Postgres (PGlite, the app's own in-memory database, before its migrations run): one transaction,
+ * rolled back at the end. Migrations are applied one after another; before each one (from the second), a savepoint,
+ * a row in every table (only required columns get a value), the migration, and back to the savepoint.
+ */
+async function migrationsOnDataPg(db: any, orm: any) {
+  const found = migrationStatements()
+  if (!found) return
+  const { entries, statements } = found
+  const exec = async (tx: any, text: string) => ((await tx.execute(orm.sql.raw(text))).rows ?? []) as Record<string, any>[]
+  const quote = (v: string) => `'${v.replace(/'/g, "''")}'`
+  const literal = (type: string) =>
+    /int|numeric|double|real|decimal/.test(type) ? '1' : type === 'boolean' ? 'false' : /timestamp/.test(type) ? 'now()' : type === 'date' ? 'current_date' : /json/.test(type) ? "'{}'" : type === 'bytea' ? "'\\x00'" : type === 'uuid' ? 'gen_random_uuid()' : "'x'"
+  let savepoints = 0
+  const fillRows = async (tx: any) => {
+    const names = (await exec(tx, "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")).map((r) => String(r.name))
+    const info = new Map<string, { cols: Record<string, any>[]; fks: Record<string, any>[] }>()
+    for (const t of names) {
+      const cols = await exec(tx, `SELECT column_name AS name, data_type AS type, is_nullable AS nullable, column_default AS dflt, is_identity AS identity FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${quote(t)} ORDER BY ordinal_position`)
+      const fks = await exec(
+        tx,
+        `SELECT kcu.column_name AS "from", ccu.table_name AS "table", ccu.column_name AS "to" FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public' AND tc.table_name = ${quote(t)}`,
+      )
+      info.set(t, { cols, fks })
+    }
+    const done = new Map<string, Record<string, unknown> | null>()
+    const insert = async (t: string, stack: Set<string>): Promise<Record<string, unknown> | null> => {
+      if (done.has(t)) return done.get(t)!
+      if (stack.has(t)) return null
+      stack.add(t)
+      let row: Record<string, unknown> | null = null
+      const sp = `crmrails_row_${++savepoints}`
+      await exec(tx, `SAVEPOINT ${sp}`)
+      try {
+        const { cols, fks } = info.get(t)!
+        const keys: string[] = []
+        const values: string[] = []
+        for (const c of cols) {
+          if (c.nullable !== 'NO' || c.dflt !== null || c.identity === 'YES') continue
+          const fk = fks.find((f) => f.from === c.name)
+          let v: string
+          if (fk && fk.table !== t && info.has(fk.table)) {
+            const parent = await insert(fk.table, stack)
+            if (!parent) throw new Error('no parent row')
+            const pv = parent[fk.to]
+            v = typeof pv === 'number' ? String(pv) : quote(String(pv))
+          } else v = literal(String(c.type))
+          keys.push(`"${c.name}"`)
+          values.push(v)
+        }
+        const text = keys.length ? `INSERT INTO "${t}" (${keys.join(', ')}) VALUES (${values.join(', ')}) RETURNING *` : `INSERT INTO "${t}" DEFAULT VALUES RETURNING *`
+        row = (await exec(tx, text))[0] ?? null
+        await exec(tx, `RELEASE SAVEPOINT ${sp}`)
+      } catch {
+        await exec(tx, `ROLLBACK TO SAVEPOINT ${sp}`)
+        row = null
+      }
+      stack.delete(t)
+      done.set(t, row)
+      return row
+    }
+    for (const t of names) await insert(t, new Set())
+  }
+  class Rollback extends Error {}
+  try {
+    await db.transaction(async (tx: any) => {
+      for (let k = 0; k < entries.length; k++) {
+        const list = statements[k]
+        if (!list) continue
+        if (k > 0) {
+          await exec(tx, `SAVEPOINT crmrails_data_${k}`)
+          await fillRows(tx)
+          try {
+            for (const s of list) await exec(tx, s)
+          } catch (e) {
+            errors.push({
+              check: 'migrations',
+              file: `drizzle/${entries[k].tag}.sql`,
+              line: 1,
+              message: `fails on a database that already has rows: ${String((e as { cause?: Error })?.cause?.message ?? (e as Error)?.message ?? e).split('\n')[0]}`,
+              fix: 'make the new or changed column optional or give it a default in app/db, then bunx crmrails db --redo',
+            })
+          }
+          await exec(tx, `ROLLBACK TO SAVEPOINT crmrails_data_${k}`)
+        }
+        // On the empty database; a migration that fails here is reported when the app's migrations run.
+        for (const s of list) await exec(tx, s)
+      }
+      throw new Rollback()
+    })
+  } catch (e) {
+    if (!(e instanceof Rollback) && !String((e as Error)?.message).includes('Failed query')) throw e
+  }
+}
+
 try {
-  migrationsOnData()
+  if (!pg) migrationsOnData()
 } catch (e) {
   warnings.push({ check: 'migrations', message: `could not replay migrations on data: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
 }

@@ -16,26 +16,25 @@ import { activeProvider, paymentProviders } from './_payments'
 export const publicProduct = { id: products.id, slug: products.slug, name: products.name, description: products.description, priceCents: products.priceCents, stock: products.stock }
 
 /** Image names (the file part of the stored path) of these products, in display order. */
-export function imagesOf(productIds: number[]) {
+export async function imagesOf(productIds: number[]) {
   const rows = productIds.length
-    ? db
+    ? await db
         .select({ productId: productImages.productId, path: productImages.path })
         .from(productImages)
         .where(inArray(productImages.productId, productIds))
         .orderBy(asc(productImages.position), asc(productImages.id))
-        .all()
     : []
   return (id: number) => rows.filter((r) => r.productId === id).map((r) => r.path.split('/').pop()!)
 }
 
-export function activeProducts() {
-  const rows = db.select(publicProduct).from(products).where(eq(products.active, true)).orderBy(desc(products.id)).all()
-  const images = imagesOf(rows.map((r) => r.id))
+export async function activeProducts() {
+  const rows = await db.select(publicProduct).from(products).where(eq(products.active, true)).orderBy(desc(products.id))
+  const images = await imagesOf(rows.map((r) => r.id))
   return rows.map(({ stock, ...p }) => ({ ...p, inStock: stock > 0, images: images(p.id) }))
 }
 
-export function activeProduct(slug: string) {
-  return activeProducts().find((p) => p.slug === slug)
+export async function activeProduct(slug: string) {
+  return (await activeProducts()).find((p) => p.slug === slug)
 }
 
 const checkout = z.object({
@@ -50,26 +49,25 @@ const checkout = z.object({
 
 export const shopRoutes = new Hono()
   .use('*', async (_c, next) => {
-    expireUnpaid()
+    await expireUnpaid()
     await next()
   })
-  .get('/config', (c) => c.json({ currency: shopCurrency() }))
-  .get('/products', (c) => c.json(activeProducts()))
-  .get('/products/:slug', rateLimit({ max: 120, windowSec: 60 }), (c) => {
-    const p = activeProduct(c.req.param('slug'))
+  .get('/config', async (c) => c.json({ currency: shopCurrency() }))
+  .get('/products', async (c) => c.json(await activeProducts()))
+  .get('/products/:slug', rateLimit({ max: 120, windowSec: 60 }), async (c) => {
+    const p = await activeProduct(c.req.param('slug'))
     if (!p) throw new HTTPException(404, { message: 'product not found' })
     return c.json(p)
   })
   // Only images of active products; never a path, only a stored file name.
-  .get('/images/:name', rateLimit({ max: 600, windowSec: 60 }), (c) => {
+  .get('/images/:name', rateLimit({ max: 600, windowSec: 60 }), async (c) => {
     const name = c.req.param('name')
     if (!/^[\w-]+\.(jpg|png|webp)$/.test(name)) throw new HTTPException(404, { message: 'not found' })
-    const row = db
+    const [row] = await db
       .select({ path: productImages.path })
       .from(productImages)
       .innerJoin(products, eq(products.id, productImages.productId))
       .where(and(eq(productImages.path, `products/${name}`), eq(products.active, true)))
-      .get()
     if (!row) throw new HTTPException(404, { message: 'not found' })
     const mime = name.endsWith('.png') ? 'image/png' : name.endsWith('.webp') ? 'image/webp' : 'image/jpeg'
     return sendStored(c, row.path, { name, mime, inline: true, cache: 'public, max-age=86400' })
@@ -77,24 +75,24 @@ export const shopRoutes = new Hono()
   .post('/checkout', rateLimit({ max: 10, windowSec: 600 }), body(checkout), async (c) => {
     const { website, items, ...customer } = c.req.valid('json')
     if (website) return c.json({ orderUrl: '/shop', redirectUrl: null }) // bot: pretend success, store nothing
-    const { order, token } = placeOrder(items, customer)
+    const { order, token } = await placeOrder(items, customer)
     const orderUrl = `/shop/order/${token}`
     try {
       const payment = await activeProvider().createPayment(order, `${siteUrl()}${orderUrl}`)
-      db.update(orders).set({ paymentId: payment.paymentId }).where(eq(orders.id, order.id)).run()
+      await db.update(orders).set({ paymentId: payment.paymentId }).where(eq(orders.id, order.id))
       return c.json({ orderUrl, redirectUrl: payment.redirectUrl })
     } catch (e) {
       console.error(e)
-      cancelOrder(order, null, 'payment could not start')
+      await cancelOrder(order, null, 'payment could not start')
       throw new HTTPException(502, { message: 'payment could not start; nothing was charged, please try again' })
     }
   })
   // The customer's order page reads this: status and items, never the e-mail, phone or address.
-  .get('/orders/:token', rateLimit({ max: 30, windowSec: 60 }), (c) => {
-    const order = db.select().from(orders).where(eq(orders.tokenHash, hashToken(c.req.param('token')))).get()
+  .get('/orders/:token', rateLimit({ max: 30, windowSec: 60 }), async (c) => {
+    const [order] = await db.select().from(orders).where(eq(orders.tokenHash, hashToken(c.req.param('token'))))
     if (!order) throw new HTTPException(404, { message: 'order not found' })
-    const items = db.select({ name: orderItems.name, priceCents: orderItems.priceCents, qty: orderItems.qty }).from(orderItems).where(eq(orderItems.orderId, order.id)).all()
-    const contact = db.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, order.contactId)).get()
+    const items = await db.select({ name: orderItems.name, priceCents: orderItems.priceCents, qty: orderItems.qty }).from(orderItems).where(eq(orderItems.orderId, order.id))
+    const [contact] = await db.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, order.contactId))
     return c.json({ number: order.id, status: order.status, items, totalCents: order.totalCents, currency: order.currency, firstName: (contact?.name ?? '').split(' ')[0], createdAt: order.createdAt })
   })
   // Payment providers call this. The body is checked by the provider (signature, or asking the provider back).
@@ -105,8 +103,8 @@ export const shopRoutes = new Hono()
     const result = await provider.verifyWebhook(c.req.raw, raw)
     if (!result) throw new HTTPException(400, { message: 'webhook not verified' })
     if (result === 'ignored' || result.status !== 'paid') return c.json({ ok: true })
-    const order = db.select().from(orders).where(eq(orders.id, result.orderId)).get()
+    const [order] = await db.select().from(orders).where(eq(orders.id, result.orderId))
     if (!order) throw new HTTPException(404, { message: 'order not found' })
-    markPaid(order, result)
+    await markPaid(order, result)
     return c.json({ ok: true })
   })

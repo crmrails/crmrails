@@ -16,7 +16,7 @@ export type Reminder = {
   /** Kept in reminders_sent with the row id and the date; renaming a reminder sends again the ones still pending. */
   name: string
   /** Rows whose reminder time has come, with the message to send (null when the row has no address to send to). */
-  due: (now: Date) => { rowId: number; dueAt: Date; mail: Mail | null }[]
+  due: (now: Date) => Promise<{ rowId: number; dueAt: Date; mail: Mail | null }[]>
 }
 
 export type Job = {
@@ -92,17 +92,17 @@ export async function runJobs(list: Job[], now = new Date()): Promise<number> {
   for (const job of list) {
     const slot = latestSlot(job, now)
     if (slot < job.startsAt) continue
-    const claimed = db.insert(jobRuns).values({ job: job.name, slot, startedAt: now }).onConflictDoNothing().returning({ id: jobRuns.id }).get()
+    const [claimed] = await db.insert(jobRuns).values({ job: job.name, slot, startedAt: now }).onConflictDoNothing().returning({ id: jobRuns.id })
     if (!claimed) continue
     ran++
     try {
       await job.run({ now, slot })
-      db.update(jobRuns).set({ finishedAt: new Date() }).where(eq(jobRuns.id, claimed.id)).run()
+      await db.update(jobRuns).set({ finishedAt: new Date() }).where(eq(jobRuns.id, claimed.id))
     } catch (e) {
-      db.update(jobRuns)
+      await db
+        .update(jobRuns)
         .set({ finishedAt: new Date(), error: String((e as Error)?.message ?? e).slice(0, 500) })
         .where(eq(jobRuns.id, claimed.id))
-        .run()
       console.error(`[jobs] ${job.name} failed for ${slot.toISOString()}:`, e)
     }
   }
@@ -110,17 +110,17 @@ export async function runJobs(list: Job[], now = new Date()): Promise<number> {
 }
 
 /** Send every reminder that is due and not sent yet: the claim and the outbox row are written in one transaction. */
-export function sendReminders(list: Reminder[], now = new Date()): number {
+export async function sendReminders(list: Reminder[], now = new Date()): Promise<number> {
   let sent = 0
   for (const reminder of list) {
-    for (const item of reminder.due(now)) {
+    for (const item of await reminder.due(now)) {
       const mail = item.mail
       if (!mail) continue
-      db.transaction((tx) => {
-        const claimed = tx.insert(remindersSent).values({ reminder: reminder.name, rowId: item.rowId, dueAt: item.dueAt, sentAt: now }).onConflictDoNothing().returning({ id: remindersSent.id }).get()
+      await db.transaction(async (tx) => {
+        const [claimed] = await tx.insert(remindersSent).values({ reminder: reminder.name, rowId: item.rowId, dueAt: item.dueAt, sentAt: now }).onConflictDoNothing().returning({ id: remindersSent.id })
         if (!claimed) return
-        const row = sendMail(mail)
-        tx.update(remindersSent).set({ mailId: row.id }).where(eq(remindersSent.id, claimed.id)).run()
+        const row = await sendMail(mail)
+        await tx.update(remindersSent).set({ mailId: row.id }).where(eq(remindersSent.id, claimed.id))
         sent++
       })
     }
