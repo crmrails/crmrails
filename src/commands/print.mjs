@@ -60,6 +60,8 @@ function printed(f, r) {
   if (f.type === 'datetime') return `printDateTime(${v})`
   if (f.type === 'bool') return `${v} == null ? '' : ${v} ? t('yes') : t('no')`
   if (f.type === 'enum' || f.type === 'status') return `${v} == null ? '' : t(${v})`
+  // A file field prints the name of the stored file.
+  if (f.type === 'file') return `${v}?.name ?? ''`
   if (f.type === 'ref') return f.alias ? `${r}.${f.alias} ?? (${v} == null ? '' : '#' + ${v})` : `${v} == null ? '' : '#' + ${v}`
   return v
 }

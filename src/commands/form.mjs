@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { takeSnapshot } from './snapshot.mjs'
-import { an, ensureActivity, labelOf, lit, localeKeys, sampleOf, tr, used } from './entity.mjs'
+import { an, ensureActivity, labelOf, lit, localeKeys, sample, sampleOf, tr, used } from './entity.mjs'
 import { publicReadTables } from './booking.mjs'
 import { ensureLeads, leadTable } from './leads.mjs'
 import { generateMigration } from './db.mjs'
@@ -355,19 +355,21 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
   ]
 
   // ---- test
-  const sample = `{ ${fields.filter((f) => f.required || f.unique).map((f) => `${f.key}: ${pickOf(f) ? `${f.name}Row.id` : sampleOf(f, 1)}`).join(', ')} }`
+  // visitor(n): unique fields get n in their value, so the tests' sends never collide on a unique index.
+  const sent = fields.filter((f) => f.required || f.unique)
+  const visitorCode = `(${sent.some((f) => f.unique && !pickOf(f)) ? 'n' : '_n'} = 1) => ({ ${sent.map((f) => `${f.key}: ${pickOf(f) ? `${f.name}Row.id` : f.unique ? sample(f).code : sampleOf(f, 1)}`).join(', ')} })`
   const url = `/forms/${path}${tenants ? '/${org.slug}' : ''}`
   const T = []
   if (tenants) T.push(`const org = newOrg()`)
   const inForm = tenants ? ', { orgId: org.id }' : ''
   for (const p of picks.filter((p) => p.required)) T.push(`const ${p.name}Row = seed(${p.table}${inForm})`)
-  T.push(`const visitor = ${sample}`)
+  T.push(`const visitor = ${visitorCode}`)
   T.push(`const newest = () => db.select().from(${opts.plural}).orderBy(desc(${opts.plural}.id)).get()`)
   T.push('')
   T.push(`test('a visitor sends the form; ${opts.assign === 'first-admin' ? 'an admin owns the new row' : 'a team member owns the new row'}, other managers do not see it', async () => {`)
   T.push(`  ${tenants ? `as('admin', { org: org.id })` : `as('admin')`}`)
   T.push(`  const b = as('manager'${tenants ? ', { org: org.id }' : ''})`)
-  T.push(`  expect((await anon().request('POST', \`${url}\`, ${leads ? "{ ...visitor, source: { utm_source: 'test-ads', utm_campaign: 'spring' } }" : 'visitor'})).body).toEqual({ ok: true })`)
+  T.push(`  expect((await anon().request('POST', \`${url}\`, ${leads ? "{ ...visitor(), source: { utm_source: 'test-ads', utm_campaign: 'spring' } }" : 'visitor()'})).body).toEqual({ ok: true })`)
   T.push(`  const row = newest()!`)
   T.push(`  const owner = db.select().from(users).where(eq(users.id, row.${ownerKey})).get()!`)
   if (opts.assign === 'first-admin') T.push(`  expect(owner.role).toBe('admin')`)
@@ -387,8 +389,8 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
     T.push(`test('a form without a known organization is refused; another organization never sees the row', async () => {`)
     T.push(`  as('admin', { org: org.id })`)
     T.push(`  const other = as('admin', { org: newOrg().id })`)
-    T.push(`  expect((await anon().request('POST', '/forms/${path}/no-such-organization', visitor)).status).toBe(404)`)
-    T.push(`  expect((await anon().request('POST', \`${url}\`, visitor)).status).toBe(200)`)
+    T.push(`  expect((await anon().request('POST', '/forms/${path}/no-such-organization', visitor(2))).status).toBe(404)`)
+    T.push(`  expect((await anon().request('POST', \`${url}\`, visitor(2))).status).toBe(200)`)
     T.push(`  expect((await other.request('GET', \`/${opts.plural}/\${newest()!.id}\`)).status).toBe(404)`)
     T.push(`})`)
     T.push('')
@@ -396,7 +398,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
   T.push(`test('a bot that fills the hidden field gets ok and stores nothing', async () => {`)
   T.push(`  ${tenants ? `as('admin', { org: org.id })` : `as('admin')`}`)
   T.push(`  const before = newest()?.id`)
-  T.push(`  expect((await anon().request('POST', \`${url}\`, { ...visitor, website: 'spam.example' })).body).toEqual({ ok: true })`)
+  T.push(`  expect((await anon().request('POST', \`${url}\`, { ...visitor(3), website: 'spam.example' })).body).toEqual({ ok: true })`)
   T.push(`  expect(newest()?.id).toBe(before)`)
   T.push(`})`)
   T.push('')
@@ -407,12 +409,12 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
     T.push(`  const row = seed(${p.table}${inForm})`)
     T.push(`  const list = (await anon().request('GET', \`${url}/options\`)).body.${p.name}`)
     T.push(`  expect(list.find((o: { id: number }) => o.id === row.id)).toEqual({ id: row.id, name: row.${p.label} })`)
-    T.push(`  expect((await anon().request('POST', \`${url}\`, { ...visitor, ${p.key}: row.id + 1000 })).status).toBe(400)`)
+    T.push(`  expect((await anon().request('POST', \`${url}\`, { ...visitor(4), ${p.key}: row.id + 1000 })).status).toBe(400)`)
     if (tenants) {
       T.push(`  // A row of another organization is neither offered nor accepted.`)
       T.push(`  const theirs = seed(${p.table}, { orgId: newOrg().id })`)
       T.push(`  expect(list.some((o: { id: number }) => o.id === theirs.id)).toBe(false)`)
-      T.push(`  expect((await anon().request('POST', \`${url}\`, { ...visitor, ${p.key}: theirs.id })).status).toBe(400)`)
+      T.push(`  expect((await anon().request('POST', \`${url}\`, { ...visitor(5), ${p.key}: theirs.id })).status).toBe(400)`)
     }
     T.push(`})`)
     T.push('')
@@ -420,7 +422,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
   T.push(`test('one address is rate-limited after 5 sends in 10 minutes', async () => {`)
   T.push(`  ${tenants ? `as('admin', { org: org.id })` : `as('admin')`}`)
   T.push(`  let last = 0`)
-  T.push(`  for (let i = 0; i < 6; i++) last = (await anon({ ip: '203.0.113.9' }).request('POST', \`${url}\`, visitor)).status`)
+  T.push(`  for (let i = 0; i < 6; i++) last = (await anon({ ip: '203.0.113.9' }).request('POST', \`${url}\`, visitor(10 + i))).status`)
   T.push(`  expect(last).toBe(429)`)
   T.push(`})`)
   const testCode = T.join('\n')
