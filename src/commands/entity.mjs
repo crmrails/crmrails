@@ -225,7 +225,7 @@ const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^
 /** Names from `candidates` that the generated code uses (so imports list only what is needed). */
 export const used = (code, candidates) => candidates.filter((n) => new RegExp(`(^|[^\\w.$']|\\.\\.\\.)${n.replace('$', '\\$')}\\b`).test(code))
 
-const isChoice = (f) => f.type === 'enum' || f.type === 'status'
+export const isChoice = (f) => f.type === 'enum' || f.type === 'status'
 /** Fields the list endpoint filters by: ?stage=won, ?clientId=5, ?boughtOnFrom=…&boughtOnTo=… */
 const isFilter = (f) => isChoice(f) || f.type === 'ref' || f.type === 'date' || f.type === 'datetime'
 /** Fields ?q= searches. */
@@ -320,12 +320,13 @@ function dbFile(e) {
   head.push(`import { ${used(body, ['sqliteTable', 'text', 'integer', 'index', 'uniqueIndex']).join(', ')} } from 'drizzle-orm/sqlite-core'`)
   head.push(`import { ${e.tenants ? 'organizations, users' : 'users'} } from './auth'`)
   const byFile = new Map()
-  for (const L of e.links) byFile.set(L.file, [...new Set([...(byFile.get(L.file) ?? []), L.table])])
+  // users (a link to a person on the team) comes from ./auth, imported above.
+  for (const L of e.links.filter((l) => l.table !== 'users')) byFile.set(L.file, [...new Set([...(byFile.get(L.file) ?? []), L.table])])
   for (const [file, tables] of byFile) head.push(`import { ${tables.join(', ')} } from './${file}'`)
   return head.join('\n') + '\n\n' + body + '\n'
 }
 
-function zodOf(f) {
+export function zodOf(f) {
   let base = {
     text: f.required ? 'z.string().trim().min(1)' : 'z.string().trim()',
     email: 'z.email()',
@@ -469,7 +470,8 @@ function apiFile(e) {
     L_.push('')
   }
   L_.push(`export const ${e.routes} = new Hono<Env>()`)
-  L_.push(`  .use('*', requireUser)`)
+  // With staff roles (crmrails add role) a role gets only the tables app/db/roles.ts gives it.
+  L_.push(e.roles ? `  .use('*', requireUser, allow('${T}'))` : `  .use('*', requireUser)`)
   L_.push(`  .get('/', query(listQuery), (c) => {`)
   if (joined.length || owned || e.tenants) L_.push(`    const user = c.get('user')`)
   L_.push(`    const f = c.req.valid('query')`)
@@ -569,12 +571,13 @@ function apiFile(e) {
   H.push(`import { ${used(bare, ['requireUser', 'Env', 'SessionUser']).map((n) => (n === 'requireUser' ? n : `type ${n}`)).join(', ')} } from './_guard'`)
   H.push(`import { ${used(bare, ['body', 'query']).join(', ')} } from './_validate'`)
   H.push(`import { ${used(bare, ['assertVisible', 'inOrg', 'notFound', 'visibleTo']).join(', ')} } from './_owned'`)
+  if (e.roles) H.push(`import { allow } from './_roles'`)
   H.push(`import { logActivity } from '${e.logFrom}'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }
 
 /** Form state keys and how each becomes JSON. withStatus: the record page also edits the status. */
-function formParts(e, { withStatus = false } = {}) {
+export function formParts(e, { withStatus = false } = {}) {
   const init = []
   const toJson = []
   const fromRow = []
@@ -629,7 +632,7 @@ const statusOptions = (e, current) => {
   return `${list}.map((v) => ({ value: v, label: t(v) }))`
 }
 
-function formFields(e, indent, { withStatus = false, statusFrom = null } = {}) {
+export function formFields(e, indent, { withStatus = false, statusFrom = null } = {}) {
   const pad = ' '.repeat(indent)
   const out = []
   const select = (L, key, required) =>
@@ -659,7 +662,7 @@ const linkCell = (L, row) => {
   return L.hasCard ? `${row}.${L.key} == null ? '' : <a href={link('/${L.url}/:id', { id: ${row}.${L.key} })}>{${text}}</a>` : `${row}.${L.key} == null ? '' : ${text}`
 }
 
-function cellOf(f, row) {
+export function cellOf(f, row) {
   if (f.type === 'ref') return linkCell(f.link, row)
   return {
     text: `${row}.${f.key}`,
@@ -676,7 +679,7 @@ function cellOf(f, row) {
 
 const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'Input', 'Pager', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
 /** The import lines of a page, from what its code uses. */
-function pageImports(e, code, { params = false } = {}) {
+export function pageImports(e, code, { params = false } = {}) {
   const consts = [...e.fields.filter(isChoice).map((f) => f.constName), ...(e.flow ? [`${e.status.constName}_FLOW`] : [])]
   const L = []
   const react = used(code, ['useState', 'FormEvent'])
@@ -690,7 +693,7 @@ function pageImports(e, code, { params = false } = {}) {
 }
 
 /** useQuery lines for the rows a form picks links from, one per linked table. */
-function linkQueries(e, pad) {
+export function linkQueries(e, pad) {
   const seen = new Set()
   const out = []
   for (const L of e.links) {
@@ -1069,7 +1072,8 @@ function testFile(e) {
     return parts.length === 1 ? `${valid}(${n})` : `{ ${parts.join(', ')} }`
   }
   const ownerOf = (L, who) => (L.owned ? `, { ownerId: ${who}.user.id }` : L.createdBy ? `, { createdBy: ${who}.user.id }` : '')
-  const linkLines = (who, suffix = '') => required.map((L) => `  const ${L.name}Row${suffix} = seed(${L.table}${ownerOf(L, who)})\n`).join('')
+  // A required link to a person on the team points at the test's own user.
+  const linkLines = (who, suffix = '') => required.map((L) => (L.table === 'users' ? `  const ${L.name}Row${suffix} = ${who}.user\n` : `  const ${L.name}Row${suffix} = seed(${L.table}${ownerOf(L, who)})\n`)).join('')
   const T = []
   T.push(`/**`)
   T.push(` * A ${words(e.singular)} the API accepts; every test below builds its bodies from here. When you add a format rule`)
@@ -1234,7 +1238,7 @@ function testFile(e) {
   H.push(`// ${pascal(words(e.plural))}: tests written by \`crmrails add entity\`. crmrails check runs them.`)
   H.push(`// Add the business rules of ${words(e.plural)} here: what must be refused, what must add up.`)
   H.push(`import { expect, test } from 'bun:test'`)
-  const tables = [...new Set([...required, ...(foreign ? [foreign] : [])].map((L) => L.table))]
+  const tables = [...new Set([...required, ...(foreign ? [foreign] : [])].map((L) => L.table).filter((t) => t !== 'users'))]
   if (tables.length) H.push(`import { ${tables.join(', ')} } from '../db/schema'`)
   H.push(`import { ${used(code, ['anon', 'as', 'newOrg', 'seed']).join(', ')} } from './harness'`)
   return H.join('\n') + '\n\n' + code + '\n'
@@ -1295,8 +1299,13 @@ function ownerLinkOf(e, ownerFrom) {
 
 /** A table this entity links to (--parent or a ref field): where it lives, what to show of it, whether it is owned. */
 function resolveLink(root, config, { table, kind, name, key, required, title }) {
-  const found = findTable(root, table)
   const flag = kind === 'parent' ? `--parent ${table}` : `${name}:ref:${table}`
+  if (table === 'users') {
+    // A person on the team (who works on it, who is responsible): picked from GET /api/users/names, open to everyone signed in.
+    if (kind === 'parent') throw new Error('--parent users: rows already belong to a person (ownerId); use a field, e.g. assignee:ref:users')
+    return { kind, name, key, required, table, file: 'auth', singular: 'user', url: 'users.names', label: 'name', alias: `${name}Name`, query: 'usersList', title, listArgs: '', items: 'usersList.data', hasCard: false, owned: false, orgScoped: !!config.tenants, createdBy: false, tabs: null }
+  }
+  const found = findTable(root, table)
   if (!found) throw new Error(`${flag}: no table "export const ${table} = sqliteTable(" in app/db; add it first (crmrails add entity ${table} ...)`)
   const indexText = readFileSync(join(root, 'app', 'api', 'index.ts'), 'utf8')
   if (!indexText.includes(`'/${table}'`)) throw new Error(`${flag}: there is no /api/${table} endpoint to pick from`)
@@ -1353,6 +1362,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     routes: `${singular}Routes`,
     shared: opts.shared,
     tenants: !!config.tenants,
+    roles: existsSync(join(root, 'app', 'api', '_roles.ts')),
     ownerKey: opts.shared ? 'createdBy' : 'ownerId',
     ledger: opts.ledger,
     external: opts.external,
@@ -1396,6 +1406,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     e.parent = resolveLink(root, config, { table: opts.parent, kind: 'parent', name: parentSingular, key, required: true, title: pascal(words(parentSingular)) })
     e.links.push(e.parent)
   }
+  if (e.links.filter((L) => L.table === 'users').length > 1) throw new Error('one link to users per entity (the list joins users once); keep one, e.g. assignee:ref:users')
   for (const L of e.links) if (e.fields.some((f) => f.key === L.alias)) throw new Error(`field "${L.alias}" clashes with the name of the linked ${L.singular}; rename it`)
   e.ownerLink = ownerLinkOf(e, opts.ownerFrom)
   // Two links to one table: only the first gets the tab on that table's page.
@@ -1458,6 +1469,8 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   saveConfig(root, fresh)
 
   const out = entitySummary(e, Object.keys(files), tabs, activity.installed, opts.kind)
+  const roles = Object.keys(loadConfig(root).roles ?? {})
+  if (e.roles && roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/${plural} until app/db/roles.ts gives it to them (crmrails help roles)`)
   if (pagerAdded) out.push('app/ui/kit.tsx: added Pager (the list pages use it)')
   if (snap) out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Staff roles and accounts for people outside the company
+
+- `crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]...`: a staff role beyond admin and manager (technician, doctor, team lead). Rights live in `app/db/roles.ts` (`RIGHTS`: per table `can` read/write and `rows` own/all/a column linking to users); `app/api/_roles.ts` applies them: `allow('<table>')` after `requireUser` in every generated router answers 403, and `visibleTo` asks `rowsOf` which rows a role sees (a technician: requests whose `assigneeId` is them). The role is added to `ROLES`, the Team page offers it, the role's navigation shows only its tables, and `app/test/role-<name>.test.ts` is written. Entities added later get `allow()` and answer 403 to the role until `RIGHTS` lists them. Works in apps with organizations.
+- `add entity ... assignee:ref:users`: a link to a person on the team, picked from `/api/users/names`, shown by name in the list (one per entity).
+- `crmrails add accounts <kind> --record <table> [--sees <table> [--by <link>]]... [--create <table>]... [--reads <table>]... [--signup]`: sign-in for residents, dealers, customers, students. Each account belongs to one row of `--record` and sees only rows linked to it; `--create` lets them add rows (link and owner set by the server); `--reads` shows a `--shared` table read-only. Own tables, cookie `<kind>_sid` and guard (`requireAccount`, `mine()` in `app/api/_<kind>.ts`); staff invite from a tab on the record's page (a one-time link, e-mailed); `--signup` opens sign-up. A small cabinet: a shell, list and record pages, an add form. Refused in apps with organizations.
+- `crmrails check`: the route probe calls every staff route as each role (a table it has no right to, or a write where it may only read, must answer 401/403; no route returns or changes a row outside the role's rows) and every account route as a second account of each kind (it never reads, changes or adds to the first one's rows); staff routes answer 401 to accounts, account routes to staff and to other kinds; manager B cannot invite to manager A's record. A file headed `// crmrails:account <kind>` must use `requireAccount` from `./_<kind>`.
+- `crmrails try` signs in as each role and as two accounts of each kind. Recipes: `crmrails help roles|accounts`; the app's AGENTS.md got one line pointing there, and the warehouse example moved to `crmrails help totals` (6,430 bytes for a new app). Smoke test: `SMOKE_ONLY=accounts`.
+
 ### Four holes in check closed (found by judges on a holdout set)
 
 - Public lookups by query parameter: the probe now also calls public GET routes with each non-secret column of every private row as a query parameter (`?number=…`), one at a time. A route that hands out a row by an ordinary column alone fails; columns named like code/token/secret/key/hash/pin are never sent, so a lookup by number AND code stays green. Recipe: `crmrails help public`.

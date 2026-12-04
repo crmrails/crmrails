@@ -1,0 +1,1038 @@
+// crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup] [--title <label>]
+// Sign-in for people outside the company (residents, dealers, customers, students). Each account belongs to one row of
+// --record (a flat, a partner company, a contact) and sees only rows linked to it. Accounts have their own tables,
+// cookie and guard: a staff session never opens their routes and theirs never open staff ones or another kind's.
+// Writes plain files: the tables, a guard (app/api/_<kind>.ts), sign-in routes, staff routes that invite, the routes of
+// their pages, a small cabinet (a shell, list and record pages, a form where --create), and a test.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
+import { insertAtMarker } from '../lib/packs.mjs'
+import { hasBun } from '../lib/run.mjs'
+import { takeSnapshot } from './snapshot.mjs'
+import { generateMigration } from './db.mjs'
+import { LIST_MAX, cellOf, findTable, formFields, formParts, isChoice, labelOf, linkQueries, lit, localeKeys, pageImports, sampleOf, tr, used, zodOf } from './entity.mjs'
+
+const USAGE = `usage: crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup] [--title <label>]
+  <kind>          one word for who they are: resident, dealer, customer, student
+  --record flats  each account belongs to one row of this table and sees what is linked to it
+  --sees requests [--by flat]  rows of requests whose link to the record is theirs (--by: which link, when there are two)
+  --create requests            they may add requests too (linked to their record, whatever they send)
+  --reads stock                a --shared table they may look at, every row, read-only
+  --signup                     anyone may sign up (a new record is made from their name); without it, staff send invite links
+  example: crmrails add accounts resident --record flats --sees requests --create requests`
+
+const snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
+const words = (s) => snake(s).replace(/_/g, ' ')
+
+/** Russian texts of the generated files; English texts derived from table names get a TODO instead. */
+const RU = {
+  'Create an account': 'Создать учётную запись',
+  'I have an account': 'У меня есть учётная запись',
+  'Set your password': 'Задайте пароль',
+  'Save and sign in': 'Сохранить и войти',
+  Invite: 'Пригласить',
+  'Send them this link (it went by e-mail too): {link}': 'Отправьте эту ссылку (она ушла и по почте): {link}',
+  'Nobody has access yet': 'Доступа пока ни у кого нет',
+  'Your sign-in link': 'Ссылка для входа',
+  'Hello, {name}!': 'Здравствуйте, {name}!',
+  'Open this link to set your password: {url}': 'Откройте ссылку, чтобы задать пароль: {url}',
+  'The link works once and expires in {days} days.': 'Ссылка работает один раз и действует {days} дн.',
+  'this invite link was already used or has expired; ask for a new one': 'Ссылка-приглашение уже использована или устарела; попросите новую',
+  'this email already has an account; sign in instead': 'У этой почты уже есть учётная запись; войдите',
+  'nobody can take this yet: the first account is not created': 'Принять это пока некому: первая учётная запись ещё не создана',
+  account: 'учётная запись',
+}
+
+function parseArgs(argv) {
+  const out = { kind: null, record: null, sees: [], create: [], reads: [], signup: false, title: null }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    const opt = a.match(/^--([a-z-]+)(?:=(.*))?$/)
+    if (!opt) {
+      if (out.kind) throw new Error(`unexpected "${a}"\n${USAGE}`)
+      out.kind = a
+      continue
+    }
+    if (opt[1] === 'signup') {
+      out.signup = true
+      continue
+    }
+    const value = opt[2] ?? argv[++i]
+    if (value === undefined || value.startsWith('--')) throw new Error(`--${opt[1]} needs a value\n${USAGE}`)
+    if (opt[1] === 'record') out.record = value
+    else if (opt[1] === 'sees') out.sees.push({ table: value, by: null })
+    else if (opt[1] === 'by') {
+      if (!out.sees.length || out.sees.at(-1).by) throw new Error('--by goes right after --sees <table>: --sees requests --by flat')
+      out.sees.at(-1).by = value
+    } else if (opt[1] === 'create') out.create.push(value)
+    else if (opt[1] === 'reads') out.reads.push(value)
+    else if (opt[1] === 'title') out.title = value
+    else throw new Error(`unknown option --${opt[1]}\n${USAGE}`)
+  }
+  if (!out.kind) throw new Error(USAGE)
+  if (!/^[a-z][a-zA-Z0-9]*$/.test(out.kind) || /s$/.test(out.kind)) throw new Error(`"${out.kind}": name one of them, in camelCase letters, not a plural: resident, dealer, customer`)
+  if (['admin', 'manager', 'user', 'staff', 'portal', 'public'].includes(out.kind)) throw new Error(`"${out.kind}" is taken; pick another word for who they are`)
+  if (!out.record) throw new Error(`--record <table> is required: the table whose one row an account belongs to\n${USAGE}`)
+  for (const t of out.create) if (!out.sees.some((s) => s.table === t)) out.sees.push({ table: t, by: null })
+  if (!out.sees.length && !out.reads.length) throw new Error(`an account that sees nothing has nothing to sign in for; add --sees <table> or --reads <table>\n${USAGE}`)
+  return out
+}
+
+/** The page titles add entity wrote into app/ui/pages.ts (they may be --title labels). */
+function titlesOf(root, table) {
+  const pages = readFileSync(join(root, 'app', 'ui', 'pages.ts'), 'utf8')
+  const read = (path) => pages.match(new RegExp(`path: '${path}', title: t\\('((?:\\\\.|[^'])*)'\\)`))?.[1]?.replace(/\\(.)/g, '$1')
+  return { title: read(`/${table}`) ?? pascal(words(table)), singular: read(`/${table}/:id`) ?? null }
+}
+
+/** What the generator needs about one entity, from crmrails.json (fields with their constant names). */
+function entityOf(root, config, table, flag) {
+  const ent = config.entities?.[table]
+  if (!ent) throw new Error(`${flag} ${table}: no entity ${table} made by crmrails add entity; entities: ${Object.keys(config.entities ?? {}).join(', ') || 'none yet'}`)
+  if (!findTable(root, table)) throw new Error(`${flag} ${table}: no table ${table} in app/db`)
+  const titles = titlesOf(root, table)
+  const fields = (ent.fields ?? []).map((f) => ({ ...f, values: f.values ?? [], refTable: f.ref ?? null, constName: `${snake(ent.singular).toUpperCase()}_${snake(f.name).toUpperCase()}` }))
+  return { ...ent, plural: table, Plural: pascal(table), Singular: pascal(ent.singular), fields, title: titles.title, singularTitle: titles.singular ?? pascal(words(ent.singular)), labelField: fields.find((f) => f.key === ent.label) ?? null }
+}
+
+export async function addAccounts(argv, { root = findRoot() } = {}) {
+  const opts = parseArgs(argv)
+  const config = loadConfig(root)
+  if (config.tenants) throw new Error('add accounts does not support apps with organizations (--tenants) yet: account tables would need orgId and a check of their own. Staff roles (crmrails add role) do work there')
+  const k = opts.kind
+  const K = pascal(k)
+  if (config.accounts?.[k]) throw new Error(`accounts of kind ${k} exist already; change app/api/${k}.ts by hand`)
+  const files = [`app/db/${k}Accounts.ts`, `app/api/_${k}.ts`, `app/api/${k}.ts`, `app/api/${k}-auth.ts`, `app/api/${k}-access.ts`, `app/ui/${K}Shell.tsx`, `app/ui/pages/${K}Join.tsx`, `app/ui/pages/${K}Access.tsx`, `app/test/${k}-accounts.test.ts`]
+  const taken = files.filter((f) => existsSync(join(root, f)))
+  if (taken.length) throw new Error(`${taken.join(', ')} exist already; pick another kind`)
+  const indexText = readFileSync(join(root, 'app', 'api', 'index.ts'), 'utf8')
+  for (const p of [k, `${k}-auth`, `${k}-access`]) if (indexText.includes(`'/${p}'`)) throw new Error(`/api/${p} is mounted already in app/api/index.ts; pick another kind`)
+  for (const n of [`${k}AuthRoutes`, `${k}AccessRoutes`, `${k}CabinetRoutes`]) if (new RegExp(`\\b${n}\\b`).test(indexText)) throw new Error(`${n} is imported already in app/api/index.ts; pick another kind`)
+  for (const t of [`${k}Accounts`, `${k}Sessions`, `${k}Invites`]) if (findTable(root, t)) throw new Error(`a table named ${t} exists already; pick another kind`)
+
+  const rec = entityOf(root, config, opts.record, '--record')
+  if (rec.ledger) throw new Error(`--record ${opts.record}: a ledger row is one move, not someone an account can belong to`)
+  rec.key = `${rec.singular}Id`
+  const reads = opts.reads.map((t) => {
+    const r = entityOf(root, config, t, '--reads')
+    if (!r.shared) throw new Error(`--reads ${t}: ${t} is owned by managers (made without --shared), so its rows are their private data; an account may read only --shared tables. To show an account its own ${t}, link them to the ${opts.record} row and use --sees ${t}`)
+    return r
+  })
+  const readNames = new Set(opts.reads)
+  const sees = opts.sees.map((s) => {
+    if (readNames.has(s.table)) throw new Error(`${s.table} is both --sees and --reads; pick one: --sees for the rows linked to the account's ${rec.singular}, --reads for every row of a shared table`)
+    const e = entityOf(root, config, s.table, '--sees')
+    const links = e.fields.filter((f) => f.ref === opts.record).map((f) => ({ name: f.name, key: f.key, required: f.required }))
+    if (e.parent === opts.record) links.unshift({ name: rec.singular, key: `${rec.singular}Id`, required: true })
+    let by
+    if (s.by) by = links.find((l) => l.name === s.by || l.key === s.by)
+    else if (links.length === 1) by = links[0]
+    if (!by) {
+      throw new Error(
+        s.by
+          ? `--sees ${s.table} --by ${s.by}: ${s.table} has no link named ${s.by} to ${opts.record}${links.length ? `; links: ${links.map((l) => l.name).join(', ')}` : ''}`
+          : links.length
+            ? `--sees ${s.table}: it links to ${opts.record} by ${links.map((l) => l.name).join(' and ')}; say which with --by`
+            : `--sees ${s.table}: ${s.table} has no link to ${opts.record}; add one (e.g. ${rec.singular}:ref:${opts.record}:required) with crmrails add entity, or pick a table that has it`,
+      )
+    }
+    e.by = by
+    e.create = opts.create.includes(s.table)
+    // What an account sees of a row: its fields, not the link that makes it theirs, nor links to tables they may not read.
+    e.shown = e.fields.filter((f) => f.key !== by.key && (f.type !== 'ref' || readNames.has(f.ref)))
+    if (e.create) {
+      e.input = e.fields.filter((f) => f.key !== by.key && f.type !== 'status' && (f.type !== 'ref' || readNames.has(f.ref)))
+      const missing = e.fields.filter((f) => f.required && f.key !== by.key && f.type === 'ref' && !readNames.has(f.ref))
+      if (missing.length) throw new Error(`--create ${s.table}: ${missing.map((f) => `${f.name} (a link to ${f.ref})`).join(', ')} is required, and an account cannot pick ${missing.map((f) => f.ref).join(', ')}; make it optional, or add --reads ${missing[0].ref} if that table is --shared`)
+    }
+    return e
+  })
+  if (new Set(sees.map((e) => e.plural)).size !== sees.length) throw new Error('a table is listed twice in --sees')
+  if (opts.signup) {
+    const others = rec.fields.filter((f) => f.required && f.key !== rec.labelField?.key && f.type !== 'status')
+    if (!rec.labelField || rec.labelField.type !== 'text' || others.length || rec.parent) {
+      throw new Error(`--signup makes a ${rec.singular} from the sign-up form, which asks a name only; ${opts.record} needs ${others.map((f) => f.name).concat(rec.parent ? [rec.parent] : []).join(', ') || 'a text name field'} too. Leave out --signup (staff send invite links) or make those optional`)
+    }
+  }
+  const title = opts.title ?? K
+  const roles = existsSync(join(root, 'app', 'api', '_roles.ts'))
+  const a = { k, K, rec, sees, reads, signup: opts.signup, title, roles, lang: config.lang }
+
+  const snap = takeSnapshot(root, `before add accounts ${k}`)
+  const written = {
+    [`app/db/${k}Accounts.ts`]: dbFile(a),
+    [`app/api/_${k}.ts`]: guardFile(a),
+    [`app/api/${k}-auth.ts`]: authFile(a),
+    [`app/api/${k}-access.ts`]: accessFile(a),
+    [`app/api/${k}.ts`]: routesFile(a),
+    [`app/ui/${K}Shell.tsx`]: shellFile(a),
+    [`app/ui/pages/${K}Join.tsx`]: joinPage(a),
+    [`app/ui/pages/${K}Access.tsx`]: accessPage(a),
+    [`app/test/${k}-accounts.test.ts`]: testFile(a),
+  }
+  for (const e of [...sees, ...reads]) written[`app/ui/pages/${K}${e.Plural}.tsx`] = cabinetPage(a, e)
+  for (const [rel, text] of Object.entries(written)) writeFileSync(join(root, rel), text)
+
+  const inserts = [
+    { file: 'app/db/schema.ts', marker: 'schema', line: `export * from './${k}Accounts'` },
+    { file: 'app/api/index.ts', marker: 'imports', line: `import { ${k}AuthRoutes } from './${k}-auth'` },
+    { file: 'app/api/index.ts', marker: 'imports', line: `import { ${k}AccessRoutes } from './${k}-access'` },
+    { file: 'app/api/index.ts', marker: 'imports', line: `import { ${k}CabinetRoutes } from './${k}'` },
+    { file: 'app/api/index.ts', marker: 'routes', line: `.route('/${k}-auth', ${k}AuthRoutes)` },
+    { file: 'app/api/index.ts', marker: 'routes', line: `.route('/${k}-access', ${k}AccessRoutes)` },
+    { file: 'app/api/index.ts', marker: 'routes', line: `.route('/${k}', ${k}CabinetRoutes)` },
+    { file: 'app/ui/App.tsx', marker: 'app-imports', line: `import { ${K}Shell } from './${K}Shell'` },
+    { file: 'app/ui/App.tsx', marker: 'shells', line: `if (path === '/${k}' || portal?.page.path.startsWith('/${k}/')) return <${K}Shell page={portal?.page} params={portal?.params ?? {}} />` },
+    { file: 'app/ui/pages.ts', marker: 'page-imports', line: `import { ${K}Join } from './pages/${K}Join'` },
+  ]
+  for (const e of [...sees, ...reads]) {
+    const comps = e.by ? `${K}${e.Plural}, ${K}${e.Singular}` : `${K}${e.Plural}`
+    inserts.push({ file: 'app/ui/pages.ts', marker: 'page-imports', line: `import { ${comps} } from './pages/${K}${e.Plural}'` })
+    inserts.push({ file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/${k}/${e.plural}', title: ${tr(e.title)}, component: ${K}${e.Plural}, portal: true },` })
+    if (e.by) inserts.push({ file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/${k}/${e.plural}/:id', title: ${tr(e.singularTitle)}, component: ${K}${e.Singular}, portal: true },` })
+  }
+  inserts.push({ file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/${k}/join/:token', title: ${tr(title)}, component: ${K}Join, public: true },` })
+  const card = `app/ui/pages/${rec.Singular}Card.tsx`
+  const cardText = existsSync(join(root, card)) ? readFileSync(join(root, card), 'utf8') : ''
+  const tab = cardText.includes(`// crmrails:${rec.singular}-tabs`) && cardText.includes(`// crmrails:${rec.singular}-imports`)
+  if (tab) {
+    inserts.push({ file: card, marker: `${rec.singular}-imports`, line: `import { ${K}Access } from './${K}Access'` })
+    inserts.push({ file: card, marker: `${rec.singular}-tabs`, line: `{ key: '${k}-access', title: ${tr(`${title} access`)}, content: <${K}Access ${rec.key}={r.id} /> },` })
+  }
+  for (const ins of inserts) insertAtMarker(root, ins)
+  const todo = []
+  if (config.lang === 'ru') {
+    const have = localeKeys(root)
+    for (const [en, ru] of Object.entries(RU)) if (!have.has(en)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(en)}: ${lit(ru)},` })
+    const english = [title, `${title} access`, `New ${words(sees.find((e) => e.create)?.singular ?? 'record')}`]
+    for (const e of [...sees, ...reads]) english.push(e.title, e.singularTitle, ...e.fields.map(labelOf))
+    for (const text of new Set(english)) {
+      if (have.has(text) || /[^\x00-\x7f]/.test(text)) continue
+      insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(text)}: ${lit(text)}, // TODO translate` })
+      have.add(text)
+      todo.push(text)
+    }
+  }
+  const fresh = loadConfig(root)
+  fresh.accounts = {
+    ...(fresh.accounts ?? {}),
+    [k]: { record: opts.record, recordKey: rec.key, sees: sees.map((e) => ({ table: e.plural, by: e.by.key, ...(e.create ? { create: true } : {}) })), reads: opts.reads, signup: opts.signup },
+  }
+  saveConfig(root, fresh)
+
+  const out = [`added ${k} accounts: each belongs to one ${rec.singular} (${opts.record}) and sees ${[...sees.map((e) => `its ${e.plural}${e.create ? ' (and adds them)' : ''}`), ...reads.map((r) => `every ${r.plural} row, read-only`)].join(', ')}`]
+  out.push(`  sign-in /#/${k} (cookie ${k}_sid, separate from staff): ${opts.signup ? 'sign-up open to anyone, or ' : ''}an invite link staff send from ${tab ? `the "${title} access" tab of /#/${opts.record}/:id` : `POST /api/${k}-access { ${rec.key}, email, name }`}`)
+  out.push(`  api    /api/${k}-auth (me, join, login, logout${opts.signup ? ', signup' : ''}) · /api/${k}-access (staff: invite, list, remove) · /api/${k}/<table> (their rows: ${[...sees.map((e) => `${e.plural} GET${e.create ? ' POST' : ''}`), ...reads.map((r) => `${r.plural} GET`)].join(', ')})`)
+  out.push(`  pages  ${[...sees, ...reads].map((e) => `/#/${k}/${e.plural}`).join(', ')}, /#/${k}/join/<token>`)
+  out.push(`  files  ${Object.keys(written).join(' ')}`)
+  out.push(`  rules  every query in app/api/${k}.ts keeps mine(c.get('account'), <table>.${sees[0]?.by.key ?? rec.key}); what they see of a row: the *Fields objects at its top`)
+  if (!tab) out.push(`  by hand: ${card} has no tabs marker; put <${K}Access ${rec.key}={…} /> from ./${K}Access where staff should invite`)
+  if (roles) out.push(`  roles  staff roles invite only with write on ${opts.record} (app/db/roles.ts)`)
+  out.push(`snapshot: ${snap}`)
+  if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
+  if (hasBun() && existsSync(join(root, 'node_modules', '.bin', 'drizzle-kit'))) out.push(`migration: ${generateMigration(root).message}`)
+  else out.push('next: bunx crmrails db')
+  out.push('next: bunx crmrails check, then bunx crmrails try')
+  console.log(out.join('\n'))
+  return 0
+}
+
+// ---------------------------------------------------------------------------- server files
+
+function dbFile({ k, K, rec }) {
+  const R = rec.key
+  const col = snake(R)
+  return `// ${K} accounts: people outside the company with their own sign-in (crmrails add accounts). Each account belongs to
+// one ${words(rec.singular)} and sees only rows linked to it. Separate from staff users: own tables, own cookie, own guard.
+import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core'
+import { ${rec.plural} } from './${rec.plural}'
+
+export const ${k}Accounts = sqliteTable(
+  '${snake(k)}_accounts',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    // The ${words(rec.singular)} this account belongs to; several accounts may share one. Deleting it removes their access.
+    ${R}: integer('${col}')
+      .notNull()
+      .references(() => ${rec.plural}.id, { onDelete: 'cascade' }),
+    email: text('email').notNull().unique(),
+    name: text('name').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [index('${snake(k)}_accounts_${col.replace(/_id$/, '')}').on(t.${R})],
+)
+
+export const ${k}Sessions = sqliteTable('${snake(k)}_sessions', {
+  id: text('id').primaryKey(),
+  accountId: integer('account_id')
+    .notNull()
+    .references(() => ${k}Accounts.id, { onDelete: 'cascade' }),
+  expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
+})
+
+/** One-time invite links from staff. Only the SHA-256 of the token is stored. */
+export const ${k}Invites = sqliteTable('${snake(k)}_invites', {
+  tokenHash: text('token_hash').primaryKey(),
+  ${R}: integer('${col}')
+    .notNull()
+    .references(() => ${rec.plural}.id, { onDelete: 'cascade' }),
+  email: text('email').notNull(),
+  name: text('name').notNull(),
+  expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
+  usedAt: integer('used_at', { mode: 'timestamp' }),
+})
+`
+}
+
+function guardFile({ k, K, rec, sees }) {
+  const R = rec.key
+  const S = sees[0]
+  return `// ${K} accounts (crmrails add accounts): their session and the filter for their rows. Their own cookie and guard: a staff
+// session never opens a ${words(k)} route, and a ${words(k)} session never opens a staff route or another kind's.
+//   File header:  // crmrails:account ${k}
+//   Router:       new Hono<AccountEnv>().use('*', requireAccount)
+//   Every query:  .where(mine(c.get('account'), ${S ? `${S.plural}.${S.by.key}` : `<table>.${R}`}))
+//   New rows:     ${R}: c.get('account').${R} — never from the request body
+import { createMiddleware } from 'hono/factory'
+import { getCookie } from 'hono/cookie'
+import { HTTPException } from 'hono/http-exception'
+import { and, eq, gt } from 'drizzle-orm'
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
+import { db } from '../db/client'
+import { ${k}Accounts, ${k}Sessions } from '../db/schema'
+
+export const COOKIE = '${snake(k)}_sid'
+const SESSION_DAYS = 30
+
+export type Account = { id: number; ${R}: number; email: string; name: string }
+export type AccountEnv = { Variables: { account: Account } }
+
+export function accountFromSession(sid: string | undefined): Account | null {
+  if (!sid) return null
+  const row = db
+    .select({ id: ${k}Accounts.id, ${R}: ${k}Accounts.${R}, email: ${k}Accounts.email, name: ${k}Accounts.name })
+    .from(${k}Sessions)
+    .innerJoin(${k}Accounts, eq(${k}Accounts.id, ${k}Sessions.accountId))
+    .where(and(eq(${k}Sessions.id, sid), gt(${k}Sessions.expiresAt, new Date())))
+    .get()
+  return row ?? null
+}
+
+/** A signed-in ${words(k)}, or 401. Sets c.get('account'). */
+export const requireAccount = createMiddleware<AccountEnv>(async (c, next) => {
+  const account = accountFromSession(getCookie(c, COOKIE))
+  if (!account) throw new HTTPException(401, { message: 'sign in first' })
+  c.set('account', account)
+  await next()
+})
+
+/** Filter for "rows of this ${words(k)}": the row's link to ${rec.plural} is the account's ${words(rec.singular)}. */
+export function mine(account: Account, column: SQLiteColumn) {
+  return eq(column, account.${R})
+}
+
+export function startSession(accountId: number) {
+  const id = crypto.randomUUID() + crypto.randomUUID()
+  db.insert(${k}Sessions)
+    .values({ id, accountId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400_000) })
+    .run()
+  return id
+}
+
+export const cookieOptions = {
+  httpOnly: true,
+  sameSite: 'Lax' as const,
+  path: '/',
+  secure: process.env.NODE_ENV === 'production',
+  maxAge: SESSION_DAYS * 86400,
+}
+
+export const hashToken = (token: string) => new Bun.CryptoHasher('sha256').update(token).digest('hex')
+`
+}
+
+/** Who on the team owns what an account adds (and the record made at sign-up): code for one function. */
+function teamOwner({ k, rec }, { forRecord = false } = {}) {
+  if (!rec.shared && !forRecord) {
+    return [
+      `/** Who on the team owns what a ${words(k)} adds: the owner of their ${words(rec.singular)}. */`,
+      `function teamOwner(account: Account) {`,
+      `  const linked = db.select({ ownerId: ${rec.plural}.ownerId }).from(${rec.plural}).where(eq(${rec.plural}.id, account.${rec.key})).get()`,
+      `  if (!linked) notFound('${words(rec.singular)}')`,
+      `  return linked.ownerId`,
+      `}`,
+    ]
+  }
+  return [
+    `/** Who on the team owns what a ${words(k)} ${forRecord ? 'signs up with' : 'adds'}: the first admin${rec.shared ? ` (${rec.plural} are shared, nobody owns one)` : ''}. */`,
+    `function teamOwner() {`,
+    `  const admin = db.select({ id: users.id }).from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).get()`,
+    `  if (!admin) throw new HTTPException(503, { message: 'nobody can take this yet: the first account is not created' })`,
+    `  return admin.id`,
+    `}`,
+  ]
+}
+
+function authFile(a) {
+  const { k, K, rec, signup } = a
+  const R = rec.key
+  const label = rec.labelField
+  const L = []
+  L.push(`// crmrails:public — ${words(k)} sign-in (crmrails add accounts): open before signing in, every write rate-limited.`)
+  L.push(signup ? `// Accounts come from staff invites (POST /api/${k}-access) or from sign-up, which makes a new ${words(rec.singular)}.` : `// Accounts come from staff invites (POST /api/${k}-access); there is no sign-up.`)
+  const body = []
+  body.push(`const password = z.string().min(8)`)
+  body.push('')
+  if (signup) body.push(...teamOwner(a, { forRecord: true }), '')
+  body.push(`export const ${k}AuthRoutes = new Hono()`)
+  body.push(`  .get('/me', (c) => {`)
+  body.push(`    const account = accountFromSession(getCookie(c, COOKIE))`)
+  if (label) {
+    body.push(`    const linked = account ? db.select({ label: ${rec.plural}.${label.key} }).from(${rec.plural}).where(eq(${rec.plural}.id, account.${R})).get() : undefined`)
+    body.push(`    return c.json({ account: account ? { name: account.name, email: account.email, record: String(linked?.label ?? '') } : null, signup: ${signup} })`)
+  } else body.push(`    return c.json({ account: account ? { name: account.name, email: account.email, record: '' } : null, signup: ${signup} })`)
+  body.push(`  })`)
+  body.push(`  // An invite link: set a password, get signed in. Each link works once, for 7 days.`)
+  body.push(`  .post('/join', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ token: z.string().min(10), password })), async (c) => {`)
+  body.push(`    const { token, password } = c.req.valid('json')`)
+  body.push(`    const invite = db`)
+  body.push(`      .select()`)
+  body.push(`      .from(${k}Invites)`)
+  body.push(`      .where(and(eq(${k}Invites.tokenHash, hashToken(token)), isNull(${k}Invites.usedAt), gt(${k}Invites.expiresAt, new Date())))`)
+  body.push(`      .get()`)
+  body.push(`    if (!invite) throw new HTTPException(410, { message: 'this invite link was already used or has expired; ask for a new one' })`)
+  body.push(`    const passwordHash = await Bun.password.hash(password)`)
+  body.push(`    const accountId = db.transaction((tx) => {`)
+  body.push(`      tx.update(${k}Invites).set({ usedAt: new Date() }).where(eq(${k}Invites.tokenHash, invite.tokenHash)).run()`)
+  body.push(`      const existing = tx.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email)).get()`)
+  body.push(`      // A new invite for an e-mail that has an account: a new password, and the ${words(rec.singular)} of the invite.`)
+  body.push(`      if (existing) {`)
+  body.push(`        tx.update(${k}Accounts).set({ passwordHash, ${R}: invite.${R} }).where(eq(${k}Accounts.id, existing.id)).run()`)
+  body.push(`        return existing.id`)
+  body.push(`      }`)
+  body.push(`      return tx.insert(${k}Accounts).values({ ${R}: invite.${R}, email: invite.email, name: invite.name, passwordHash }).returning({ id: ${k}Accounts.id }).get().id`)
+  body.push(`    })`)
+  body.push(`    setCookie(c, COOKIE, startSession(accountId), cookieOptions)`)
+  body.push(`    return c.json({ ok: true })`)
+  body.push(`  })`)
+  body.push(`  .post('/login', rateLimit({ max: 10, windowSec: 300 }), body(z.object({ email: z.email().toLowerCase(), password })), async (c) => {`)
+  body.push(`    const { email, password } = c.req.valid('json')`)
+  body.push(`    const account = db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email)).get()`)
+  body.push(`    if (!account || !(await Bun.password.verify(password, account.passwordHash))) throw new HTTPException(401, { message: 'wrong email or password' })`)
+  body.push(`    setCookie(c, COOKIE, startSession(account.id), cookieOptions)`)
+  body.push(`    return c.json({ ok: true })`)
+  body.push(`  })`)
+  body.push(`  .post('/logout', rateLimit({ max: 30, windowSec: 60 }), (c) => {`)
+  body.push(`    const sid = getCookie(c, COOKIE)`)
+  body.push(`    if (sid) db.delete(${k}Sessions).where(eq(${k}Sessions.id, sid)).run()`)
+  body.push(`    deleteCookie(c, COOKIE, { path: '/' })`)
+  body.push(`    return c.json({ ok: true })`)
+  body.push(`  })`)
+  if (signup) {
+    const owner = rec.shared ? 'createdBy' : 'ownerId'
+    body.push(`  // Anyone may sign up (crmrails add accounts --signup): a new ${words(rec.singular)} named after them, owned by the first admin.`)
+    body.push(`  .post('/signup', rateLimit({ max: 5, windowSec: 3600 }), body(z.object({ name: z.string().trim().min(1).max(200), email: z.email().toLowerCase(), password })), async (c) => {`)
+    body.push(`    const { name, email, password } = c.req.valid('json')`)
+    body.push(`    if (db.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, email)).get()) {`)
+    body.push(`      throw new HTTPException(409, { message: 'this email already has an account; sign in instead' })`)
+    body.push(`    }`)
+    body.push(`    const owner = teamOwner()`)
+    body.push(`    const passwordHash = await Bun.password.hash(password)`)
+    body.push(`    const accountId = db.transaction((tx) => {`)
+    body.push(`      const linked = tx.insert(${rec.plural}).values({ ${label.key}: name, ${owner}: owner }).returning({ id: ${rec.plural}.id }).get()`)
+    body.push(`      return tx.insert(${k}Accounts).values({ ${R}: linked.id, email, name, passwordHash }).returning({ id: ${k}Accounts.id }).get().id`)
+    body.push(`    })`)
+    body.push(`    setCookie(c, COOKIE, startSession(accountId), cookieOptions)`)
+    body.push(`    return c.json({ ok: true })`)
+    body.push(`  })`)
+  }
+  const code = body.join('\n')
+  L.push(`import { Hono } from 'hono'`)
+  L.push(`import { getCookie, setCookie, deleteCookie } from 'hono/cookie'`)
+  L.push(`import { HTTPException } from 'hono/http-exception'`)
+  L.push(`import { z } from 'zod'`)
+  L.push(`import { ${used(code, ['and', 'asc', 'eq', 'gt', 'isNull']).join(', ')} } from 'drizzle-orm'`)
+  L.push(`import { db } from '../db/client'`)
+  L.push(`import { ${used(code, [rec.plural, `${k}Accounts`, `${k}Invites`, `${k}Sessions`, 'users']).join(', ')} } from '../db/schema'`)
+  L.push(`import { rateLimit } from './_guard'`)
+  L.push(`import { body } from './_validate'`)
+  L.push(`import { COOKIE, accountFromSession, cookieOptions, hashToken, startSession } from './_${k}'`)
+  return L.join('\n') + '\n\n' + code + '\n'
+}
+
+function accessFile({ k, K, rec, roles }) {
+  const R = rec.key
+  return `// Staff give ${words(k)}s access to one ${words(rec.singular)}: an invite link (shown once and e-mailed; only its SHA-256 is stored),
+// the accounts of a ${words(rec.singular)}, removing one. Only someone who sees the ${words(rec.singular)} (visibleTo) can. Generated by \`crmrails add accounts\`.
+import { Hono } from 'hono'
+import { z } from 'zod'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { ${rec.plural}, ${k}Accounts, ${k}Invites } from '../db/schema'
+import { requireUser, type Env } from './_guard'
+import { body, query } from './_validate'
+import { assertVisible, notFound } from './_owned'
+${roles ? `import { allow } from './_roles'\n` : ''}import { hashToken } from './_${k}'
+import { sendMail } from './_mail'
+import { t } from '../i18n'
+
+const INVITE_DAYS = 7
+
+export const ${k}AccessRoutes = new Hono<Env>()
+  .use('*', requireUser${roles ? `, allow('${rec.plural}')` : ''})
+  // ?${R}=5: who has access to that ${words(rec.singular)}.
+  .get('/', query(z.object({ ${R}: z.coerce.number().int() })), (c) => {
+    const { ${R} } = c.req.valid('query')
+    assertVisible(c.get('user'), ${rec.plural}, ${R}, '${words(rec.singular)}')
+    return c.json(
+      db
+        .select({ id: ${k}Accounts.id, name: ${k}Accounts.name, email: ${k}Accounts.email, createdAt: ${k}Accounts.createdAt })
+        .from(${k}Accounts)
+        .where(eq(${k}Accounts.${R}, ${R}))
+        .all(),
+    )
+  })
+  .post('/', body(z.object({ ${R}: z.number().int(), email: z.email().toLowerCase(), name: z.string().trim().min(1).max(200) })), (c) => {
+    const { ${R}, email, name } = c.req.valid('json')
+    assertVisible(c.get('user'), ${rec.plural}, ${R}, '${words(rec.singular)}')
+    const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+    const expiresAt = new Date(Date.now() + INVITE_DAYS * 86400_000)
+    db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}, email, name, expiresAt }).run()
+    // The same link by e-mail (mail_outbox; delivered only when MAIL_PROVIDER is set). APP_URL makes it absolute.
+    const url = \`\${(process.env.APP_URL ?? new URL(c.req.url).origin).replace(/\\/$/, '')}/#/${k}/join/\${token}\`
+    sendMail({
+      to: email,
+      subject: t('Your sign-in link'),
+      text: [t('Hello, {name}!', { name }), t('Open this link to set your password: {url}', { url }), t('The link works once and expires in {days} days.', { days: INVITE_DAYS })].join('\\n\\n'),
+    })
+    return c.json({ link: \`/#/${k}/join/\${token}\`, expiresAt })
+  })
+  .delete('/:id', (c) => {
+    const account = db.select({ ${R}: ${k}Accounts.${R} }).from(${k}Accounts).where(eq(${k}Accounts.id, Number(c.req.param('id')))).get()
+    if (!account) notFound('account')
+    assertVisible(c.get('user'), ${rec.plural}, account.${R}, 'account')
+    db.delete(${k}Accounts).where(eq(${k}Accounts.id, Number(c.req.param('id')))).run()
+    return c.json({ ok: true })
+  })
+`
+}
+
+/** The column object of a row an account sees: { id, <fields>, <link>Name, createdAt }. */
+function fieldsOf(e, fields, joins) {
+  return `{ id: ${e.plural}.id, ${fields.map((f) => `${f.key}: ${e.plural}.${f.key}`).join(', ')}${joins.map((j) => `, ${j.alias}: ${j.table}.${j.label}`).join('')}, createdAt: ${e.plural}.createdAt }`
+}
+
+/** Links of a row to tables the account may read and that have a name to show: joined for that name. */
+function joinsOf(e, a) {
+  return e.shown
+    .filter((f) => f.type === 'ref')
+    .map((f) => {
+      const r = a.reads.find((x) => x.plural === f.ref)
+      return r?.labelField ? { key: f.key, table: r.plural, label: r.labelField.key, alias: `${f.name}Name` } : null
+    })
+    .filter(Boolean)
+}
+
+function routesFile(a) {
+  const { k, K, rec, sees, reads } = a
+  const R = rec.key
+  const B = []
+  B.push(`const page = z.object({ limit: z.coerce.number().int().min(1).max(${LIST_MAX}).default(50), offset: z.coerce.number().int().min(0).default(0) })`)
+  B.push('')
+  const consts = new Set()
+  for (const e of sees) {
+    const joins = joinsOf(e, a)
+    B.push(`/** What a ${words(k)} sees of each of their ${words(e.plural)}: its fields; not who on the team owns it, nor links to what they may not read. */`)
+    B.push(`const ${e.singular}Fields = ${fieldsOf(e, e.shown, joins)}`)
+    for (const f of e.shown.filter(isChoice)) consts.add(f.constName)
+    if (e.create) {
+      B.push(`const new${e.Singular} = z.object({`)
+      for (const f of e.input) {
+        B.push(`  ${f.key}: ${zodOf(f)},`)
+        if (isChoice(f)) consts.add(f.constName)
+      }
+      B.push(`})`)
+    }
+    B.push('')
+  }
+  for (const r of reads) {
+    r.shown = r.fields.filter((f) => f.type !== 'ref')
+    B.push(`/** What a ${words(k)} sees of the shared ${words(r.plural)}: every row, these fields, read-only. */`)
+    B.push(`const ${r.singular}Fields = ${fieldsOf(r, r.shown, [])}`)
+    B.push('')
+  }
+  if (sees.some((e) => e.create)) B.push(...teamOwner(a), '')
+  const uniqueInput = sees.some((e) => e.create && e.input.some((f) => f.unique))
+  if (uniqueInput) {
+    B.push(`/** A duplicate of a unique value answers 409, naming only the field. */`)
+    B.push(`function refuseDuplicates<T>(save: () => T): T {`)
+    B.push(`  try {`)
+    B.push(`    return save()`)
+    B.push(`  } catch (e) {`)
+    B.push(`    if (String((e as Error).message + String((e as { cause?: unknown }).cause ?? '')).includes('UNIQUE constraint failed')) throw new HTTPException(409, { message: 'this value already exists' })`)
+    B.push(`    throw e`)
+    B.push(`  }`)
+    B.push(`}`)
+    B.push('')
+  }
+  B.push(`export const ${k}CabinetRoutes = new Hono<AccountEnv>()`)
+  B.push(`  .use('*', requireAccount)`)
+  for (const e of sees) {
+    const T = e.plural
+    const joins = joinsOf(e, a)
+    const from = (where) => `db.select(${e.singular}Fields).from(${T})${joins.map((j) => `.leftJoin(${j.table}, eq(${j.table}.id, ${T}.${j.key}))`).join('')}.where(${where})`
+    B.push(`  .get('/${T}', query(page), (c) => {`)
+    B.push(`    const f = c.req.valid('query')`)
+    B.push(`    const where = mine(c.get('account'), ${T}.${e.by.key})`)
+    B.push(`    const rows = ${from('where')}.orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset).all()`)
+    B.push(`    const total = db.select({ n: count() }).from(${T}).where(where).get()?.n ?? 0`)
+    B.push(`    return c.json({ rows, total })`)
+    B.push(`  })`)
+    B.push(`  .get('/${T}/:id', (c) => {`)
+    B.push(`    const row = ${from(`and(eq(${T}.id, Number(c.req.param('id'))), mine(c.get('account'), ${T}.${e.by.key}))`)}.get()`)
+    B.push(`    if (!row) notFound('${words(e.singular)}')`)
+    B.push(`    return c.json(row)`)
+    B.push(`  })`)
+    if (e.create) {
+      const owner = e.shared ? 'createdBy' : 'ownerId'
+      B.push(`  // A new ${words(e.singular)} is always linked to the account's own ${words(rec.singular)}, whatever the body says.`)
+      B.push(`  .post('/${T}', body(new${e.Singular}), (c) => {`)
+      B.push(`    const account = c.get('account')`)
+      B.push(`    const data = c.req.valid('json')`)
+      for (const f of e.input.filter((f) => f.type === 'ref')) {
+        B.push(`    if (data.${f.key} != null && !db.select({ id: ${f.ref}.id }).from(${f.ref}).where(eq(${f.ref}.id, data.${f.key})).get()) notFound('${words(f.name)}')`)
+      }
+      const insert = `db.insert(${T}).values({ ...data, ${e.by.key}: account.${R}, ${owner}: teamOwner(${rec.shared ? '' : 'account'}) }).returning({ id: ${T}.id }).get()`
+      B.push(`    const { id } = ${e.input.some((f) => f.unique) ? `refuseDuplicates(() => ${insert})` : insert}`)
+      B.push(`    return c.json(${from(`eq(${T}.id, id)`)}.get())`)
+      B.push(`  })`)
+    }
+  }
+  for (const r of reads) {
+    const T = r.plural
+    B.push(`  .get('/${T}', query(page), (c) => {`)
+    B.push(`    const f = c.req.valid('query')`)
+    B.push(`    const rows = db.select(${r.singular}Fields).from(${T}).orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset).all()`)
+    B.push(`    const total = db.select({ n: count() }).from(${T}).get()?.n ?? 0`)
+    B.push(`    return c.json({ rows, total })`)
+    B.push(`  })`)
+    B.push(`  .get('/${T}/:id', (c) => {`)
+    B.push(`    const row = db.select(${r.singular}Fields).from(${T}).where(eq(${T}.id, Number(c.req.param('id')))).get()`)
+    B.push(`    if (!row) notFound('${words(r.singular)}')`)
+    B.push(`    return c.json(row)`)
+    B.push(`  })`)
+  }
+  const code = B.join('\n')
+  const tables = [...new Set([...sees.map((e) => e.plural), ...reads.map((r) => r.plural), ...(sees.some((e) => e.create) ? [rec.plural] : []), ...sees.flatMap((e) => joinsOf(e, a).map((j) => j.table)), ...sees.flatMap((e) => (e.create ? e.input.filter((f) => f.type === 'ref').map((f) => f.ref) : []))])]
+  const H = []
+  H.push(`// crmrails:account ${k}`)
+  H.push(`// The routes of ${words(k)}s' own pages: rows linked to their ${words(rec.singular)} only${reads.length ? `, and the shared ${reads.map((r) => words(r.plural)).join(', ')} read-only` : ''}.`)
+  H.push(`// Generated by \`crmrails add accounts\`; edit freely. Every query of their rows keeps mine(c.get('account'), <table>.<link>);`)
+  H.push(`// crmrails check calls each route as another ${words(k)} and as staff, and fails on a leak.`)
+  H.push(`import { Hono } from 'hono'`)
+  if (code.includes('HTTPException')) H.push(`import { HTTPException } from 'hono/http-exception'`)
+  H.push(`import { z } from 'zod'`)
+  H.push(`import { ${used(code, ['and', 'asc', 'count', 'desc', 'eq']).join(', ')} } from 'drizzle-orm'`)
+  H.push(`import { db } from '../db/client'`)
+  H.push(`import { ${[...tables, ...used(code, ['users']), ...[...consts].filter((c) => used(code, [c]).length)].join(', ')} } from '../db/schema'`)
+  H.push(`import { ${used(code, ['body', 'query']).join(', ')} } from './_validate'`)
+  H.push(`import { notFound } from './_owned'`)
+  H.push(`import { ${['mine', 'requireAccount', ...(code.includes('account: Account') ? ['type Account'] : []), 'type AccountEnv'].join(', ')} } from './_${k}'`)
+  return H.join('\n') + '\n\n' + code + '\n'
+}
+
+// ---------------------------------------------------------------------------- pages
+
+function shellFile({ k, K, title, signup }) {
+  const text = `// ${K}s' own pages (crmrails add accounts): their sign-in (cookie ${snake(k)}_sid), their navigation, nothing of the staff app.
+import { useEffect, useState, type FormEvent } from 'react'
+import { client, call } from './api'
+import { pages } from './pages'
+import { ParamsContext, usePath } from './App'
+import { Button, Card, ErrorText, Field, Input, useAction, useQuery, type Page } from './kit'
+import { t } from '../i18n'
+
+/** The pages of ${words(k)}s: paths under /${k}/. */
+const own = pages.filter((p) => p.portal && p.path.startsWith('/${k}/'))
+
+export function ${K}Shell({ page, params }: { page?: Page; params: Record<string, string> }) {
+  const me = useQuery(() => call(client.api['${k}-auth'].me.$get()))
+  const path = usePath()
+  useEffect(() => {
+    window.addEventListener('crmrails:signed-out', me.reload)
+    return () => window.removeEventListener('crmrails:signed-out', me.reload)
+  }, [me.reload])
+
+  if (!me.data) return <div className="center muted">{me.error ?? t('Loading…')}</div>
+  if (!me.data.account) return <SignIn signup={me.data.signup} onDone={me.reload} />
+  const menu = own.filter((p) => !p.hidden && !p.path.includes(':'))
+  const current = page ?? menu[0]
+  const Current = current.component
+  const signOut = async () => {
+    await call(client.api['${k}-auth'].logout.$post())
+    me.reload()
+  }
+  return (
+    <div className="shell">
+      <nav className="nav">
+        <div className="brand">{me.data.account.record || ${tr(title)}}</div>
+        {menu.map((p) => (
+          <a key={p.path} href={\`#\${p.path}\`} className={p === current || path.startsWith(p.path + '/') ? 'active' : ''}>
+            {p.title}
+          </a>
+        ))}
+        <div className="nav-foot">
+          <div className="muted">{me.data.account.name}</div>
+          <Button variant="ghost" onClick={signOut}>
+            {t('Sign out')}
+          </Button>
+        </div>
+      </nav>
+      <main className="main">
+        <ParamsContext.Provider value={params}>
+          <Current key={path} />
+        </ParamsContext.Provider>
+      </main>
+    </div>
+  )
+}
+
+function SignIn({ signup, onDone }: { signup: boolean; onDone: () => void }) {
+  const [mode, setMode] = useState<'login' | 'signup'>('login')
+  // @signup
+  const [form, setForm] = useState({ name: '', email: '', password: '' })
+  const action = useAction(async () => {
+    @send
+    onDone()
+  })
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    action.run()
+  }
+  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value })
+  return (
+    <div className="center">
+      <Card title={mode === 'signup' ? t('Create an account') : t('Sign in')}>
+        <form onSubmit={submit} className="stack">
+          {mode === 'signup' && (
+            <Field label={t('Name')}>
+              <Input value={form.name} onChange={set('name')} required />
+            </Field>
+          )}
+          <Field label={t('Email')}>
+            <Input type="email" value={form.email} onChange={set('email')} required />
+          </Field>
+          <Field label={t('Password')}>
+            <Input type="password" value={form.password} onChange={set('password')} minLength={8} required />
+          </Field>
+          <ErrorText error={action.error} />
+          <Button disabled={action.busy}>{mode === 'signup' ? t('Create an account') : t('Sign in')}</Button>
+          {signup && (
+            <Button type="button" variant="ghost" onClick={() => setMode(mode === 'signup' ? 'login' : 'signup')}>
+              {mode === 'signup' ? t('I have an account') : t('Create an account')}
+            </Button>
+          )}
+        </form>
+      </Card>
+    </div>
+  )
+}
+`
+  const send = signup
+    ? `if (mode === 'signup') await call(client.api['${k}-auth'].signup.$post({ json: form }))\n    else await call(client.api['${k}-auth'].login.$post({ json: { email: form.email, password: form.password } }))`
+    : `// No sign-up for ${words(k)}s (crmrails add accounts without --signup): staff send invite links.\n    if (mode === 'login') await call(client.api['${k}-auth'].login.$post({ json: { email: form.email, password: form.password } }))`
+  return text.replace('  // @signup\n', '').replace('@send', send)
+}
+
+function joinPage({ k, K }) {
+  return `// /#/${k}/join/<token>: a ${words(k)} sets a password from the invite link and is signed in. Generated by \`crmrails add accounts\`.
+import { useState, type FormEvent } from 'react'
+import { client, call } from '../api'
+import { useParams } from '../App'
+import { Button, Card, ErrorText, Field, Input, useAction } from '../kit'
+import { t } from '../../i18n'
+
+export function ${K}Join() {
+  const { token } = useParams<{ token: string }>()
+  const [password, setPassword] = useState('')
+  const join = useAction(async () => {
+    await call(client.api['${k}-auth'].join.$post({ json: { token, password } }))
+    window.location.hash = '/${k}'
+  })
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    join.run()
+  }
+  return (
+    <div className="center">
+      <Card title={t('Set your password')}>
+        <form onSubmit={submit} className="stack">
+          <Field label={t('Password')}>
+            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} required />
+          </Field>
+          <ErrorText error={join.error} />
+          <Button disabled={join.busy}>{t('Save and sign in')}</Button>
+        </form>
+      </Card>
+    </div>
+  )
+}
+`
+}
+
+function accessPage({ k, K, rec }) {
+  const R = rec.key
+  return `// Who of the ${words(k)}s may sign in for one ${words(rec.singular)}: a tab on its page. Generated by \`crmrails add accounts\`.
+// An invite link works once, for 7 days; it is shown here once and e-mailed.
+import { useState, type FormEvent } from 'react'
+import { client, call } from '../api'
+import { Button, ErrorText, Field, Input, Table, date, useAction, useQuery } from '../kit'
+import { t } from '../../i18n'
+
+export function ${K}Access({ ${R} }: { ${R}: number }) {
+  const accounts = useQuery(() => call(client.api['${k}-access'].$get({ query: { ${R}: String(${R}) } })), [${R}])
+  const [form, setForm] = useState({ name: '', email: '' })
+  const [link, setLink] = useState<string | null>(null)
+  const invite = useAction(async () => {
+    const sent = await call(client.api['${k}-access'].$post({ json: { ${R}, ...form } }))
+    setLink(window.location.origin + sent.link)
+    setForm({ name: '', email: '' })
+  })
+  const remove = useAction(async (id: number) => {
+    await call(client.api['${k}-access'][':id'].$delete({ param: { id: String(id) } }))
+    accounts.reload()
+  })
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    invite.run()
+  }
+  return (
+    <div className="stack">
+      <ErrorText error={accounts.error ?? remove.error} />
+      <Table
+        rows={accounts.data}
+        empty={t('Nobody has access yet')}
+        columns={[
+          { key: 'name', title: t('Name'), render: (a) => a.name },
+          { key: 'email', title: t('Email'), render: (a) => a.email },
+          { key: 'since', title: t('Since'), render: (a) => date(a.createdAt) },
+          { key: 'x', title: '', render: (a) => <Button variant="ghost" onClick={() => remove.run(a.id)}>{t('Remove')}</Button> },
+        ]}
+      />
+      <form onSubmit={submit} className="grid">
+        <Field label={t('Name')}>
+          <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+        </Field>
+        <Field label={t('Email')}>
+          <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
+        </Field>
+        <ErrorText error={invite.error} />
+        <Button disabled={invite.busy}>{t('Invite')}</Button>
+      </form>
+      {link && <p>{t('Send them this link (it went by e-mail too): {link}', { link })}</p>}
+    </div>
+  )
+}
+`
+}
+
+/** A list page of one table for an account (and, for rows linked to them, its record page and an add form). */
+function cabinetPage(a, e) {
+  const { k, K } = a
+  const own = !!e.by
+  const api = `client.api.${k}.${e.plural}`
+  const url = `/${k}/${e.plural}`
+  const joins = own ? joinsOf(e, a) : []
+  // The shapes the entity.mjs helpers take: fields with their links, read from the account's routes.
+  const link = (f) => {
+    const r = a.reads.find((x) => x.plural === f.ref)
+    const label = r?.labelField?.key ?? null
+    return { key: f.key, name: f.name, table: f.ref, label, alias: `${f.name}Name`, query: `${f.ref}List`, url: `${k}.${f.ref}`, listArgs: `{ query: { limit: '${LIST_MAX}' } }`, items: `${f.ref}List.data?.rows`, hasCard: false }
+  }
+  const shown = e.shown.map((f) => (f.type === 'ref' ? { ...f, link: { ...link(f), label: joins.some((j) => j.key === f.key) ? link(f).label : null } } : f))
+  const view = { plural: e.plural, fields: shown, flow: null, status: null, parent: null, links: [] }
+  const labelCell = e.labelField && shown.includes(e.labelField) ? `r.${e.labelField.key} || '#' + r.id` : "'#' + r.id"
+  const first = own ? `<a href={link('${url}/:id', { id: r.id })}>{${labelCell}}</a>` : labelCell
+  const cols = [`{ key: 'name', title: ${tr(e.labelField && shown.includes(e.labelField) ? labelOf(e.labelField) : e.singularTitle)}, render: (r) => ${first} }`]
+  for (const f of shown.filter((f) => f !== e.labelField)) cols.push(`{ key: '${f.key}', title: ${tr(labelOf(f))}, render: (r) => ${cellOf(f, 'r')} }`)
+  cols.push(`{ key: 'createdAt', title: t('Added'), render: (r) => date(r.createdAt) }`)
+  const L = []
+  L.push(`const PAGE = 50`)
+  let form = null
+  if (own && e.create) {
+    const input = e.input.map((f) => (f.type === 'ref' ? { ...f, link: link(f) } : f))
+    form = { plural: e.plural, fields: input, flow: null, status: null, parent: null, links: input.filter((f) => f.type === 'ref').map((f) => f.link) }
+    L.push(`const empty = { ${formParts(form).init.join(', ')} }`)
+  }
+  L.push('')
+  L.push(`export function ${K}${e.Plural}() {`)
+  L.push(`  const [offset, setOffset] = useState(0)`)
+  L.push(`  const rows = useQuery(() => call(${api}.$get({ query: { limit: String(PAGE), offset: String(offset) } })), [offset])`)
+  if (form) {
+    L.push(...linkQueries(form, '  '))
+    L.push(`  const [form, setForm] = useState(empty)`)
+    L.push(`  const add = useAction(async () => {`)
+    L.push(`    const f = form`)
+    L.push(`    await call(${api}.$post({ json: { ${formParts(form).toJson.join(', ')} } }))`)
+    L.push(`    setForm(empty)`)
+    L.push(`    rows.reload()`)
+    L.push(`  })`)
+    L.push(`  const submit = (e: FormEvent) => {`)
+    L.push(`    e.preventDefault()`)
+    L.push(`    add.run()`)
+    L.push(`  }`)
+    L.push(`  const set = (k: keyof typeof empty) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })`)
+  }
+  L.push(`  return (`)
+  L.push(`    <div className="stack">`)
+  L.push(`      <Card title={${tr(e.title)}}>`)
+  L.push(`        <ErrorText error={rows.error} />`)
+  L.push(`        <Table`)
+  L.push(`          rows={rows.data?.rows}`)
+  L.push(`          columns={[`)
+  for (const c of cols) L.push(`            ${c},`)
+  L.push(`          ]}`)
+  L.push(`        />`)
+  L.push(`        <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />`)
+  L.push(`      </Card>`)
+  if (form) {
+    L.push(`      <Card title={${tr(`New ${words(e.singular)}`)}}>`)
+    L.push(`        <form onSubmit={submit} className="grid">`)
+    L.push(formFields(form, 10))
+    L.push(`          <ErrorText error={add.error} />`)
+    L.push(`          <Button disabled={add.busy}>{t('Send')}</Button>`)
+    L.push(`        </form>`)
+    L.push(`      </Card>`)
+  }
+  L.push(`    </div>`)
+  L.push(`  )`)
+  L.push(`}`)
+  if (own) {
+    const items = shown.map((f) => `{ label: ${tr(labelOf(f))}, value: ${cellOf(f, 'r')} }`)
+    items.push(`{ label: t('Added'), value: date(r.createdAt) }`)
+    const S = tr(e.singularTitle)
+    L.push('')
+    L.push(`export function ${K}${e.Singular}() {`)
+    L.push(`  const { id } = useParams<{ id: string }>()`)
+    L.push(`  const row = useQuery(() => call(${api}[':id'].$get({ param: { id } })), [id])`)
+    L.push(`  const r = row.data`)
+    L.push(`  if (!r) return <Card title={${S}}>{row.error ? <ErrorText error={row.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>`)
+    L.push(`  return (`)
+    L.push(`    <div className="stack">`)
+    L.push(`      <p>`)
+    L.push(`        <a href={link('${url}')}>← {${tr(e.title)}}</a>`)
+    L.push(`      </p>`)
+    L.push(`      <Card title={${e.labelField && shown.includes(e.labelField) ? `String(r.${e.labelField.key} || ${S} + ' #' + r.id)` : `${S} + ' #' + r.id`}}>`)
+    L.push(`        <DetailList`)
+    L.push(`          items={[`)
+    for (const i of items) L.push(`            ${i},`)
+    L.push(`          ]}`)
+    L.push(`        />`)
+    L.push(`      </Card>`)
+    L.push(`    </div>`)
+    L.push(`  )`)
+    L.push(`}`)
+  }
+  const code = L.join('\n')
+  const head = `// ${pascal(words(e.plural))} a ${words(k)} account sees${own ? ` (those linked to its ${words(a.rec.singular)})` : ' (shared, read-only)'}: /#${url}${own ? ` and /#${url}/<id>` : ''}.\n// Generated by \`crmrails add accounts\`; the API (app/api/${k}.ts) answers ${own ? 'only those rows' : 'every row, nothing to change'}.`
+  const fields = [...shown, ...(form?.fields ?? [])].filter((f, i, all) => all.findIndex((x) => x.key === f.key) === i)
+  const imports = pageImports({ ...view, fields }, code, { params: own })
+  return `${head}\n${imports}\n\n${code}\n`
+}
+
+// ---------------------------------------------------------------------------- test
+
+function testFile(a) {
+  const { k, K, rec, sees } = a
+  const R = rec.key
+  const S = sees.find((e) => e.create) ?? sees[0]
+  const owned = !rec.shared
+  const T = []
+  T.push(`/** A ${words(k)} of ${words(rec.singular)} \`${R}\`, signed in: request(method, '/${k}/...', json?) calls /api with their cookie. */`)
+  T.push(`function ${k}(${R}: number) {`)
+  T.push(`  const account = db.insert(${k}Accounts).values({ ${R}, email: \`${k}-\${crypto.randomUUID()}@example.test\`, name: 'Test ${words(k)}', passwordHash: 'x' }).returning().get()`)
+  T.push(`  const sid = crypto.randomUUID()`)
+  T.push(`  db.insert(${k}Sessions).values({ id: sid, accountId: account.id, expiresAt: new Date(Date.now() + 86400_000) }).run()`)
+  T.push(`  return { account, request: (method: string, path: string, json?: unknown) => send(\`\${COOKIE}=\${sid}\`, method, path, json) }`)
+  T.push(`}`)
+  T.push('')
+  T.push(`async function send(cookie: string, method: string, path: string, json?: unknown) {`)
+  T.push(`  const headers: Record<string, string> = { 'content-type': 'application/json' }`)
+  T.push(`  if (cookie) headers.cookie = cookie`)
+  T.push(`  const res = await api.request(\`/api\${path}\`, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) }, { ip: \`test-${k}-\${crypto.randomUUID()}\` })`)
+  T.push(`  return { status: res.status, cookie: res.headers.get('set-cookie') ?? '', body: await res.json().catch(() => null) }`)
+  T.push(`}`)
+  T.push('')
+  if (S) {
+    const P = S.plural
+    T.push(`test('a ${words(k)} sees only the ${words(P)} of their own ${words(rec.singular)}', async () => {`)
+    T.push(`  const mine = seed(${rec.plural})`)
+    T.push(`  const theirs = seed(${rec.plural})`)
+    T.push(`  const a = ${k}(mine.id)`)
+    T.push(`  const own = seed(${P}, { ${S.by.key}: mine.id })`)
+    T.push(`  const other = seed(${P}, { ${S.by.key}: theirs.id })`)
+    T.push(`  const list = await a.request('GET', '/${k}/${P}')`)
+    T.push(`  expect(list.status).toBe(200)`)
+    T.push(`  expect(list.body.rows.map((r: { id: number }) => r.id)).toEqual([own.id])`)
+    T.push(`  expect((await a.request('GET', \`/${k}/${P}/\${other.id}\`)).status).toBe(404)`)
+    T.push(`})`)
+    T.push('')
+  }
+  if (S?.create) {
+    const P = S.plural
+    const refs = S.input.filter((f) => f.type === 'ref' && f.required)
+    const vals = S.input.filter((f) => f.type !== 'ref' && (f.required || f.unique)).map((f) => `${f.key}: ${sampleOf(f, 1)}`)
+    for (const f of refs) vals.push(`${f.key}: seed(${f.ref}).id`)
+    T.push(`test('a ${words(S.singular)} a ${words(k)} adds is of their ${words(rec.singular)}, whatever the body says${owned ? `, and the owner of the ${words(rec.singular)} sees it` : ''}', async () => {`)
+    T.push(owned ? `  const owner = as('manager')` : `  const owner = as('admin')`)
+    T.push(`  const mine = seed(${rec.plural}${owned ? ', { ownerId: owner.user.id }' : ''})`)
+    T.push(`  const theirs = seed(${rec.plural})`)
+    T.push(`  const created = await ${k}(mine.id).request('POST', '/${k}/${P}', { ${[...vals, `${S.by.key}: theirs.id`].join(', ')} })`)
+    T.push(`  expect(created.status).toBe(200)`)
+    T.push(`  const seen = await owner.request('GET', \`/${P}/\${created.body.id}\`)`)
+    T.push(`  expect(seen.status).toBe(200)`)
+    T.push(`  expect(seen.body.${S.by.key}).toBe(mine.id)`)
+    T.push(`})`)
+    T.push('')
+  }
+  const staffPath = S ? `/${S.plural}` : `/${rec.plural}`
+  const ownPath = S ? `/${k}/${S.plural}` : `/${k}/${a.reads[0].plural}`
+  T.push(`test('${words(k)}s and staff never open each other\\'s routes', async () => {`)
+  T.push(`  const a = ${k}(seed(${rec.plural}).id)`)
+  T.push(`  expect((await a.request('GET', '${staffPath}')).status).toBe(401)`)
+  T.push(`  expect((await a.request('GET', '/users/names')).status).toBe(401)`)
+  T.push(`  expect((await as('admin').request('GET', '${ownPath}')).status).toBe(401)`)
+  T.push(`})`)
+  T.push('')
+  T.push(`test('${owned ? `only staff who see the ${words(rec.singular)} invite a ${words(k)}` : `staff invite a ${words(k)}`}; the link works once and signs them in', async () => {`)
+  T.push(owned ? `  const owner = as('manager')` : `  const owner = as('admin')`)
+  T.push(`  const linked = seed(${rec.plural}${owned ? ', { ownerId: owner.user.id }' : ''})`)
+  T.push(`  const invite = { ${R}: linked.id, email: \`new-\${crypto.randomUUID()}@example.test\`, name: 'New ${words(k)}' }`)
+  if (owned) T.push(`  expect((await as('manager').request('POST', '/${k}-access', invite)).status).toBe(404)`)
+  T.push(`  const sent = await owner.request('POST', '/${k}-access', invite)`)
+  T.push(`  expect(sent.status).toBe(200)`)
+  T.push(`  const token = String(sent.body.link).split('/').pop()`)
+  T.push(`  const joined = await send('', 'POST', '/${k}-auth/join', { token, password: 'secret-123' })`)
+  T.push(`  expect(joined.status).toBe(200)`)
+  T.push(`  expect(joined.cookie).toContain(\`\${COOKIE}=\`)`)
+  T.push(`  expect((await send(joined.cookie.split(';')[0], 'GET', '${ownPath}')).status).toBe(200)`)
+  T.push(`  expect((await send('', 'POST', '/${k}-auth/join', { token, password: 'secret-123' })).status).toBe(410)`)
+  T.push(`})`)
+  const code = T.join('\n')
+  const H = []
+  H.push(`// ${K} accounts: tests written by \`crmrails add accounts\`. crmrails check runs them, and its probe calls every`)
+  H.push(`// route as another ${words(k)} and as staff. Add the rules of what ${words(k)}s may do here.`)
+  H.push(`import { expect, test } from 'bun:test'`)
+  H.push(`import { db } from '../db/client'`)
+  const tables = [...new Set([rec.plural, ...(S ? [S.plural] : []), ...(S?.create ? S.input.filter((f) => f.type === 'ref' && f.required).map((f) => f.ref) : []), `${k}Accounts`, `${k}Sessions`])]
+  H.push(`import { ${tables.join(', ')} } from '../db/schema'`)
+  H.push(`import { api } from '../api'`)
+  H.push(`import { COOKIE } from '../api/_${k}'`)
+  H.push(`import { as, seed } from './harness'`)
+  return H.join('\n') + '\n\n' + code + '\n'
+}

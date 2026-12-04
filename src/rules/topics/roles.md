@@ -1,0 +1,16 @@
+# Staff roles: technician, doctor, team lead
+
+`admin` and `manager` are built in: admins see every row, managers their own. `add role` adds a role with rights per table.
+
+    bunx crmrails add entity requests title:text:required flat:ref:flats:required assignee:ref:users status:status:new,done
+    bunx crmrails add role technician --sees requests --by assignee --can requests:write --can flats:read:all
+    bunx crmrails add role teamLead --can requests:read:all --can flats:read:all
+
+- `--can <table>:read`: GET only; `:write`: also add, change, delete. Rows: the ones the person owns; `:all`: every row.
+- `--sees <table> --by <field>`: the rows whose `<field>` (a `ref:users` field, e.g. `assignee:ref:users`) is the person. Read only, unless `--can <table>:write` too.
+- A table the role is not given answers 403, and its pages leave the role's navigation. A table added later: 403 until you add it.
+- An admin gives the role on the Team page (`POST /api/users` with `role`).
+
+What it writes: `ROLES` in `app/db/auth.ts`; `RIGHTS` in `app/db/roles.ts`, where rights change later; `app/api/_roles.ts` with `allow('<table>')` and `rowsOf`; `app/test/role-<name>.test.ts`. Every generated router starts `.use('*', requireUser, allow('<table>'))`, and `visibleTo` asks `rowsOf` which rows a role sees. A hand-written router of a table does the same.
+
+`crmrails check` calls every staff route as each role: the router of a table the role has no right to (or a write where it may only read) answers 401/403, and no route returns or changes a row outside the role's rows. `crmrails try` signs in as each role. In an app with organizations the rights apply inside the organization.

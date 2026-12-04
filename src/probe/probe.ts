@@ -3,6 +3,10 @@
 //   access    — every route of a protected file answers 401/403 without a session (and with the wrong kind of session);
 //   ownership — rows owned by manager A never reach manager B (GET), and B cannot PATCH/DELETE them;
 //   portal    — rows of portal account A never reach portal account B;
+//   roles     — each staff role of app/db/roles.ts (crmrails add role) gets 403 on the tables it has no right to (and on
+//               writes where it may only read), and never reads or changes rows outside its rows (own, all, assigned);
+//   accounts  — each kind of account (crmrails add accounts): account B never reads, changes or adds to the rows of
+//               account A's record; accounts never open staff routes, staff never open account routes, nor one kind another's;
 //   tenants   — in an app with organizations, rows of organization A never reach an admin or a manager of organization B,
 //               and no route they call changes them;
 //   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return to a visitor a row of
@@ -18,13 +22,13 @@ import { Database } from 'bun:sqlite'
 type Issue = { check: string; file?: string; line?: number; message: string; fix?: string }
 type Route = { method: string; path: string }
 type Router = { routes: Route[]; request: (path: string, init?: RequestInit, env?: unknown) => Promise<Response> | Response }
-type Kind = 'staff' | 'public' | 'portal'
+type Kind = 'staff' | 'public' | 'portal' | 'account'
 
 const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [] }
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
 let probeIp = 0
 const env = () => ({ ip: `crmrails-probe-${++probeIp}` })
@@ -66,8 +70,13 @@ export function publicReadTables(dbDir: string): Set<string> {
   return out
 }
 
-/** Comment lines at the top of the file: that is where crmrails:public / crmrails:portal must be. */
+/** Comment lines at the top of the file: that is where crmrails:public / crmrails:portal / crmrails:account <kind> must be. */
 export function headerKind(text: string): Kind {
+  return headerOf(text).kind
+}
+
+/** The kind of a file and, for `// crmrails:account <kind>`, which kind of account it is for. */
+export function headerOf(text: string): { kind: Kind; account?: string } {
   const head: string[] = []
   for (const line of text.split('\n')) {
     const t = line.trim()
@@ -76,9 +85,11 @@ export function headerKind(text: string): Kind {
     head.push(t)
   }
   const h = head.join('\n')
-  if (/\/\/\s*crmrails:public\b/.test(h)) return 'public'
-  if (/\/\/\s*crmrails:portal\b/.test(h)) return 'portal'
-  return 'staff'
+  if (/\/\/\s*crmrails:public\b/.test(h)) return { kind: 'public' }
+  if (/\/\/\s*crmrails:portal\b/.test(h)) return { kind: 'portal' }
+  const account = h.match(/\/\/\s*crmrails:account\s+(\w+)/)
+  if (account) return { kind: 'account', account: account[1] }
+  return { kind: 'staff' }
 }
 
 function lineOfRoute(text: string, method: string, path: string): number {
@@ -115,7 +126,7 @@ async function main() {
   const apiDir = join(root, 'app', 'api')
   const indexText = existsSync(join(apiDir, 'index.ts')) ? readFileSync(join(apiDir, 'index.ts'), 'utf8') : ''
   const mountOf = (exportName: string) => indexText.match(new RegExp(`\\.route\\(\\s*['"\`]([^'"\`]+)['"\`]\\s*,\\s*${exportName}\\s*\\)`))?.[1] ?? ''
-  const files: { file: string; text: string; kind: Kind; routers: Router[]; mount: Map<Router, string> }[] = []
+  const files: { file: string; text: string; kind: Kind; account?: string; routers: Router[]; mount: Map<Router, string> }[] = []
   for (const name of readdirSync(apiDir).sort()) {
     if (!name.endsWith('.ts') || name === 'index.ts' || name.startsWith('_') || name.endsWith('.test.ts')) continue
     const file = `app/api/${name}`
@@ -123,7 +134,7 @@ async function main() {
     try {
       const mod = await import(join(apiDir, name))
       const entries = Object.entries(mod).filter(([, v]) => isRouter(v)) as [string, Router][]
-      files.push({ file, text, kind: headerKind(text), routers: entries.map(([, v]) => v), mount: new Map(entries.map(([k, v]) => [v, mountOf(k)])) })
+      files.push({ file, text, ...headerOf(text), routers: entries.map(([, v]) => v), mount: new Map(entries.map(([k, v]) => [v, mountOf(k)])) })
     } catch (e) {
       errors.push({ check: 'probe', file, line: 1, message: `could not load the file: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
     }
@@ -208,7 +219,14 @@ async function main() {
   // Every row of organization A, in insertion order (parents first): what the tenant probe watches.
   const orgRows: { table: any; id: unknown }[] = []
   const inProgress = new Set<any>()
-  const skipTable = (t: any) => [users, sessions, organizations].includes(t) || orm.getTableName(t).startsWith('portal_')
+  // Accounts of people outside the company (crmrails add accounts): crmrails.json "accounts" names each kind and its record table.
+  let config: { entities?: Record<string, unknown>; bookings?: Record<string, unknown>; accounts?: Record<string, { record: string; recordKey: string; sees: { table: string; by: string }[]; reads: string[] }> } = {}
+  try {
+    config = JSON.parse(readFileSync(join(root, 'crmrails.json'), 'utf8'))
+  } catch {}
+  const accountKinds = Object.entries(config.accounts ?? {}).filter(([k]) => schema[`${k}Accounts`] && schema[`${k}Sessions`])
+  const accountTables = new Set(accountKinds.flatMap(([k]) => [schema[`${k}Accounts`], schema[`${k}Sessions`], schema[`${k}Invites`]]).filter(Boolean))
+  const skipTable = (t: any) => [users, sessions, organizations].includes(t) || orm.getTableName(t).startsWith('portal_') || accountTables.has(t)
   const hasOrg = (t: any) => tenant && 'orgId' in (orm.getTableColumns(t) as Record<string, unknown>)
   const publicRead = publicReadTables(join(root, 'app', 'db'))
   const isPublicRead = (t: any) => publicRead.has(orm.getTableName(t)) || tables.some(([exp, tt]) => tt === t && publicRead.has(exp))
@@ -375,6 +393,50 @@ async function main() {
     }
   }
 
+  // Accounts (crmrails add accounts): for each kind, account A belongs to the planted (canary) row of its record table and
+  // account B to a row of its own. Each table the kind sees gets one more canary row linked to A's record.
+  type AccountProbe = { kind: string; cookieA: string; cookieB: string; accountA: Record<string, unknown>; recordTable: any; record: string; recordKey: string; recordA: Record<string, unknown>; sees: { table: string; by: string }[]; rows: [any, Record<string, unknown>][] }
+  const accountProbes: AccountProbe[] = []
+  for (const [kind, cfg] of accountKinds) {
+    const recordTable = schema[cfg.record]
+    if (!recordTable) {
+      warnings.push({ check: 'accounts', message: `crmrails.json: the ${kind} accounts belong to ${cfg.record}, which app/db/schema.ts does not export; their probe is skipped` })
+      continue
+    }
+    try {
+      let mod: { COOKIE?: string } = {}
+      try {
+        mod = await import(join(apiDir, `_${kind}.ts`))
+      } catch {}
+      const cookieName = mod.COOKIE ?? `${kind}_sid`
+      const recordCols = orm.getTableColumns(recordTable) as Record<string, unknown>
+      const recordA = seeded.get(recordTable) ?? seed(recordTable)
+      const ownerKey = 'ownerId' in recordCols ? 'ownerId' : 'createdBy' in recordCols ? 'createdBy' : null
+      const recordB = seed(recordTable, { id: undefined, ...(ownerKey ? { [ownerKey]: B.id } : {}) }, { canary: false })
+      const account = (record: Record<string, unknown>, name: string, email: string) => {
+        const row = db.insert(schema[`${kind}Accounts`]).values({ [cfg.recordKey]: record.id, email, name, passwordHash: 'x' }).returning().get()
+        const id = crypto.randomUUID()
+        db.insert(schema[`${kind}Sessions`]).values({ id, accountId: row.id, expiresAt: later }).run()
+        return { row, cookie: `${cookieName}=${id}` }
+      }
+      const a = account(recordA, `${CANARY}-${kind}`, `${CANARY}-${kind}-a@crmrails.invalid`)
+      const b = account(recordB, `Probe ${kind} B`, `probe-${kind}-b@crmrails.invalid`)
+      const rows: [any, Record<string, unknown>][] = []
+      for (const s of cfg.sees ?? []) {
+        if (!schema[s.table]) continue
+        try {
+          rows.push([schema[s.table], seed(schema[s.table], { [s.by]: recordA.id }, { canary: true })])
+        } catch (e) {
+          warnings.push({ check: 'accounts', message: `could not seed ${s.table} for ${kind} A; its probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+        }
+      }
+      accountProbes.push({ kind, cookieA: a.cookie, cookieB: b.cookie, accountA: a.row, recordTable, record: cfg.record, recordKey: cfg.recordKey, recordA, sees: cfg.sees ?? [], rows })
+      stats.accounts = [...(stats.accounts ?? []), kind]
+    } catch (e) {
+      warnings.push({ check: 'accounts', message: `could not create ${kind} probe accounts: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
+    }
+  }
+
   const canaryIds = [...new Set(canaryRows.map((r) => String(r.id)).filter((v) => v !== 'undefined'))]
   // The planted rows as they are in the database now: a PATCH or DELETE that answers 2xx is a leak only if one of them
   // changed (ids repeat across tables, and a shared table that every manager may edit can have a row with the same id).
@@ -409,6 +471,7 @@ async function main() {
 
   const fixAccess = 'register the route after .use("*", requireUser), or add requireUser/requireRole to it; if the user wants it open to anyone, put // crmrails:public on the first line of the file'
   const fixPortalAccess = 'register the route after .use("*", requirePortal) from ./_portal'
+  const fixAccountAccess = (kind?: string) => `register the route after .use('*', requireAccount) from ./_${kind ?? '<kind>'}, and put // crmrails:account ${kind ?? '<kind>'} on the first line`
 
   for (const f of files) {
     const routes = routesOf(f)
@@ -420,8 +483,25 @@ async function main() {
       const path = fill(r.path, '1')
       const anon = await call(r.router, r.method, path)
       if (anon.status !== 401 && anon.status !== 403) {
-        errors.push({ check: 'access', file: f.file, line, message: `${r.method} ${r.shown} answers ${anon.status} without sign-in`, fix: f.kind === 'portal' ? fixPortalAccess : fixAccess })
+        errors.push({ check: 'access', file: f.file, line, message: `${r.method} ${r.shown} answers ${anon.status} without sign-in`, fix: f.kind === 'portal' ? fixPortalAccess : f.kind === 'account' ? fixAccountAccess(f.account) : fixAccess })
         continue
+      }
+      if (f.kind === 'staff') {
+        for (const p of accountProbes) {
+          const res = await call(r.router, r.method, path, p.cookieA)
+          if (res.status === 401 || res.status === 403) continue
+          errors.push({ check: 'access', file: f.file, line, message: `${r.method} ${r.shown} answers ${res.status} to a ${p.kind} account (someone outside the company)`, fix: fixAccess })
+          break
+        }
+      }
+      if (f.kind === 'account') {
+        const others = [{ cookie: A.cookie, who: 'a staff session' }, ...accountProbes.filter((p) => p.kind !== f.account).map((p) => ({ cookie: p.cookieA, who: `a ${p.kind} account` }))]
+        for (const o of others) {
+          const res = await call(r.router, r.method, path, o.cookie)
+          if (res.status === 401 || res.status === 403) continue
+          errors.push({ check: 'access', file: f.file, line, message: `${r.method} ${r.shown} answers ${res.status} to ${o.who}; these routes are for ${f.account} accounts only`, fix: fixAccountAccess(f.account) })
+          break
+        }
       }
       if (f.kind === 'staff' && portal) {
         const res = await call(r.router, r.method, path, portal.A)
@@ -577,6 +657,204 @@ async function main() {
                 }
               }
             }
+          }
+        }
+      }
+    }
+  }
+
+  // ---- staff roles (crmrails add role): app/db/roles.ts says what each role may do; every staff route is called as each ----
+  const exportNameOf = (t: any) => tables.find(([, tt]) => tt === t)?.[0]
+  const snapshotOf = (list: [any, Record<string, unknown>][]) => list.map(([t, r]) => JSON.stringify(db.select().from(t).where(orm.eq(t.id, r.id)).get() ?? null))
+  /** Puts back every row of `list` that changed since `before`; returns their tables. */
+  const restoreChanged = (list: [any, Record<string, unknown>][], before: string[]) => {
+    const now = snapshotOf(list)
+    const changed: any[] = []
+    list.forEach(([t, r], i) => {
+      if (now[i] === before[i]) return
+      changed.push(t)
+      try {
+        if (now[i] !== 'null') db.update(t).set(r).where(orm.eq(t.id, r.id)).run()
+        else db.insert(t).values(r).run()
+      } catch {}
+    })
+    return changed
+  }
+  const watchedCanaries = canaryTables as [any, Record<string, unknown>][]
+  /** The answer holds a row: a non-empty list ({ rows } or an array) or one object with an id. */
+  const someRow = (text: string) => {
+    try {
+      const body = JSON.parse(text)
+      const list = Array.isArray(body) ? body : Array.isArray(body?.rows) ? body.rows : null
+      return list ? list.length > 0 : !!body && typeof body === 'object' && 'id' in body
+    } catch {
+      return false
+    }
+  }
+  let rights: Record<string, Record<string, { can: string; rows: string }>> = {}
+  if (existsSync(join(root, 'app', 'db', 'roles.ts'))) {
+    try {
+      rights = (await import(join(root, 'app', 'db', 'roles.ts'))).RIGHTS ?? {}
+    } catch (e) {
+      errors.push({ check: 'roles', file: 'app/db/roles.ts', line: 1, message: `could not load RIGHTS: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
+    }
+  }
+  // The routers of tables made by crmrails add entity / add booking: each one serves its table and checks allow().
+  const roleTables = new Set([...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {})])
+  for (const [role, given] of Object.entries(rights)) {
+    stats.roles = [...(stats.roles ?? []), role]
+    const R = manager(`role-${role}`, { role })
+    const what = (exp: string) => {
+      const g = given[exp]
+      if (!g) return `nothing on ${exp}`
+      const rows = g.rows === 'all' ? 'every row' : g.rows === 'own' ? 'its own rows' : `rows whose ${g.rows} is them`
+      return `${g.can === 'write' ? 'read and write' : 'read only'} on ${exp}, ${rows}`
+    }
+    const fixRows = (exp: string) => `keep visibleTo(c.get("user"), ${exp}.ownerId) in every query that reads or changes ${exp}; it asks rowsOf (app/api/_roles.ts) which rows a role sees`
+    const fixAllow = (exp: string) => `start the router with .use('*', requireUser, allow('${exp}')) from ./_roles; if the role should have it, give it ${exp} in app/db/roles.ts (ask the user)`
+    for (const f of files) {
+      if (f.kind !== 'staff') continue
+      const own = tableFor(f.file)
+      for (const r of routesOf(f)) {
+        const line = lineOfRoute(f.text, r.method, r.path)
+        const write = r.method !== 'GET'
+        // (r1) the router of a table answers 401/403 where the role has no right to it.
+        const g = own ? given[own] : undefined
+        if (own && roleTables.has(own) && !(g && (!write || g.can === 'write'))) {
+          const before = snapshotOf(watchedCanaries)
+          const res = await call(r.router, r.method, fill(r.path, '1'), R.cookie, write ? {} : undefined)
+          restoreChanged(watchedCanaries, before)
+          if (res.status !== 401 && res.status !== 403) {
+            errors.push({ check: 'roles', file: f.file, line, message: `${r.method} ${r.shown} answers ${res.status} to the ${role} role; app/db/roles.ts gives it ${what(own)}`, fix: fixAllow(own) })
+            continue
+          }
+        }
+        // (r2) reads never return a planted row the role may not see; (r3) writes never change one.
+        if (!write) {
+          // The role owns nothing and nothing is assigned to it here: on the router of an owned table it may read
+          // (but not every row of), any row in the answer is someone else's, text fields or not.
+          const ownRows = own && roleTables.has(own) && g && g.rows !== 'all' && 'ownerId' in (orm.getTableColumns(schema[own]) as Record<string, unknown>)
+          for (const path of r.path.includes(':') ? canaryIds.map((id) => fill(r.path, id)) : [fill(r.path, 'x')]) {
+            const res = await call(r.router, 'GET', path, R.cookie)
+            if (res.status >= 300) continue
+            const hit = ownRows && someRow(res.text) ? own : [...new Set([...res.text.matchAll(/crmrails-canary-(\w+)/g)].map((m) => exportOf(m[1])))].find((exp) => exp && given[exp]?.rows !== 'all')
+            if (!hit) continue
+            errors.push({ check: 'roles', file: f.file, line, message: `GET ${r.shown} returned a row of ${hit} to the ${role} role; app/db/roles.ts gives it ${what(hit)}`, fix: fixRows(hit) })
+            break
+          }
+          continue
+        }
+        if (!r.path.includes(':')) continue
+        let hit: string | undefined
+        search: for (const id of canaryIds) {
+          for (const json of r.method === 'DELETE' ? [undefined] : patchBodies(f.file)) {
+            const before = snapshotOf(watchedCanaries)
+            await call(r.router, r.method, fill(r.path, id), R.cookie, json)
+            hit = restoreChanged(watchedCanaries, before)
+              .map(exportNameOf)
+              .find((exp) => exp && !(given[exp]?.can === 'write' && given[exp]?.rows === 'all'))
+            if (hit) break search
+          }
+        }
+        if (hit) errors.push({ check: 'roles', file: f.file, line, message: `${r.method} ${r.shown} let the ${role} role change a row of ${hit}; app/db/roles.ts gives it ${what(hit)}`, fix: given[hit]?.can === 'write' ? fixRows(hit) : fixAllow(own ?? hit) })
+      }
+    }
+  }
+
+  // ---- accounts (crmrails add accounts): account B of each kind never reads, changes or adds to account A's rows ----
+  /** A body for a new row of table t: every column a form would send, links to planted rows, then `overrides`. */
+  const forge = (t: any, overrides: Record<string, unknown>) => {
+    const out: Record<string, unknown> = {}
+    const cols = orm.getTableColumns(t) as Record<string, any>
+    const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
+    const parents = new Map<string, any>()
+    for (const fk of sqliteCore.getTableConfig(t).foreignKeys) {
+      const ref = fk.reference()
+      if (ref.columns.length === 1) parents.set(keyOf.get(ref.columns[0])!, ref.foreignTable)
+    }
+    for (const [key, col] of Object.entries(cols)) {
+      if (col.primary || ['ownerId', 'createdBy', 'orgId', 'createdAt', 'updatedAt'].includes(key)) continue
+      if (parents.has(key)) {
+        const parent = parents.get(key) === users ? undefined : seeded.get(parents.get(key))
+        if (parent) out[key] = parent.id
+      } else if (col.enumValues?.length) out[key] = col.enumValues[0]
+      else if (col.dataType === 'string') out[key] = `${NEUTRAL}-${crypto.randomUUID().slice(0, 8)}`
+      else if (col.dataType === 'number') out[key] = 1
+      else if (col.dataType === 'boolean') out[key] = false
+      else if (col.dataType === 'date') out[key] = new Date().toISOString()
+    }
+    return { ...out, ...overrides }
+  }
+  for (const p of accountProbes) {
+    const mine = files.filter((f) => f.kind === 'account' && f.account === p.kind)
+    const by = (exp: string | undefined) => p.sees.find((s) => s.table === exp)?.by
+    const fixMine = (exp: string | undefined) =>
+      by(exp) ? `filter every query of ${exp} with mine(c.get('account'), ${exp}.${by(exp)}) from ./_${p.kind}` : `return only rows linked to the account's ${p.record} row: mine(c.get('account'), <table>.<link>) from ./_${p.kind}`
+    const watched = [...p.rows, ...watchedCanaries]
+    const ids = [...new Set([...p.rows.map(([, r]) => String(r.id)), ...canaryIds])]
+    // Account B has no rows of its own in the probe: on a route of a table it sees, any row in the answer is someone else's.
+    for (const phase of ['GET', 'write']) {
+     for (const f of mine) {
+      for (const r of routesOf(f)) {
+        const line = lineOfRoute(f.text, r.method, r.path)
+        const table = r.path.split('/')[1]
+        if ((r.method === 'GET') !== (phase === 'GET')) continue
+        if (r.method === 'GET') {
+          const seen = !!by(table) && !!schema[table]
+          const own = seen ? p.rows.filter(([t]) => t === schema[table]).map(([, row]) => String(row.id)) : []
+          for (const path of r.path.includes(':') ? [...new Set([...own, ...ids])].map((id) => fill(r.path, id)) : [fill(r.path, 'x')]) {
+            const res = await call(r.router, 'GET', path, p.cookieB)
+            if (res.status >= 300 || !(leaked(res.text) || (seen && someRow(res.text)))) continue
+            const exp = leakedTable(res.text, f.file) ?? (exportOf(table) ? table : schema[table] ? table : undefined)
+            errors.push({ check: 'accounts', file: f.file, line, message: `GET ${r.shown} returned a row of another ${p.kind} (table ${exp ?? '?'}) to ${p.kind} B`, fix: fixMine(exp ?? table) })
+            break
+          }
+          continue
+        }
+        if (r.path.includes(':')) {
+          let hit: string | undefined
+          search: for (const id of ids) {
+            for (const json of r.method === 'DELETE' ? [undefined] : patchBodies(f.file)) {
+              const before = snapshotOf(watched)
+              await call(r.router, r.method, fill(r.path, id), p.cookieB, json)
+              hit = restoreChanged(watched, before).map(exportNameOf)[0]
+              if (hit) break search
+            }
+          }
+          if (hit) errors.push({ check: 'accounts', file: f.file, line, message: `${r.method} ${r.shown} let ${p.kind} B change a row of another ${p.kind} (table ${hit})`, fix: fixMine(hit) })
+          continue
+        }
+        // A new row: B sends A's record as the link; the row must still be B's.
+        const link = by(table)
+        if (r.method !== 'POST' || !link || !schema[table]) continue
+        const t = schema[table]
+        const linkedToA = () => (db.select({ n: orm.count() }).from(t).where(orm.eq(t[link], p.recordA.id)).get()?.n ?? 0) as number
+        const before = linkedToA()
+        const res = await call(r.router, 'POST', fill(r.path, 'x'), p.cookieB, forge(t, { [link]: p.recordA.id }))
+        if (res.status < 300 && linkedToA() > before) {
+          errors.push({ check: 'accounts', file: f.file, line, message: `POST ${r.shown} let ${p.kind} B add a row of another ${p.kind} (${table}.${link} came from the request body)`, fix: `set ${link} from c.get('account').${p.recordKey}, never from the request body` })
+        }
+      }
+     }
+    }
+    // Staff give access: manager B never invites to, lists or removes the accounts of manager A's record.
+    const access = files.find((f) => f.file === `app/api/${p.kind}-access.ts`)
+    if (access && 'ownerId' in (orm.getTableColumns(p.recordTable) as Record<string, unknown>)) {
+      const accounts = schema[`${p.kind}Accounts`]
+      for (const r of routesOf(access)) {
+        const line = lineOfRoute(access.text, r.method, r.path)
+        const fixSee = `check the ${p.record} row first: assertVisible(c.get('user'), ${p.record}, <id>, '...') from ./_owned`
+        if (r.method === 'POST' && r.path === '/') {
+          const res = await call(r.router, 'POST', '/', B.cookie, { [p.recordKey]: p.recordA.id, email: `probe-invite-${p.kind}@crmrails.invalid`, name: 'Probe invite' })
+          if (res.status < 300) errors.push({ check: 'accounts', file: access.file, line, message: `POST ${r.shown} let manager B invite a ${p.kind} to manager A's ${p.record} row (answered ${res.status})`, fix: fixSee })
+        } else if (r.method === 'GET' && r.path === '/') {
+          const res = await call(r.router, 'GET', `/?${p.recordKey}=${p.recordA.id}`, B.cookie)
+          if (res.status < 300 && leaked(res.text)) errors.push({ check: 'accounts', file: access.file, line, message: `GET ${r.shown} listed the ${p.kind} accounts of manager A's ${p.record} row to manager B`, fix: fixSee })
+        } else if (r.method === 'DELETE' && r.path.includes(':')) {
+          await call(r.router, 'DELETE', fill(r.path, String(p.accountA.id)), B.cookie)
+          if (!db.select().from(accounts).where(orm.eq(accounts.id, p.accountA.id)).get()) {
+            db.insert(accounts).values(p.accountA).run()
+            errors.push({ check: 'accounts', file: access.file, line, message: `DELETE ${r.shown} let manager B remove a ${p.kind} account of manager A's ${p.record} row`, fix: fixSee })
           }
         }
       }

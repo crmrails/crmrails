@@ -7,6 +7,10 @@
 // booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel.
 // In an app with organizations (crmrails.json "tenants") the admin signs up a first organization and the admin of
 // a second one sees, edits and links to none of its rows; forms are sent to the first organization's slug.
+// Staff roles (crmrails add role): a person of each role gets 403 on tables it has no right to and on writes where it
+// may only read, and sees only its rows (own, all, or assigned to it). Accounts (crmrails add accounts): staff invite two
+// accounts of each kind to two records; each sees and adds only rows of its own record, never opens staff routes, and
+// staff never open theirs.
 // The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
 // "all passed" or "N failed"; exit code 1 on a failure.
 import { spawn, spawnSync } from 'node:child_process'
@@ -73,7 +77,8 @@ export async function tryApp({ root = findRoot() } = {}) {
     process.exit(130)
   })
 
-  const lines = [`crmrails try: the app on port ${port} with a temporary database; an admin, managers A and B, a signed-out visitor${tenants ? ", the admin of another organization" : ''}`]
+  const extra = [...Object.keys(config.roles ?? {}).map((r) => `a ${r}`), ...Object.keys(config.accounts ?? {}).map((k) => `two ${k} accounts`)]
+  const lines = [`crmrails try: the app on port ${port} with a temporary database; an admin, managers A and B, a signed-out visitor${tenants ? ", the admin of another organization" : ''}${extra.length ? `, ${extra.join(', ')}` : ''}`]
   let failed = 0
   let errors500 = 0
   const report = (name, problems, did, skipped = null) => {
@@ -161,6 +166,7 @@ export async function tryApp({ root = findRoot() } = {}) {
       want(team, await who('POST', '/auth/login', { email: `manager-${n}@example.com`, password: PASSWORD }), 200)
     }
     want(team, await A('GET', '/users'), 403)
+    const aId = (await A('GET', '/auth/me')).body?.user?.id ?? null
     want(team, await A('GET', '/users/names'), 200)
     want(team, await anon('GET', '/users/names'), 401)
     let org = null // the first organization: { id, slug }
@@ -198,7 +204,12 @@ export async function tryApp({ root = findRoot() } = {}) {
       n++
       const out = {}
       for (const col of columns[name] ?? []) {
-        if (col.primary || SKIP_KEYS.has(col.key) || col.ref === 'users') continue
+        if (col.primary || SKIP_KEYS.has(col.key)) continue
+        // A required link to a person on the team: manager A.
+        if (col.ref === 'users') {
+          if (col.notNull && aId != null) out[col.key] = aId
+          continue
+        }
         const f = fields.find((x) => x.key === col.key)
         if (col.ref) {
           const parent = rowsOfA.get(col.ref)
@@ -370,6 +381,165 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (want(problems, x, 200) && rowsOf(x.body)?.length) problems.push(`${shown(x)}: shows ${rowsOf(x.body).length} changes of another organization`)
       }
       report('activity', problems, `A's changes are in the log${X ? "; not in another organization's" : ''}`)
+    }
+
+    // ---- staff roles (crmrails add role) ----
+    for (const [role, given] of Object.entries(config.roles ?? {})) {
+      const problems = []
+      const R = session(`the ${role}`)
+      const email = `${role.toLowerCase()}@example.com`
+      want(problems, await admin('POST', '/users', { email, password: PASSWORD, name: `Try ${role}`, role }), 200)
+      want(problems, await R('POST', '/auth/login', { email, password: PASSWORD }), 200)
+      const me = (await R('GET', '/auth/me')).body?.user
+      if (!me?.id) {
+        report(`role ${role}`, problems.length ? problems : [`the ${role} could not sign in`])
+        continue
+      }
+      const closed = []
+      const assigned = []
+      for (const [plural, ent] of Object.entries(entities)) {
+        const g = given[plural]
+        const url = `/${plural}`
+        const row = rowsOfA.get(plural)
+        const fix = ` (app/db/roles.ts gives the ${role} ${g ? `${g.can} on ${plural}, rows: ${g.rows}` : `nothing on ${plural}`}; app/api/${plural}.ts: .use('*', requireUser, allow('${plural}')))`
+        if (!g) {
+          const r = await R('GET', url)
+          if (r.status === 200) problems.push(`${shown(r)}: answered 200; expected 403${fix}`)
+          else want(problems, r, 403)
+          closed.push(plural)
+          continue
+        }
+        want(problems, await R('GET', url), 200)
+        if (g.can === 'read' && !ent.ledger && row) {
+          const made = bodyFor(plural, ent.fields ?? [])
+          if (!made.missing) {
+            const r = await R('POST', url, made.body)
+            if (r.status === 200) problems.push(`${shown(r)}: added a row; expected 403${fix}`)
+            else want(problems, r, 403)
+          }
+          const d = await R('DELETE', `${url}/${row.id}`)
+          if (d.status === 200) problems.push(`${shown(d)}: deleted manager A's row; expected 403${fix}`)
+          else want(problems, d, 403)
+        }
+        if (!columns[plural]?.some((c) => c.key === 'ownerId') || !row) continue
+        if (g.rows === 'all') want(problems, await R('GET', `${url}/${row.id}`), 200)
+        else if (g.rows === 'own') {
+          const r = await R('GET', `${url}/${row.id}`)
+          if (r.status === 200) problems.push(`${shown(r)}: answered manager A's row; the ${role} sees only its own${fix}`)
+          else want(problems, r, 404)
+        } else {
+          const mine = await A('POST', url, { ...bodyFor(plural, ent.fields ?? []).body, [g.rows]: me.id })
+          const other = await A('POST', url, bodyFor(plural, ent.fields ?? []).body)
+          if (!want(problems, mine, 200) || !want(problems, other, 200)) continue
+          const list = await R('GET', `${url}?limit=500`)
+          if (want(problems, list, 200)) {
+            const ids = rowsOf(list.body)?.map((x) => x.id) ?? []
+            if (!ids.includes(mine.body.id)) problems.push(`${shown(list)}: the row assigned to the ${role} is missing${fix}`)
+            if (ids.includes(other.body.id)) problems.push(`${shown(list)}: lists a row not assigned to the ${role}${fix}`)
+          }
+          const seen = await R('GET', `${url}/${other.body.id}`)
+          if (seen.status === 200) problems.push(`${shown(seen)}: answered a row not assigned to the ${role}${fix}`)
+          else want(problems, seen, 404)
+          assigned.push(`${plural} by ${g.rows}`)
+        }
+      }
+      const readOnly = Object.entries(given).filter(([, g]) => g.can === 'read').map(([t]) => t)
+      const did = [`signs in`, ...(closed.length ? [`403 on ${closed.join(', ')}`] : []), ...(assigned.length ? [`sees only the rows assigned to it (${assigned.join(', ')})`] : []), ...(readOnly.length ? [`reads ${readOnly.join(', ')} but its writes there get 403`] : [])]
+      report(`role ${role}`, problems, did.join('; '))
+    }
+
+    // ---- accounts (crmrails add accounts) ----
+    const accountSessions = []
+    for (const [kind, acc] of Object.entries(config.accounts ?? {})) {
+      const problems = []
+      const name = `${kind} accounts`
+      const recEnt = entities[acc.record]
+      const rec1 = rowsOfA.get(acc.record)
+      if (!rec1) {
+        report(name, [], '', `it needs a ${acc.record} row, and ${acc.record} failed above`)
+        continue
+      }
+      const second = await A('POST', `/${acc.record}`, bodyFor(acc.record, recEnt?.fields ?? []).body)
+      if (!want(problems, second, 200)) {
+        report(name, problems)
+        continue
+      }
+      const rec2 = second.body
+      const one = session(`${kind} 1`)
+      const two = session(`${kind} 2`)
+      for (const [who, rec, n] of [
+        [one, rec1, 1],
+        [two, rec2, 2],
+      ]) {
+        const sent = await A('POST', `/${kind}-access`, { [acc.recordKey]: rec.id, email: `${kind.toLowerCase()}-${n}@example.com`, name: `Try ${kind} ${n}` })
+        if (!want(problems, sent, 200)) continue
+        want(problems, await who('POST', `/${kind}-auth/join`, { token: String(sent.body?.link ?? '').split('/').pop(), password: PASSWORD }), 200)
+      }
+      if (problems.length) {
+        report(name, problems)
+        continue
+      }
+      const me = await one('GET', `/${kind}-auth/me`)
+      if (want(problems, me, 200) && !me.body?.account) problems.push(`${shown(me)}: no account after joining by the invite link`)
+      const recName = recEnt?.singular ?? singularOf(acc.record)
+      const leakFix = (s) => ` (app/api/${kind}.ts: mine(c.get('account'), ${s.table}.${s.by}))`
+      for (const s of acc.sees) {
+        const url = `/${kind}/${s.table}`
+        const fields = entities[s.table]?.fields ?? []
+        let id = null
+        if (s.create) {
+          const made = bodyFor(s.table, fields)
+          const r = await one('POST', url, { ...made.body, [s.by]: rec2.id })
+          if (want(problems, r, 200)) id = r.body?.id ?? null
+          else if (r.status === 400) problems.push(`the body try sent: ${JSON.stringify(made.body)}`)
+          if (id) {
+            const staff = await A('GET', `/${s.table}/${id}`)
+            if (want(problems, staff, 200) && staff.body?.[s.by] !== rec1.id) problems.push(`${shown(r)} with ${s.by} of another ${recName} in the body: the row went to ${recName} ${staff.body?.[s.by]}; set ${s.by} from c.get('account') (app/api/${kind}.ts)`)
+          }
+        } else {
+          const r = await A('POST', `/${s.table}`, { ...bodyFor(s.table, fields).body, [s.by]: rec1.id })
+          if (want(problems, r, 200)) id = r.body?.id ?? null
+        }
+        if (id == null) continue
+        const l1 = await one('GET', url)
+        if (want(problems, l1, 200) && !rowsOf(l1.body)?.some((x) => x.id === id)) problems.push(`${shown(l1)}: the ${singularOf(s.table)} of their own ${recName} is missing`)
+        const l2 = await two('GET', url)
+        if (want(problems, l2, 200) && rowsOf(l2.body)?.some((x) => x.id === id)) problems.push(`${shown(l2)}: lists a row of another ${kind}${leakFix(s)}`)
+        const g2 = await two('GET', `${url}/${id}`)
+        if (g2.status === 200) problems.push(`${shown(g2)}: answered a row of another ${kind}; expected 404${leakFix(s)}`)
+        else want(problems, g2, 404)
+        want(problems, await one('GET', `/${s.table}`), 401)
+        want(problems, await A('GET', url), 401)
+        want(problems, await anon('GET', url), 401)
+      }
+      for (const r of acc.reads ?? []) {
+        const l = await one('GET', `/${kind}/${r}`)
+        if (want(problems, l, 200) && rowsOfA.get(r) && !rowsOf(l.body)?.some((x) => x.id === rowsOfA.get(r).id)) problems.push(`${shown(l)}: the shared ${r} row of manager A is missing`)
+      }
+      want(problems, await one('GET', '/users/names'), 401)
+      if (columns[acc.record]?.some((c) => c.key === 'ownerId')) {
+        const r = await B('POST', `/${kind}-access`, { [acc.recordKey]: rec1.id, email: `${kind.toLowerCase()}-stolen@example.com`, name: 'Stolen' })
+        if (r.status === 200) problems.push(`${shown(r)}: manager B invited someone to manager A's ${recName}; expected 404 (app/api/${kind}-access.ts: assertVisible)`)
+        else want(problems, r, 404)
+      }
+      if (acc.signup) {
+        const three = session(`${kind} 3`)
+        want(problems, await three('POST', `/${kind}-auth/signup`, { name: `Try ${kind} 3`, email: `${kind.toLowerCase()}-3@example.com`, password: PASSWORD }), 200)
+        const me3 = await three('GET', `/${kind}-auth/me`)
+        if (want(problems, me3, 200) && !me3.body?.account) problems.push(`${shown(me3)}: no account after sign-up`)
+      }
+      accountSessions.push({ kind, who: two, url: `/${kind}/${acc.sees[0]?.table ?? acc.reads[0]}` })
+      want(problems, await one('POST', `/${kind}-auth/logout`), 200)
+      const after = await one('GET', `/${kind}-auth/me`)
+      if (after.body?.account) problems.push(`${shown(after)}: still signed in after logout`)
+      const sees = acc.sees.map((s) => `${s.table}${s.create ? ' (adds them)' : ''}`).concat((acc.reads ?? []).map((r) => `${r} (shared, read)`))
+      report(name, problems, `staff invite two to two ${acc.record}; each joins by its link and sees only its own ${sees.join(', ')}; neither opens staff routes nor staff theirs${acc.signup ? '; sign-up works' : ''}; logout ends it`)
+    }
+
+    if (accountSessions.length > 1) {
+      const problems = []
+      for (const a of accountSessions) for (const b of accountSessions) if (a !== b) want(problems, await a.who('GET', b.url), 401)
+      report('accounts apart', problems, `an account of one kind gets 401 on the routes of another (${accountSessions.map((a) => a.kind).join(', ')})`)
     }
 
     // ---- public forms ----

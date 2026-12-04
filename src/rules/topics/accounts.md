@@ -1,0 +1,23 @@
+# Accounts for people outside the company
+
+Residents, dealers, customers, students: they sign in to a small cabinet of their own and see only rows linked to one record.
+
+    bunx crmrails add entity flats number:text:required
+    bunx crmrails add entity requests title:text:required flat:ref:flats:required status:status:new,done
+    bunx crmrails add accounts resident --record flats --sees requests --create requests
+
+    bunx crmrails add entity dealers name:text:required
+    bunx crmrails add entity items name:text:required qty:int --shared
+    bunx crmrails add entity orders qty:int:required dealer:ref:dealers:required item:ref:items:required
+    bunx crmrails add accounts dealer --record dealers --sees orders --create orders --reads items
+
+- `--record <table>`: each account belongs to one row of it; several accounts may share a row.
+- `--sees <table> [--by <link>]`: rows whose link to the record is theirs. `--create <table>`: they add rows too; the server sets the link (their record) and the owner (the record's owner), never the body.
+- `--reads <table>`: a `--shared` table, every row, read-only (stock, a price list). Owned tables are refused.
+- Sign-in: staff invite from the "<Kind> access" tab of the record page (a link, e-mailed and shown once, works once, 7 days). `--signup`: anyone may sign up; a new record is made from their name.
+
+Separate from staff: their own tables (`<kind>Accounts`, sessions, invites), cookie `<kind>_sid`, guard `requireAccount` in `app/api/_<kind>.ts`. Their routes are `app/api/<kind>.ts`, first line `// crmrails:account <kind>`, every query `mine(c.get('account'), <table>.<link>)`; the `*Fields` objects there are what they see of a row. Pages: `/#/<kind>/<table>`, shell `app/ui/<Kind>Shell.tsx`.
+
+`crmrails check`: account B never reads, changes or adds to the rows of account A's record; staff routes answer 401 to accounts, account routes to staff and to other kinds; manager B cannot invite to manager A's record. `crmrails try` invites two accounts of each kind and uses them.
+
+Not generated: apps with organizations (refused); rows two links away (the lines of an order): a route by hand that filters the parent with `mine()`. Rows an account adds are not in the activity log.
