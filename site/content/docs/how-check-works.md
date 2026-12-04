@@ -1,6 +1,6 @@
 ---
 title: How crmrails check works: what it proves and misses
-description: crmrails check runs types, tests and a route probe as other users. What it fails on, what it does not catch, and what crmrails try adds.
+description: crmrails check runs types, tests and a route probe as other users, and tries forged payments. What it fails on, what it misses, what try adds.
 h1: How check works
 order: 10
 llms: what `crmrails check` and `crmrails try` prove, and what they do not catch
@@ -12,7 +12,7 @@ llms: what `crmrails check` and `crmrails try` prove, and what they do not catch
 
 1. The TypeScript compiler (`tsc --noEmit`).
 2. The app's tests (`bun test`), including the ones the generators wrote.
-3. A route probe: it plants marked rows in an in-memory database (never `data.db`) and calls every route handler for real, as a signed-out visitor, as another manager, as each staff role, as another outside account and, in a multi-company app, as another organization.
+3. A route probe: it plants marked rows in an in-memory database (never `data.db`) and calls every route handler for real, as a signed-out visitor, as another manager, as each staff role, as another outside account, as another teacher and, in a multi-company app, as another organization. Payment routes are called with a fake provider (below).
 4. Text checks: secrets in code, rate limits near public routes, CORS lists, migrations.
 
 On a fresh app it takes about 1 to 2 seconds.
@@ -40,6 +40,35 @@ We removed the owner filter from one line of a generated `app/api/clients.ts` (a
 ```
 
 Without `--pretty` the same is one line of JSON: `{"ok":false,"errors":[{"check":"ownership","file":"app/api/clients.ts","line":76,"message":"…","fix":"…"}, …]}`. With the line restored, `check` is `"ok":true` again. More real failures: [Troubleshooting](https://crmrails.com/docs/troubleshooting).
+
+## Payments: the rules check enforces {#payments}
+
+In an app with `add payments`, `check` swaps the active provider (Stripe, manual or one you wrote) for a fake one, so nothing reaches the network, and calls every payment route. It fails when:
+
+- **the amount comes from the request**: a pay or charge request that names a cheaper amount must still charge and store the row's own amount (`PAYABLE.<table>` in `app/api/_payable.ts`);
+- **the return address pays**: a GET with `?status=paid…` (what a provider appends to the page the payer comes back to) changes a payment; only the provider's webhook may;
+- **an unsigned webhook counts**: each provider's webhook route is called without a signature and with a wrong one, and nothing may change;
+- **a webhook counts twice**: a verified webhook delivered a second time changes something again (credits added twice, a month paid twice); providers do repeat deliveries;
+- **another amount is accepted**: a verified webhook that paid a different amount or currency marks the charge paid;
+- **someone else's charge is reachable**: manager B, or account B with `--for <kind>`, starts, marks, links or reads A's charges.
+
+A real run on the [monthly fees](https://crmrails.com/use-cases/memberships-and-fees) app with the Stripe signature check deleted from `app/api/_payments.ts` (`check --pretty`):
+
+```text
+  probe: 60 routes in 13 files called; managers kept apart on families, memberships, payments; parent accounts kept apart from each other and from staff; visitors kept out of activities, auth_tokens, invites, job_runs, mail_outbox, payment_events, reminders_sent; sign-in misuse tried on forgot, reset, invite, password, two-factor; payments of memberships: amount from the row, signatures, repeated webhooks and the return page checked
+  tests: 31 passed, 0 failed
+✗ [payments] app/api/pay.ts:18 POST /pay/webhook/:provider as stripe with no signature changed paymentEvents, payments (answered 200); a webhook counts only after the provider's signature is verified
+    fix: verifyWebhook of stripe in app/api/_payments.ts must return null unless the signature (or a call back to the provider) proves it; the route answers 400 then
+```
+
+The generated tests passed: only the probe saw it. What it does not do: it never talks to Stripe or any real provider (the self-test plays Stripe's API locally), and an adapter that asks the provider back is blocked from the network during `check` and reported as a warning. Recipe: [Payments](https://crmrails.com/docs/recipes/payments).
+
+## Classes, catalogs and views
+
+- `add classes`: teacher B calls every staff route of the classes file with teacher A's class, place and series and must not see, change or add to them; the public schedule and account routes must not return the name, e-mail or phone of anyone with a place.
+- `add catalog`: the probe plants a private value in every text column of the table that its `// crmrails:public-fields` line does not list, and fails any public GET that returns one. A number column leaking is not detected.
+- `add view` and the date filters: planted rows also get dates of yesterday, a month and a year ago, tomorrow and next month, so a view or a hand-written "overdue" route that drops the owner filter is caught. A staff GET that hands manager B a row with manager A's `ownerId` fails even when the table has no text column.
+- `add accounts`: account B must not get account A's record or totals from `/api/<kind>/summary`.
 
 ## `crmrails try`: the app, used by people
 

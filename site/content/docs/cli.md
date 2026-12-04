@@ -1,6 +1,6 @@
 ---
 title: crmrails CLI reference: every command and option
-description: Every crmrails command with its options, as printed by crmrails help in version 0.3.0: create, add, import, db, check, try, snapshot, undo, ship.
+description: Every crmrails command with its options, as printed by crmrails help in version 0.4.0: create, add, import, db, check, try, snapshot, undo, ship.
 h1: CLI reference
 navTitle: CLI
 order: 31

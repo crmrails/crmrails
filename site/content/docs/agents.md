@@ -60,7 +60,12 @@ Each row was produced on a real app on {{released}} (the outputs are on [Trouble
 | gives a role a table but forgets `allow()` in a hand-written router | `check` calls every route as each role; a write that is not refused fails |
 | makes a public page that returns private rows | `check` calls public GET routes without a session, also with each column of private rows as a query parameter |
 | starts the server and curls it by hand, or declares done without running the app | the loop: `try` does it on a temporary database and prints `all passed` or what failed |
-| works around a missing feature (payments, SMS) with ad-hoc code | nothing automatic: the agent should tell the person; the limits are on [When to use](https://crmrails.com/docs/when-to-use) |
+| takes the amount of a payment from the request, or marks a charge paid when the payer comes back to the site | `check` with a fake provider: `[payments] … the amount came from the request`, or `GET … changed a payment from what the payer's browser brings back`; an unsigned or repeated webhook that changes a payment fails too ([How check works](https://crmrails.com/docs/how-check-works#payments)) |
+| shows one more column in a public catalog without asking | `check`: `[public] app/api/tools-catalog.ts:25 public GET /catalog/tools returned tools.notes to a visitor; the // crmrails:public-fields line of tools does not list it` |
+| writes an "overdue" or "due this week" list by hand and drops the owner filter | `check` plants rows dated yesterday, last month, tomorrow and next month and calls the route as another manager; `add view` writes the list without the risk |
+| runs `add payments <table> --for <kind>` before the accounts see that table | the generator refuses: `--for member: member accounts do not see packs, so they could not see what they pay; give them --sees packs (crmrails add accounts) or pay by --for owner` |
+| assumes a class place spends a credit from a paid pack | nothing automatic: places and packs are separate until the agent calls `take<Singular>Credit(tx, …)` in the place's save (`crmrails help classes`) and tests it |
+| works around a missing feature (carts, SMS) with ad-hoc code | nothing automatic: the agent should tell the person; the limits are on [When to use](https://crmrails.com/docs/when-to-use) |
 
 `check` is a probe, not a proof: a leak of numbers only (an id or amount without a text column), public POST routes other than webhooks and routes written directly in `server.ts` are not caught.
 

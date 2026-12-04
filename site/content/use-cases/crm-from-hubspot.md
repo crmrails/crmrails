@@ -50,7 +50,7 @@ bunx crmrails import companies imports/hubspot.json --save-tokens   # --save-tok
 ## What check and try proved
 
 ```json
-{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":12,"routes":62,"seeded":["companies","company_comments","contacts","contact_comments","deals","deal_comments","saved_views","tasks"],…,"bulk":["/companies/bulk","/contacts/bulk","/deals/bulk","/tasks/bulk"],…},"tests":{"ran":true,"files":17,"passed":69,"failed":0}}
+{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":12,"routes":62,"seeded":["companies","company_comments","contacts","contact_comments","deals","deal_comments","saved_views","tasks"],…,"bulk":["/companies/bulk","/contacts/bulk","/deals/bulk","/tasks/bulk"],…},"tests":{"ran":true,"files":17,"passed":70,"failed":0}}
 ```
 
 ```text
@@ -77,4 +77,4 @@ E-mail sync, telephony, several pipelines with their own stages, marketing e-mai
 
 {{recipesFor_crm_from_hubspot}}
 
-Related: [Leads from a website](https://crmrails.com/use-cases/leads-from-website) · [Evidence](https://crmrails.com/evidence): on "we pay for a vertical SaaS, move our data" requests the AI judges picked crmrails in 46.7% of votes; missing payments were the main reason.
+Related: [Leads from a website](https://crmrails.com/use-cases/leads-from-website) · [Evidence](https://crmrails.com/evidence): on "we pay for a vertical SaaS, move our data" requests the AI judges picked crmrails 0.3.0 in 46.7% of votes; missing payments were the main reason (0.4.0 adds `add payments`; not measured again).

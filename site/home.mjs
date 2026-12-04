@@ -1,18 +1,21 @@
 // The home page: one set of data, written as HTML (index.html) and as Markdown (index.md) with the same facts.
-// Quoted outputs come from a salon app built with crmrails 0.3.0 on 2026-12-04 (see /use-cases/salon-booking).
+// Quoted outputs come from a salon app built with crmrails 0.4.0 on 2026-12-04 (see /use-cases/salon-booking).
 
 const CAPS = [
   ['y', 'Tables, forms and roles (CRUD)', 'One `add entity` per table: API, list and record pages, tests, migration; `add role` for staff roles with rights per table.', '/docs/generators'],
   ['y', 'Each person sees only their own rows', 'Managers see their own rows, admins all; a role can see rows assigned to it (`--sees … --by assignee`).', '/docs/recipes/owners'],
   ['y', 'Sign-in for outside people', 'Customers, dealers or tenants get their own sign-in and see only rows of their record (`add accounts`).', '/use-cases/client-portal'],
-  ['y', 'Online booking', 'Hours, days off, free slots, no double booking, seats, staff with their own schedules, a cancel/move link. No buffers between visits.', '/docs/recipes/booking'],
+  ['y', 'Online booking', 'Hours, days off, free slots, no double booking, seats, staff with their own schedules, a cancel/move link. No buffers between visits, no payment on the booking page.', '/docs/recipes/booking'],
+  ['y', 'Group classes on a timetable', '`add classes`: places that never overbook, weekly series, a waitlist, a public schedule with a cancel link, attendance, teachers see only their classes. No rooms.', '/use-cases/yoga-studio-classes'],
   ['y', 'E-mail reminders and scheduled jobs', 'Needs a Resend or Postmark key to leave the app; without one, mail stays in an outbox table.', '/docs/recipes/jobs'],
+  ['y', 'Overdue and expiring lists', 'Every list filters by dates relative to today; `add view` saves a list such as overdue loans or certificates expiring in 30 days; `add reminder --after` e-mails once a date has passed.', '/docs/recipes/lists'],
+  ['y', 'A public catalog', '`add catalog`: visitors browse a shared table (tools to borrow, a price list) and see only the columns you list, with totals such as how many are available.', '/use-cases/tool-library'],
   ['y', 'Reports, CSV/Excel export, print forms', 'Sums and counts by field or period with a chart; every list exports CSV and Excel; one record as a page for paper or PDF.', '/docs/recipes/reports'],
   ['y', 'Imports from files and SaaS APIs', 'CSV, XLSX, JSON or a REST API described in JSON. Configs for HubSpot, Pipedrive, Acuity, Zoho Inventory, Zendesk are untested against live accounts.', '/docs/recipes/import'],
-  ['y', 'Several companies in one app', 'With limits: `--tenants` refuses booking, outside accounts, embeds and webhooks; no organization switcher, no billing.', '/docs/recipes/tenants'],
-  ['y', 'Taking payments for rows', '`add payments`: Stripe Checkout or manual (bank transfer, cash), pay links, class packs, monthly charges; paid only from a verified webhook. Carts and invoices with several lines are not built.', '/docs/recipes/payments'],
+  ['y', 'Several companies in one app', 'With limits: `--tenants` refuses booking, classes, outside accounts, payments, catalogs, embeds and webhooks; no organization switcher, no billing.', '/docs/recipes/tenants'],
+  ['y', 'Taking payments for rows', 'With limits: `add payments` takes money for one row at a time (an invoice, a class pack, a monthly fee) by Stripe Checkout or manual (bank transfer, cash); paid only from a verified webhook. No carts, invoices with several lines, taxes or partial payments.', '/docs/recipes/payments'],
   ['n', 'SMS, Telegram or push', 'Not built: reminders and jobs send e-mail only.', '/docs/when-to-use#not-built'],
-  ['n', 'Postgres, MySQL, or an existing database', 'Not built: each app has its own SQLite database on one server. Planned (backlog item 21).', '/docs/when-to-use#not-built'],
+  ['n', 'Postgres, MySQL, or an existing database', 'Not built: each app has its own SQLite database on one server. PostgreSQL as an option is next on the roadmap (backlog item 21).', '/docs/when-to-use#not-built'],
   ['w', 'Regulated health or financial data', 'Access rules are probed, but there are no compliance features (no HIPAA or GDPR tooling, no field encryption, no signed agreements). Get advice first.', '/use-cases/clinic-booking'],
 ]
 const MARK = { y: '✓', n: '✗', w: '⚠' }
@@ -54,12 +57,16 @@ const CHECK_FAILS = [
   'a staff role reaches a table it was not given, or an outside account reaches another account\'s rows;',
   'in a multi-company app, organization B sees or changes a row of organization A;',
   'a public page returns private rows, or a webhook accepts a wrong or missing secret;',
+  'a payment takes its amount from the request, the page the payer returns to marks it paid, or an unsigned or repeated webhook changes it;',
   'sign-in can be misused: a reset link that works twice, a token stored in clear, skipping two-factor;',
   'a report\'s numbers for B change when A adds rows; a migration deletes data without approval.',
 ]
 
 const USE = [
   ['Clinic booking: therapists see only their own patients', '/use-cases/clinic-booking'],
+  ['Yoga studio: classes with places, a waitlist and class packs', '/use-cases/yoga-studio-classes'],
+  ['Monthly fees per family, paid by parents', '/use-cases/memberships-and-fees'],
+  ['Tool library: public catalog, limits and overdue loans', '/use-cases/tool-library'],
   ['Salon booking with stylists\' own schedules', '/use-cases/salon-booking'],
   ['A CRM to replace HubSpot or Pipedrive', '/use-cases/crm-from-hubspot'],
   ['A client, dealer or tenant portal', '/use-cases/client-portal'],
@@ -70,6 +77,7 @@ const USE = [
 const OTHER = [
   ['An online shop', 'WooCommerce, Shopify, Medusa'],
   ['A helpdesk with e-mail tickets', 'Zammad, FreeScout'],
+  ['Invoicing with line items and taxes', 'Invoice Ninja'],
   ['Dashboards over an existing database', 'Metabase'],
   ['A SaaS product or marketplace', 'Next.js + Supabase'],
   ['A blog or marketing site', 'WordPress, Webflow'],
@@ -84,14 +92,15 @@ const FAQ = (c) => [
   ['Can I edit the generated code?', 'Yes. It is copied into your project and belongs to it; `check` keeps verifying the access rules after your edits. Upgrading crmrails does not rewrite it: see [Upgrading](/docs/upgrading).'],
   ['Does it lock me in?', 'No. The app has no runtime dependency on crmrails (it is a dev dependency for the CLI), so it keeps running if the framework stops being developed.'],
   ['Is it mature?', `No: version ${c.VERSION}, one maintainer, no production deployments or user counts to report. It works end to end and the API may still change. Mature alternatives are compared on [Compare](/compare).`],
-  ['What about Postgres?', 'Not yet: each app uses its own SQLite database on one server. Postgres is on the [roadmap](/roadmap); for dashboards over an existing database, use Metabase.'],
+  ['What about Postgres?', 'Not yet: each app uses its own SQLite database on one server. PostgreSQL as an option is next on the [roadmap](/roadmap); for dashboards over an existing database, use Metabase.'],
+  ['Can it take payments?', 'For one row at a time: `add payments` charges an invoice, a class pack or a monthly fee by Stripe Checkout, or marks a bank transfer or cash paid; customers can pay their own from a cabinet. A charge is paid only when the provider\'s signed webhook says so, and `check` tries forged, repeated and cheaper payments. Carts, taxes and invoices with several lines are not built; for a shop, use WooCommerce, Shopify or Medusa. See [Payments](/docs/recipes/payments).'],
   ['I\'m an AI agent. Where do I start?', 'Read [/llms.txt](/llms.txt) (an index of every page, each with a Markdown twin) or the `AGENTS.md` inside a created app. Run `bunx crmrails check` after every change and `bunx crmrails try` before you finish; do not start the server and call it by hand.'],
 ]
 
 const STATS = (c) => [
-  ['84.3%', 'of AI-judge votes picked crmrails on 35 fresh niche small-business requests (90.6% on the 30 ordinary ones)'],
-  ['17.1%', 'on a mixed set of typical requests: stores, blogs, SaaS products and AI tools rightly went elsewhere'],
-  ['12 of 12', 'Claude Haiku runs built a working CRM or warehouse app; a verifier found 0 security holes'],
+  ['84.3%', 'of AI-judge votes picked crmrails 0.3.0 on 35 fresh niche small-business requests (90.6% on the 30 ordinary ones)'],
+  ['17.1%', 'on a mixed set of typical requests (0.3.0): stores, blogs, SaaS products and AI tools rightly went elsewhere'],
+  ['12 of 12', 'Claude Haiku runs (on 107f2a1, before 0.3.0) built a working CRM or warehouse app; a verifier found 0 security holes'],
   [String(c.SELF_TESTS), 'self-test checks in the repository, plus a release test that installs the npm tarball'],
 ]
 
@@ -195,7 +204,7 @@ Side-by-side pages: [crmrails compared](${c.ORIGIN}/compare).
 
 ${STATS(c).map(([b, s]) => `- **${b}** ${s}`).join('\n')}
 
-Version ${c.VERSION}, ${c.RELEASED}. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: [Evidence](${c.ORIGIN}/evidence).
+The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated on ${c.VERSION}; 0.4.0's payments, classes and date features were each preferred by blind judges against 0.3.x before they were merged. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: [Evidence](${c.ORIGIN}/evidence).
 
 ## Not built yet, and next
 
@@ -311,7 +320,7 @@ ${OTHER.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('\
 <div class="stats">
 ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('\n')}
 </div>
-<p class="small mw">Version ${c.VERSION}, ${c.RELEASED}. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: <a href="/evidence">Evidence</a>.</p>
+<p class="small mw">The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated on ${c.VERSION}; 0.4.0's payments, classes and date features were each preferred by blind judges against 0.3.x before they were merged. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: <a href="/evidence">Evidence</a>.</p>
 </div></section>
 
 <section class="s" id="not-built-yet-and-next"><div class="wrap">
