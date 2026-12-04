@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|move|theme runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|move|theme runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -19,9 +19,11 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'move', 'i18n', 'theme']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme']
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
+// crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
+process.env.CRMRAILS_DOCKER = 'off'
 const app = join(work, 'app')
 const PORT = 3900 + Math.floor(Math.random() * 90)
 let failures = 0
@@ -191,6 +193,10 @@ try {
   if (runs('crm')) await crmSection()
   if (runs('frozen')) await frozenSection()
   if (runs('ship')) await shipSection()
+  if (runs('docker')) await dockerSection()
+  if (runs('s3')) await s3Section()
+  if (runs('fly')) await flySection()
+  if (runs('provider')) await providerSection()
   if (runs('i18n')) await i18nSection()
   if (runs('import')) await importSection()
   if (runs('try')) await trySection()
@@ -809,6 +815,385 @@ async function shipSection() {
   sqlite(localDb, `(db) => db.run("INSERT INTO contacts (name, owner_id, created_at) VALUES ('Kept', 1, ${PG ? 'now()' : '0'})")`)
   const undoCode = scli('undo', '--code')
   ok(undoCode.status === 0 && undoCode.stdout.includes('not touched') && sqlite(localDb, "(db) => db.query(\"SELECT count(*) AS n FROM contacts WHERE name = 'Kept'\").get().n") === 1, 'undo --code leaves the database alone')
+}
+
+// ---- deploys for beginners: the Dockerfile, ship fly (fake flyctl), backups in an S3 bucket (fake S3), provider init ----
+
+/** Start one of the fake services in scripts/ and wait until `probe` answers. */
+async function startFake(script, port, env, probe) {
+  const child = spawn('node', [join(ROOT, 'scripts', script), String(port)], { env: { ...process.env, ...env }, stdio: 'ignore' })
+  for (let i = 0; i < 50; i++) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}${probe}`)).ok) return child
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  child.kill()
+  throw new Error(`${script} did not start`)
+}
+
+/** The S3 settings of .env.production for the fake bucket at `port`. */
+function s3Env(port, extra = '') {
+  return `BACKUP_S3_BUCKET=smoke-backups\nBACKUP_S3_ENDPOINT=http://127.0.0.1:${port}\nBACKUP_S3_REGION=auto\nBACKUP_S3_ACCESS_KEY_ID=smoke-key\nBACKUP_S3_SECRET_ACCESS_KEY=smoke-secret-value\n${extra}`
+}
+/** The fake bucket's key (scripts/fake-s3.mjs), the same as in s3Env. */
+function s3FakeEnv() {
+  return { FAKE_S3_KEY: 'smoke-key', FAKE_S3_SECRET: 'smoke-secret-value' }
+}
+function contactNames(body) {
+  return (body?.rows ?? []).map((r) => r.name).sort().join(',')
+}
+
+async function dockerSection() {
+  const base = join(work, 'docker')
+  mkdirSync(base, { recursive: true })
+  const dapp = join(base, 'dk')
+  ok(createSync(['dk'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for the Dockerfile')
+  const dockerfile = readFileSync(join(dapp, 'Dockerfile'), 'utf8')
+  const ignore = existsSync(join(dapp, '.dockerignore')) ? readFileSync(join(dapp, '.dockerignore'), 'utf8') : ''
+  ok(
+    /^FROM oven\/bun:1-slim/m.test(dockerfile) && /^VOLUME \/data$/m.test(dockerfile) && dockerfile.includes('UPLOADS_DIR=/data/uploads') && (PG ? dockerfile.includes('DATABASE_URL=pglite:/data/data.pglite') && dockerfile.includes('postgresql-client-17') : dockerfile.includes('DATABASE_PATH=/data/data.db')) && dockerfile.includes('deploy/entrypoint.sh') && ['.env*', 'data.db*', 'node_modules'].every((l) => ignore.split('\n').includes(l)) && ['entrypoint.sh', 'start.ts', 'health.ts', 'restore.ts', 's3.ts'].every((f) => existsSync(join(dapp, 'deploy', f))),
+    'a new app has a Dockerfile (oven/bun slim, data on the volume /data, not root) and a .dockerignore that keeps secrets and local data out',
+  )
+  const dcli = (env, ...args) => spawnSync('node', [CLI, ...args], { cwd: dapp, encoding: 'utf8', env: { ...process.env, ...env } })
+
+  // The guard: break each rule on purpose, check fails with a fix, then put it back.
+  const dockerErr = (r) => JSON.parse(r.stdout).errors.filter((e) => e.check === 'docker')
+  const breaks = [
+    ['.dockerignore', ignore, ignore.replace('.env*\n', ''), '.env*'],
+    ['Dockerfile', dockerfile, dockerfile.replace('UPLOADS_DIR=/data/uploads', 'UPLOADS_DIR=/app/uploads'), 'not on the volume'],
+    ['Dockerfile', dockerfile, dockerfile.replace('ENTRYPOINT ["sh", "/app/deploy/entrypoint.sh"]\n', '') + 'USER root\n', 'as root'],
+    ['Dockerfile', dockerfile, dockerfile.replace('COPY . .', 'COPY . .\nCOPY .env.production .env'), 'copies a .env'],
+    ['fly.toml', null, 'app = "x"\n[[mounts]]\n  source = "data"\n  destination = "/data"\n[http_service]\n  auto_stop_machines = "stop"\n  min_machines_running = 0\n', 'reminders and jobs would not run'],
+    ['fly.toml', null, 'app = "x"\n[http_service]\n  auto_stop_machines = "off"\n  min_machines_running = 2\n', 'more than one machine'],
+  ]
+  for (const [file, original, broken, expect] of breaks) {
+    writeFileSync(join(dapp, file), broken)
+    const errs = dockerErr(dcli({}, 'check'))
+    ok(errs.some((e) => e.file === file && (e.message + e.fix).includes(expect) && e.fix), `check fails when ${file} breaks a deploy rule (${expect}): ${JSON.stringify(errs).slice(0, 300)}`)
+    if (original === null) rmSync(join(dapp, file))
+    else writeFileSync(join(dapp, file), original)
+  }
+  const clean = JSON.parse(dcli({}, 'check').stdout)
+  ok(clean.ok, `check passes again with the files as crmrails wrote them (${JSON.stringify(clean.errors).slice(0, 200)})`)
+
+  // An app made before the Dockerfile: the next add (or ship) brings the deploy files; an edited backup.ts stays the app's.
+  const deployFiles = ['Dockerfile', '.dockerignore', 'deploy/entrypoint.sh', 'deploy/start.ts', 'deploy/health.ts', 'deploy/restore.ts', 'deploy/s3.ts']
+  const legacyBackup = readFileSync(join(ROOT, 'src', 'deploy', 'legacy', PG ? 'backup.postgres.ts' : 'backup.sqlite.ts'), 'utf8')
+  for (const f of deployFiles) rmSync(join(dapp, f))
+  writeFileSync(join(dapp, 'deploy', 'backup.ts'), legacyBackup)
+  const upgraded = dcli({}, 'add', 'entity', 'notes', 'title:text:required')
+  ok(upgraded.status === 0 && upgraded.stdout.includes('deploy files added to this app') && deployFiles.every((f) => existsSync(join(dapp, f))) && readFileSync(join(dapp, 'Dockerfile'), 'utf8') === dockerfile && readFileSync(join(dapp, 'deploy', 'backup.ts'), 'utf8').includes('sendOffsite'), `an older app gets the Dockerfile and the deploy files with its next add; its untouched backup.ts copies to a bucket now (${upgraded.stdout.split('\n').find((l) => l.includes('deploy files')) ?? upgraded.stderr.slice(-300)})`)
+  writeFileSync(join(dapp, 'deploy', 'backup.ts'), legacyBackup + '// kept by the app\n')
+  rmSync(join(dapp, 'Dockerfile'))
+  const shipAdds = dcli({}, 'ship', 'status')
+  ok(existsSync(join(dapp, 'Dockerfile')) && shipAdds.stderr.includes('added to this app: Dockerfile') && readFileSync(join(dapp, 'deploy', 'backup.ts'), 'utf8').endsWith('// kept by the app\n'), `ship adds a missing Dockerfile too, and leaves an edited backup.ts alone (${shipAdds.stderr.trim().split('\n')[0]})`)
+  writeFileSync(join(dapp, 'deploy', 'backup.ts'), readFileSync(join(ROOT, 'template', PG ? 'postgres' : 'base', 'deploy', 'backup.ts'), 'utf8'))
+
+  // No Docker here: try says so and passes. Docker here: try builds the image once, then trusts the same four files.
+  const nodocker = join(base, 'nodocker-bin')
+  mkdirSync(nodocker, { recursive: true })
+  for (const b of ['bun', 'node']) {
+    const at = spawnSync('sh', ['-c', `command -v ${b}`], { encoding: 'utf8' }).stdout.trim()
+    if (at && !existsSync(join(nodocker, b))) spawnSync('ln', ['-s', at, join(nodocker, b)])
+  }
+  const noTry = dcli({ PATH: nodocker, CRMRAILS_DOCKER: '' }, 'try')
+  ok(noTry.status === 0 && /^- docker: not tried, Docker is not installed here/m.test(noTry.stdout), `try without Docker notes it and passes (${noTry.stdout.split('\n').filter((l) => l.includes('docker')).join(' ')})`)
+  const hasDocker = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], { encoding: 'utf8', timeout: 20_000 }).status === 0
+  if (!hasDocker) {
+    console.log('- docker is not running here: the image build and the container run were not tried')
+    return
+  }
+  const t0 = Date.now()
+  const built = dcli({ CRMRAILS_DOCKER: '' }, 'try')
+  const tag = (built.stdout.match(/docker build passes \(image ([\w-]+), (\d+) MB\)/) ?? [])[1]
+  const mb = Number((built.stdout.match(/docker build passes \(image [\w-]+, (\d+) MB\)/) ?? [])[1])
+  ok(built.status === 0 && tag && mb > 0 && mb < (PG ? 800 : 500), `try builds the Dockerfile (${((Date.now() - t0) / 1000).toFixed(0)} s, ${mb} MB): ${built.stdout.split('\n').filter((l) => l.includes('docker')).join(' ')}${built.status ? built.stdout.slice(-500) : ''}`)
+  const again = dcli({ CRMRAILS_DOCKER: '' }, 'try')
+  ok(again.status === 0 && /✓ docker: the image built on .* from the same Dockerfile/.test(again.stdout), 'a second try does not build again while the Dockerfile, package.json and bun.lock are the same')
+
+  // The container: a root-owned volume (as hosts mount them), the app as the user bun, data that outlives the container.
+  const name = `crmrails-smoke-${process.pid}`
+  const vol = `${name}-data`
+  const CPORT = await freePort()
+  const docker = (...args) => spawnSync('docker', args, { encoding: 'utf8', timeout: 120_000 })
+  const run = () => docker('run', '-d', '--name', name, '-p', `127.0.0.1:${CPORT}:3000`, '-v', `${vol}:/data`, '-e', 'DAILY_BACKUP=off', tag)
+  const up = async () => {
+    for (let i = 0; i < 100; i++) {
+      try {
+        if ((await fetch(`http://127.0.0.1:${CPORT}/api/health`)).ok) return true
+      } catch {}
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    return false
+  }
+  try {
+    docker('volume', 'create', vol)
+    docker('run', '--rm', '--user', 'root', '--entrypoint', 'sh', '-v', `${vol}:/data`, tag, '-c', 'chown root:root /data && chmod 755 /data')
+    const started = run()
+    ok(started.status === 0 && (await up()), `the image runs with a root-owned volume at /data and answers /api/health (${started.stderr.trim()} ${docker('logs', name).stderr.slice(-300)})`)
+    const uid = docker('exec', name, 'sh', '-c', 'grep ^Uid /proc/1/status').stdout
+    const owner = docker('exec', name, 'stat', '-c', '%U', PG ? '/data/data.pglite' : '/data/data.db').stdout.trim()
+    ok(/^Uid:\s+1000\s/.test(uid) && owner === 'bun', `the app runs as the user bun, not root, and owns its data (${uid.trim()}; ${owner})`)
+    if (PG) {
+      const tools = docker('exec', name, 'sh', '-c', 'pg_dump --version && pg_restore --version && psql --version').stdout
+      ok(/pg_dump \(PostgreSQL\) 17/.test(tools) && /pg_restore/.test(tools) && /psql/.test(tools), `the Postgres image has pg_dump, pg_restore and psql 17 for backups and restores (${tools.trim().replace(/\n/g, '; ')})`)
+    }
+    const box = session(CPORT)
+    await box('POST', '/auth/setup', { email: 'docker@example.com', password: 'secret123', name: 'Docker' })
+    const report = JSON.parse(docker('exec', name, 'bun', '/app/deploy/health.ts').stdout.trim().split('\n').pop() || '{}')
+    ok(report.health?.ok === true && report.journal >= 1 && report.health.migrations === report.journal && report.root?.startsWith('200 text/html'), `deploy/health.ts inside the container reports health, migrations and GET / (${JSON.stringify(report)})`)
+    // A new container from the same image on the same volume, as a redeploy does: the data is there.
+    docker('rm', '-f', name)
+    ok(run().status === 0 && (await up()), 'a new container on the same volume starts')
+    const again2 = session(CPORT)
+    ok((await again2('POST', '/auth/login', { email: 'docker@example.com', password: 'secret123' })).status === 200, 'the account made in the first container signs in from the second: the data lives on the volume')
+    const backup = docker('exec', name, 'sh', '/app/deploy/entrypoint.sh', 'bun', '/app/deploy/backup.ts')
+    const files = docker('exec', name, 'ls', '-ln', '/data/backups').stdout
+    ok(backup.status === 0 && files.includes(PG ? '' : 'db-') && !/\s0\s+0\s/.test(files.split('\n').slice(1).join('\n')), `a backup run as root through the entrypoint leaves files the app owns (${backup.stdout.trim()} | ${files.trim().split('\n').slice(1).join('; ')})`)
+  } finally {
+    docker('rm', '-f', name)
+    docker('volume', 'rm', '-f', vol)
+    docker('image', 'rm', '-f', tag)
+  }
+}
+
+async function s3Section() {
+  const base = join(work, 's3')
+  mkdirSync(base, { recursive: true })
+  const sapp = join(base, 'app')
+  const srv = join(base, 'srv')
+  const SPORT3 = await freePort()
+  const store = join(base, 'bucket')
+  const fake = await startFake('fake-s3.mjs', SPORT3, { ...s3FakeEnv(), FAKE_S3_DIR: store }, '/_stats')
+  const stats = async () => (await fetch(`http://127.0.0.1:${SPORT3}/_stats`)).json()
+  const inBucket = () => (existsSync(join(store, 'smoke-backups', 'app')) ? readdirSync(join(store, 'smoke-backups', 'app')).sort() : [])
+  const shipEnv = PG ? { ...process.env, PATH: `${PG_BIN}:${process.env.PATH}` } : process.env
+  const scli = (...args) => spawnSync('node', [CLI, ...args], { cwd: sapp, encoding: 'utf8', env: shipEnv })
+  const sh = (r) => {
+    try {
+      return lastJson(r.stdout)
+    } catch {
+      return { parseError: (r.stdout + r.stderr).slice(-800) }
+    }
+  }
+  const ext = PG ? 'dump' : 'db'
+  try {
+    // Signature V4 of deploy/s3.ts against the examples AWS publishes (GET with a range, PUT, a bucket listing).
+    ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for off-server backups')
+    const vectors = spawnSync('bun', ['-e', `import { signRequest } from ${JSON.stringify(join(sapp, 'deploy', 's3.ts'))}
+const k = { region: 'us-east-1', accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', now: new Date('2013-05-24T00:00:00Z') }
+const sig = (h) => h.authorization.split('Signature=')[1]
+console.log(JSON.stringify([
+  sig(signRequest({ method: 'GET', url: 'https://examplebucket.s3.amazonaws.com/test.txt', headers: { range: 'bytes=0-9' }, ...k })),
+  sig(signRequest({ method: 'PUT', url: 'https://examplebucket.s3.amazonaws.com/test%24file.text', headers: { date: 'Fri, 24 May 2013 00:00:00 GMT', 'x-amz-storage-class': 'REDUCED_REDUNDANCY' }, body: 'Welcome to Amazon S3.', ...k })),
+  sig(signRequest({ method: 'GET', url: 'https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J', ...k })),
+]))`], { encoding: 'utf8' })
+    ok(vectors.stdout.trim() === JSON.stringify(['f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41', '98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd', '34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7']), `deploy/s3.ts signs AWS's three published Signature V4 examples exactly (${vectors.stdout.trim()}${vectors.stderr.slice(-200)})`)
+
+    writeFileSync(join(sapp, '.env.production'), s3Env(SPORT3, PG ? `DATABASE_URL=${pgUrl(join(srv, 'shared'))}\n` : ''))
+    const SPORT = await freePort()
+    const live = session(SPORT)
+    const init = sh(scli('ship', 'init', `local:${srv}`, '--port', String(SPORT)))
+    ok(init.ok, `ship init local:<dir> with a bucket in .env.production (${JSON.stringify(init).slice(0, 200)})`)
+    const r1 = sh(scli('ship'))
+    ok(r1.ok, `first ship (${JSON.stringify(r1).slice(0, 300)})`)
+    await live('POST', '/auth/setup', { email: 'boss@s3.test', password: 'secret123', name: 'Boss' })
+    for (const n of ['Ann', 'Bob']) await addPerson(live, { email: `${n.toLowerCase()}@s3.test`, name: n, port: SPORT })
+    const r2 = sh(scli('ship'))
+    ok(r2.ok && r2.offsite?.startsWith('1 file(s) copied to s3://smoke-backups/app/') && inBucket().includes(`pre-${r2.release}.${ext}`), `the copy before a deploy goes to the bucket too (${JSON.stringify({ offsite: r2.offsite, bucket: inBucket() })})`)
+    const b = sh(scli('ship', 'backup'))
+    const day = new Date().toISOString().slice(0, 10)
+    ok(b.ok && b.offsite?.includes('copied to s3://smoke-backups/app/') && inBucket().includes(`db-${day}.${ext}`) && !b.note, `ship backup copies the daily backup to the bucket (${JSON.stringify(b)})`)
+    ok((await stats()).rejected.length === 0, `the fake bucket checked every signature with its own code and refused none (${JSON.stringify((await stats()).rejected)})`)
+
+    // Losing the server's disk: the backups folder is gone; restore fetches the daily copy from the bucket.
+    const usersBefore = (await live('GET', '/users')).body
+    await addPerson(live, { email: 'late@s3.test', name: 'Late', port: SPORT })
+    rmSync(join(srv, 'backups'), { recursive: true, force: true })
+    const restored = sh(scli('ship', 'restore', `db-${day}.${ext}`))
+    const usersAfter = (await live('GET', '/users')).body
+    const names = (u) => (Array.isArray(u) ? u : (u?.rows ?? [])).map((x) => x.email).sort().join(',')
+    ok(restored.ok && restored.restored?.startsWith(`restore: the database from db-${day}.${ext}`) && names(usersAfter) === names(usersBefore) && !names(usersAfter).includes('late@') && readdirSync(join(srv, 'backups')).some((f) => f.startsWith('replaced-')), `ship restore fetches the backup from the bucket, puts it back with the app stopped and keeps the replaced data (${JSON.stringify({ restored, before: names(usersBefore), after: names(usersAfter) })})`)
+    const missing = sh(scli('ship', 'restore', 'db-1999-01-01.db'))
+    ok(missing.ok === false && /no backup db-1999-01-01\.db/.test(missing.error) && missing.running === true, `a restore of a backup that exists nowhere fails plainly and the app is up again (${missing.error})`)
+
+    // Retention in the bucket, and a wrong key fails loudly.
+    const bk = join(base, 'bk')
+    const backupEnv = (extra) => ({ ...shipEnv, BACKUP_DIR: bk, BACKUP_S3_BUCKET: 'smoke-backups', BACKUP_S3_ENDPOINT: `http://127.0.0.1:${SPORT3}`, BACKUP_S3_ACCESS_KEY_ID: 'smoke-key', BACKUP_S3_SECRET_ACCESS_KEY: 'smoke-secret-value', BACKUP_S3_PREFIX: 'keep-test', BACKUP_S3_KEEP: '2', ...(PG ? { DATABASE_URL: pgUrl(join(srv, 'shared')) } : { DATABASE_PATH: join(srv, 'shared', 'data.db') }), ...extra })
+    for (const d of ['2026-02-01', '2026-02-02', '2026-02-03']) spawnSync('bun', ['deploy/backup.ts'], { cwd: sapp, encoding: 'utf8', env: backupEnv({ BACKUP_DATE: d }) })
+    const kept = readdirSync(join(store, 'smoke-backups', 'keep-test')).filter((f) => f.startsWith('db-')).sort()
+    ok(kept.join() === `db-2026-02-02.${ext},db-2026-02-03.${ext}`, `BACKUP_S3_KEEP=2 keeps the newest two daily copies in the bucket (${kept.join()})`)
+    const wrong = spawnSync('bun', ['deploy/backup.ts'], { cwd: sapp, encoding: 'utf8', env: backupEnv({ BACKUP_S3_SECRET_ACCESS_KEY: 'not-the-secret' }) })
+    ok(wrong.status !== 0 && /403 SignatureDoesNotMatch/.test(wrong.stderr), `a wrong secret key makes the backup fail with the bucket's answer (${wrong.stderr.trim().split('\n').find((l) => l.includes('403'))})`)
+  } finally {
+    if (existsSync(join(srv, 'bin', 'svc'))) spawnSync(join(srv, 'bin', 'svc'), ['stop'])
+    fake.kill()
+  }
+}
+
+async function flySection() {
+  const base = join(work, 'fly')
+  mkdirSync(base, { recursive: true })
+  const fapp = join(base, 'app')
+  const bin = join(base, 'bin')
+  const state = join(base, 'fly-state')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'fly'), `#!/bin/sh\nexec node ${JSON.stringify(join(ROOT, 'scripts', 'fake-flyctl.mjs'))} "$@"\n`, { mode: 0o755 })
+  const S3PORT = await freePort()
+  const store = join(base, 'bucket')
+  const fakeS3 = await startFake('fake-s3.mjs', S3PORT, { ...s3FakeEnv(), FAKE_S3_DIR: store }, '/_stats')
+  const flyEnv = { ...process.env, PATH: `${bin}:${PG ? `${PG_BIN}:` : ''}${process.env.PATH}`, FAKE_FLY_DIR: state }
+  const fcli = (env, ...args) => spawnSync('node', [CLI, ...args], { cwd: fapp, encoding: 'utf8', env: { ...flyEnv, ...env } })
+  const sh = (r) => {
+    try {
+      return lastJson(r.stdout)
+    } catch {
+      return { parseError: (r.stdout + r.stderr).slice(-800) }
+    }
+  }
+  const fstate = () => JSON.parse(readFileSync(join(state, 'state.json'), 'utf8'))
+  const calls = () => readFileSync(join(state, 'calls.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  const ext = PG ? 'dump' : 'db'
+  const SECRET = 'smoke-mail-secret-9f3a'
+  try {
+    ok(createSync(['app', '--example', 'crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create the crm example for Fly')
+    // DAILY_BACKUP=off: the daily backup a minute after each start would race the restore checks below.
+    writeFileSync(join(fapp, '.env.production'), `ACME_TOKEN=${SECRET}\nDAILY_BACKUP=off\nDATABASE_PATH=/elsewhere.db\n${s3Env(S3PORT, PG ? `DATABASE_URL=${pgUrl(join(base, 'flydb'))}\n` : '')}`)
+
+    const out = fcli({ FAKE_FLY_AUTH: '0' }, 'ship', 'fly', '--app', 'smoke-crm')
+    const signedOut = sh(out)
+    ok(out.status === 1 && signedOut.step === 'sign-in' && signedOut.error.includes('fly auth login') && signedOut.error.includes('Never ask for their password') && !existsSync(join(fapp, 'fly.toml')) && !JSON.parse(readFileSync(join(fapp, 'crmrails.json'), 'utf8')).deploy, `signed out of Fly: ship fly tells the person to run fly auth login and changes nothing (${signedOut.error})`)
+    const dry = fcli({}, 'ship', 'fly', '--app', 'smoke-crm', '--dry-run')
+    ok(dry.status === 0 && dry.stdout.includes('$ fly apps create smoke-crm') && dry.stdout.includes('$ fly volumes create data --app smoke-crm --region ams --size 1 --yes') && dry.stdout.includes('(values on stdin, not printed)') && !dry.stdout.includes(SECRET) && !existsSync(join(fapp, 'fly.toml')), `ship fly --dry-run prints the flyctl commands and changes nothing (${dry.stdout.slice(-300)})`)
+
+    const first = fcli({}, 'ship', 'fly', '--app', 'smoke-crm')
+    const r1 = sh(first)
+    const app = fstate().apps['smoke-crm']
+    const port = app?.port
+    const toml = existsSync(join(fapp, 'fly.toml')) ? readFileSync(join(fapp, 'fly.toml'), 'utf8') : ''
+    ok(first.status === 0 && r1.ok && r1.release && r1.url === `http://127.0.0.1:${port}` && toml.includes('destination = "/data"') && toml.includes('auto_stop_machines = "off"') && app.volumes[0]?.name === 'data', `ship fly creates the app, the volume and fly.toml, then deploys (${JSON.stringify(r1).slice(0, 400)}${first.stderr.slice(-400)})`)
+    const importCall = calls().find((c) => c[0] === 'secrets')
+    ok(app.secrets.ACME_TOKEN === SECRET && !('DATABASE_PATH' in app.secrets) && importCall?.includes('--stage') && !JSON.stringify(calls()).includes(SECRET) && !(first.stdout + first.stderr).includes(SECRET), 'the secrets of .env.production reach Fly on stdin, staged, never in arguments or output; DATABASE_PATH is left out')
+    const live = session(port)
+    const health = async () => (await fetchAgain(`http://127.0.0.1:${port}/api/health`)).json()
+    ok((await health()).release === r1.release, 'the machine answers the first release')
+    await live('POST', '/auth/setup', { email: 'boss@fly.test', password: 'secret123', name: 'Boss' })
+    for (const name of ['One', 'Two', 'Three']) await live('POST', '/contacts', { name })
+
+    const r2 = sh(fcli({}, 'ship'))
+    const vol = app.volumes[0].path
+    ok(r2.ok && r2.previous === r1.release && r2.backup === `pre-${r2.release}.${ext}` && existsSync(join(vol, 'backups', `pre-${r2.release}.${ext}`)) && r2.volumeSnapshot && r2.offsite?.includes('copied to s3://smoke-backups/') && existsSync(join(store, 'smoke-backups', 'app', `pre-${r2.release}.${ext}`)), `a second ship backs up inside the machine (volume, snapshot, bucket) before the release (${JSON.stringify(r2).slice(0, 400)})`)
+    ok((await health()).release === r2.release && (await live('GET', '/contacts')).body.total === 3, 'the new release runs with the data')
+
+    // A real failure: a unique index the live data breaks; the check passes, the machine does not start.
+    await live('POST', '/contacts', { name: 'Dup A', email: 'dup@fly.test' })
+    await live('POST', '/contacts', { name: 'Dup B', email: 'dup@fly.test' })
+    const before = contactNames((await live('GET', '/contacts')).body)
+    const crmDb = join(fapp, 'app', 'db', 'contacts.ts')
+    const crmOriginal = readFileSync(crmDb, 'utf8')
+    writeFileSync(crmDb, crmOriginal.replace(/(import \{[^}]*?)\s*\} from 'drizzle-orm\/(sqlite|pg)-core'/, "$1, uniqueIndex } from 'drizzle-orm/$2-core'"))
+    edit(crmDb, "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId)],", "(t) => [index('contacts_owner').on(t.ownerId), index('contacts_company').on(t.companyId), uniqueIndex('contacts_email').on(t.email)],")
+    ok(fcli({}, 'db').status === 0, 'the unique index migration is created')
+    const failed = fcli({ FAKE_FLY_HEALTH_S: '15' }, 'ship')
+    const r3 = sh(failed)
+    const after = contactNames((await live('GET', '/contacts')).body)
+    const rollbackDeploy = calls().filter((c) => c[0] === 'deploy').pop()
+    ok(failed.status === 1 && r3.ok === false && r3.step === 'deploy' && r3.rolledBack === true && r3.restored?.release === r2.release && r3.restored?.database === `pre-${r3.release}.${ext}` && (await health()).release === r2.release, `a release that fails Fly's health check is rolled back to the previous image by itself (${JSON.stringify(r3).slice(0, 500)})`)
+    ok(rollbackDeploy.includes(`registry.fly.io/smoke-crm:${r2.release}`) && rollbackDeploy.some((a) => a.startsWith(`CRMRAILS_RESTORE=pre-${r3.release}.${ext}@`)) && after === before, `the rollback deploys the previous image with the data from before the deploy; the live data is as before (${JSON.stringify({ before, after })})`)
+    writeFileSync(crmDb, crmOriginal)
+    ok(fcli({}, 'db', '--redo').status === 0, 'db --redo drops the unapplied unique-index migration')
+
+    // A health check of crmrails' own (the release answers, but with a migration missing) also rolls back.
+    const healthPath = join(fapp, 'deploy', 'health.ts')
+    const healthOriginal = readFileSync(healthPath, 'utf8')
+    writeFileSync(healthPath, healthOriginal.replace("console.log(JSON.stringify({ health, root:", "console.log(JSON.stringify({ health: health && { ...health, migrations: health.migrations - 1 }, root:"))
+    const r4 = sh(fcli({}, 'ship'))
+    writeFileSync(healthPath, healthOriginal)
+    ok(r4.ok === false && r4.step === 'health' && r4.rolledBack === true && /migrations applied/.test(r4.error) && (await health()).release === r2.release, `a release Fly calls healthy but crmrails' check does not is rolled back too (${JSON.stringify(r4).slice(0, 300)})`)
+
+    const status = sh(fcli({}, 'ship', 'status'))
+    ok(status.ok && status.current === r2.release && status.previous === r1.release && status.running === true && status.health?.release === r2.release, `ship status on Fly (${JSON.stringify(status).slice(0, 300)})`)
+    const pulled = sh(fcli({}, 'ship', 'backup', '--pull'))
+    const day = new Date().toISOString().slice(0, 10)
+    ok(pulled.ok && pulled.offsite?.includes('copied') && pulled.pulled?.some((f) => f === `.crmrails/backups/db-${day}.${ext}`) && pulled.pulled.every((f) => existsSync(join(fapp, f))), `ship backup --pull on Fly: backed up in the machine, copied to the bucket and here (${JSON.stringify(pulled)})`)
+
+    // The volume loses its backups; restore fetches the daily copy from the bucket and the app restarts on it.
+    await live('POST', '/contacts', { name: 'After the backup' })
+    rmSync(join(vol, 'backups', `db-${day}.${ext}`))
+    const rs = sh(fcli({}, 'ship', 'restore', `db-${day}.${ext}`))
+    ok(rs.ok && rs.release === r2.release && rs.restored?.startsWith(`restore: the database from db-${day}.${ext}`) && contactNames((await live('GET', '/contacts')).body) === before, `ship restore on Fly brings the backup from the bucket back (${JSON.stringify(rs).slice(0, 300)})`)
+
+    const back = sh(fcli({}, 'ship', 'rollback'))
+    ok(back.ok && back.release === r1.release && back.from === r2.release && (await health()).release === r1.release && contactNames((await live('GET', '/contacts')).body) === before, `ship rollback on Fly: the previous image, the data kept (${JSON.stringify(back)})`)
+
+    // The app crashed (its process is gone): a new deploy is not blocked; it goes on after a volume snapshot.
+    process.kill(-fstate().apps['smoke-crm'].machine.pid, 'SIGKILL')
+    await new Promise((r) => setTimeout(r, 300))
+    const fix = sh(fcli({}, 'ship'))
+    ok(fix.ok && fix.warnings?.some((w) => w.includes('not answering') && w.includes('snapshot')) && (await health()).release === fix.release && contactNames((await live('GET', '/contacts')).body) === before, `a deploy to an app that does not answer goes on with a volume snapshot and brings it back (${JSON.stringify(fix).slice(0, 300)})`)
+  } finally {
+    spawnSync('node', [join(ROOT, 'scripts', 'fake-flyctl.mjs'), '_stop'], { env: flyEnv })
+    fakeS3.kill()
+  }
+}
+
+async function providerSection() {
+  const base = join(work, 'provider')
+  mkdirSync(base, { recursive: true })
+  const papp = join(base, 'app')
+  const bin = join(base, 'bin')
+  const home = join(base, 'home')
+  const sshLog = join(base, 'ssh.log')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(join(home, '.ssh'), { recursive: true })
+  const PUB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISmokeTestKeyOnly smoke@laptop'
+  writeFileSync(join(home, '.ssh', 'id_ed25519.pub'), PUB + '\n')
+  // A fake ssh: answers the reachability probe and the setup scripts as a server would, logs what it was given.
+  writeFileSync(join(bin, 'ssh'), `#!/bin/sh\necho "ARGS $*" >> ${JSON.stringify(sshLog)}\nfor last; do :; done\ncase "$last" in\n  true) exit 0 ;;\n  'sh -s') cat >> ${JSON.stringify(sshLog)}; echo "@@step@@fake server"; echo "@@ok@@" ;;\n  *) cat > /dev/null ;;\nesac\nexit 0\n`, { mode: 0o755 })
+  const TOKEN = 'smoke-cloud-token-7c1e'
+  const CPORT = await freePort()
+  const cloud = await startFake('fake-cloud.mjs', CPORT, { FAKE_CLOUD_TOKEN: TOKEN }, '/_log')
+  const cloudLog = async () => (await fetch(`http://127.0.0.1:${CPORT}/_log`)).json()
+  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, CRMRAILS_HETZNER_API: `http://127.0.0.1:${CPORT}/hetzner/v1`, CRMRAILS_DIGITALOCEAN_API: `http://127.0.0.1:${CPORT}/do/v2` }
+  const pcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: papp, encoding: 'utf8', env })
+  const sh = (r) => {
+    try {
+      return lastJson(r.stdout)
+    } catch {
+      return { parseError: (r.stdout + r.stderr).slice(-800) }
+    }
+  }
+  try {
+    ok(spawnSync('node', [CLI, 'create', 'app', '--no-install', ...(PG ? ['--db', 'postgres'] : [])], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for provider init')
+    const none = pcli('ship', 'init', '--provider', 'hetzner')
+    ok(none.status === 1 && none.stderr.includes('HCLOUD_TOKEN') && none.stderr.includes('in .env') && none.stderr.includes('Never ask for it in chat') && (await cloudLog()).length === 0, `no token in .env: ship init --provider says where to make one and calls nothing (${none.stderr.trim()})`)
+    writeFileSync(join(papp, '.env'), `${PG ? `DATABASE_URL=pglite:./data.pglite\n` : ''}HCLOUD_TOKEN=wrong-token\n`)
+    const wrong = pcli('ship', 'init', '--provider', 'hetzner')
+    ok(wrong.status === 1 && wrong.stderr.includes('refused the token') && !wrong.stderr.includes('wrong-token'), `a wrong token: the provider's refusal in plain words, the token not printed (${wrong.stderr.trim()})`)
+    writeFileSync(join(papp, '.env'), `${PG ? `DATABASE_URL=pglite:./data.pglite\n` : ''}HCLOUD_TOKEN=${TOKEN}\nDIGITALOCEAN_TOKEN="${TOKEN}"\n`)
+    const made = pcli('ship', 'init', '--provider', 'hetzner', '--domain', 'crm.example.com')
+    const r = sh(made)
+    const config = JSON.parse(readFileSync(join(papp, 'crmrails.json'), 'utf8'))
+    const log = await cloudLog()
+    const created = log.filter((c) => c.method === 'POST' && c.path === '/hetzner/v1/servers')
+    const keys = log.filter((c) => c.method === 'POST' && c.path === '/hetzner/v1/ssh_keys')
+    const ssh = readFileSync(sshLog, 'utf8')
+    ok(made.status === 0 && r.ok && r.host === 'root@203.0.113.5' && config.deploy.prod.host === 'root@203.0.113.5' && config.deploy.prod.provider?.name === 'hetzner' && config.deploy.prod.domain === 'crm.example.com', `ship init --provider hetzner makes the server and saves it as the target (${JSON.stringify(r).slice(0, 300)}${made.stderr.slice(-300)})`)
+    ok(created.length === 1 && created[0].body.server_type === 'cx22' && created[0].body.image === 'ubuntu-24.04' && keys.length === 1 && keys[0].body.public_key === PUB && created[0].body.ssh_keys.length === 1 && log.some((c) => c.method === 'GET' && /\/servers\/\d+$/.test(c.path)), `one server (cx22, Ubuntu 24.04) with this computer's SSH key, polled until it has an address (${JSON.stringify(log.map((c) => `${c.method} ${c.path}`))})`)
+    ok(ssh.includes('ARGS -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new root@203.0.113.5 true') && ssh.includes('systemctl enable') && ssh.includes('caddy'), 'it waits for SSH, then runs the usual server setup (systemd, Caddy for the domain)')
+    const everything = made.stdout + made.stderr + JSON.stringify(config) + ssh + JSON.stringify(log)
+    ok(!everything.includes(TOKEN), 'the token is in no output, no request log, not in crmrails.json and not sent to the server')
+    const again = sh(pcli('ship', 'init', '--provider', 'hetzner'))
+    const log2 = await cloudLog()
+    ok(again.ok && log2.filter((c) => c.method === 'POST').length === 2, `run again: the server is found by name and the key reused, nothing new is created (${JSON.stringify(log2.slice(log.length).map((c) => `${c.method} ${c.path}`))})`)
+    const dov = pcli('ship', 'init', '--provider', 'digitalocean', '--name', 'do', '--region', 'ams3')
+    const d = sh(dov)
+    const droplet = (await cloudLog()).find((c) => c.method === 'POST' && c.path === '/do/v2/droplets')
+    ok(dov.status === 0 && d.ok && /^root@203\.0\.113\.\d+$/.test(d.host) && droplet?.body.size === 's-1vcpu-1gb' && droplet.body.region === 'ams3' && droplet.body.image === 'ubuntu-24-04-x64' && droplet.body.name === 'app-do', `ship init --provider digitalocean makes a droplet (${JSON.stringify(d).slice(0, 200)}${dov.stderr.slice(-300)})`)
+  } finally {
+    cloud.kill()
+  }
 }
 
 // ---- crmrails db --to postgres: a SQLite app with rows becomes a Postgres app (PGlite, or the smoke cluster in postgres mode) ----

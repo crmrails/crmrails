@@ -1,6 +1,6 @@
 // Pieces of template/base that generators need, added to apps created before the pieces existed.
 // Each function adds only what is missing and returns the paths it changed (for the generator's summary).
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { insertAtMarker } from './packs.mjs'
 import { listFiles, loadConfig, saveConfig } from './project.mjs'
@@ -202,6 +202,42 @@ export function Button({ size = 'md', icon, busy, children, ...props }: Paramete
     }
     writeFileSync(kitPath, kit)
     changed.push(`app/ui/kit.tsx (exports the theme blocks${kept.length ? `; ${kept.join(', ')} edited by the app, kept as they are` : ''})`)
+  }
+  return changed
+}
+
+// ---- deploys (crmrails 0.6): the Dockerfile, the container's start, off-server backups ----
+const DEPLOY_FILES = ['deploy/entrypoint.sh', 'deploy/start.ts', 'deploy/health.ts', 'deploy/restore.ts', 'deploy/s3.ts']
+
+/**
+ * An app made before the Dockerfile: Dockerfile (the Postgres one in a Postgres app), .dockerignore and the deploy/ files
+ * the container and the bucket need; deploy/backup.ts is replaced only when it is the untouched earlier template. Returns
+ * what changed.
+ */
+export function ensureDeployFiles(root) {
+  if (!existsSync(join(root, 'server.ts')) || !existsSync(join(root, 'package.json'))) return []
+  const postgres = loadConfig(root).db === 'postgres'
+  const pgDir = join(TEMPLATE_DIR, '..', 'postgres')
+  const changed = []
+  mkdirSync(join(root, 'deploy'), { recursive: true })
+  const add = (rel, from) => {
+    if (existsSync(join(root, rel))) return
+    copyFileSync(from, join(root, rel))
+    changed.push(rel)
+  }
+  add('Dockerfile', join(postgres ? pgDir : TEMPLATE_DIR, 'Dockerfile'))
+  add('.dockerignore', join(TEMPLATE_DIR, 'dockerignore'))
+  for (const rel of DEPLOY_FILES) add(rel, join(TEMPLATE_DIR, rel))
+  const backup = join(root, 'deploy', 'backup.ts')
+  const now = join(postgres ? pgDir : TEMPLATE_DIR, 'deploy', 'backup.ts')
+  if (!existsSync(backup)) add('deploy/backup.ts', now)
+  else {
+    const text = readFileSync(backup, 'utf8')
+    const legacy = ['backup.sqlite.ts', 'backup.postgres.ts'].map((f) => readFileSync(join(FRAMEWORK_ROOT, 'src', 'deploy', 'legacy', f), 'utf8'))
+    if (legacy.includes(text)) {
+      copyFileSync(now, backup)
+      changed.push('deploy/backup.ts (untouched, so with copies to an S3 bucket)')
+    }
   }
   return changed
 }

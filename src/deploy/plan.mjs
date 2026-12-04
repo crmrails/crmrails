@@ -9,7 +9,8 @@
 //   shared/data.db      the database (SQLite); shared/uploads/ the uploaded files; shared/app.log (local: targets)
 //   shared/database.env DATABASE_URL of a Postgres made on the server by ship init --with-postgres (Postgres apps)
 //   backups/            pre-<id>.db before each deploy, db-<day>.db and uploads-<day>.tgz daily (Postgres apps: pg_dump
-//                       files, pre-<id>.dump and db-<day>.dump)
+//                       files, pre-<id>.dump and db-<day>.dump); with BACKUP_S3_BUCKET in shared/.env each is also copied to
+//                       that bucket by the release's deploy/backup.ts (deploy/s3.ts)
 //   etc/                the systemd units and the Caddyfile, as written (installed only on a real server)
 //   bin/svc             local: targets only — start/stop/restart/status instead of systemctl
 
@@ -20,7 +21,7 @@ export const KEEP_RELEASES = 5
 /** Never copied to the server: local data, secrets, dependencies (installed there), crmrails' own files. */
 export const UPLOAD_EXCLUDES = ['node_modules', 'data.db*', 'data.pglite', '.env*', '.crmrails', 'uploads', 'backups', '.git']
 /** Settings ship controls; kept out of shared/.env so a copied .env.example cannot point the server at another database. */
-export const RESERVED_ENV = ['NODE_ENV', 'PORT', 'DATABASE_PATH', 'UPLOADS_DIR', 'TRUST_PROXY', 'CRMRAILS_RELEASE']
+export const RESERVED_ENV = ['NODE_ENV', 'PORT', 'DATABASE_PATH', 'UPLOADS_DIR', 'TRUST_PROXY', 'CRMRAILS_RELEASE', 'DATA_DIR', 'BACKUP_DIR', 'CRMRAILS_RESTORE']
 
 /** Variables and helpers every script starts with. */
 function preamble(t) {
@@ -43,6 +44,14 @@ function preamble(t) {
     // A consistent copy of the live database (also while the app writes to it): VACUUM INTO, source read-only.
     `db_copy() { "$BUN" -e 'import { Database } from "bun:sqlite"; const [src, dest] = process.argv.slice(-2); const d = new Database(src, { readonly: true }); d.run("VACUUM INTO ?", [dest]); d.close()' "$1" "$2"; }`,
     'BUN=$(command -v bun || true)',
+    // A dotenv file into the environment, line by line (no sh evaluation of the values).
+    `loadenv() { [ -f "$1" ] || return 0; while IFS= read -r line || [ -n "$line" ]; do case "$line" in ''|'#'*) continue ;; esac; k=\${line%%=*}; v=\${line#*=}; v=\${v#\\"}; v=\${v%\\"}; export "$k=$v"; done < "$1"; }`,
+    // The app's settings for deploy/*.ts: secrets (the bucket), the database, the folders.
+    `app_env() { loadenv "$DIR/shared/.env"; loadenv "$DIR/shared/database.env"; ${t.db === 'postgres' ? '' : 'export DATABASE_PATH="$DIR/shared/data.db"; '}export UPLOADS_DIR="$DIR/shared/uploads" BACKUP_DIR="$DIR/backups" KEEP=${q(t.keep)}; }`,
+    // The message of a failed bun script (its "error: …" line), else its last line.
+    `last_error() { e=$(printf '%s\\n' "$1" | grep -E '^(error|Error): ' | tail -n 1); if [ -n "$e" ]; then echo "\${e#*: }"; else printf '%s\\n' "$1" | grep -v '^[[:space:]]*$' | tail -n 1; fi; }`,
+    // Copy a backup to the bucket with the given release's deploy/backup.ts, when a bucket is set up there.
+    `offsite() { grep -q '^BACKUP_S3_BUCKET=.' "$DIR/shared/.env" 2>/dev/null || return 0; [ -f "$2/deploy/s3.ts" ] || { echo "@@offsite@@not copied: this release has no deploy/s3.ts"; return 0; }; o=$( (app_env; "$BUN" "$2/deploy/backup.ts" --upload "$1") 2>&1) && echo "@@offsite@@$(echo "$o" | tail -n 1 | sed 's/^offsite: //')" || echo "@@offsitefail@@$(last_error "$o")"; }`,
     ...(t.db === 'postgres' ? postgresHelpers() : []),
     '',
   ].join('\n')
@@ -98,7 +107,7 @@ Description=crmrails backup of ${t.app}
 [Service]
 Type=oneshot
 WorkingDirectory=${t.dir}
-${t.db === 'postgres' ? `EnvironmentFile=${t.dir}/shared/.env\nEnvironmentFile=-${t.dir}/shared/database.env` : `Environment=DATABASE_PATH=${t.dir}/shared/data.db`}
+${t.db === 'postgres' ? `EnvironmentFile=${t.dir}/shared/.env\nEnvironmentFile=-${t.dir}/shared/database.env` : `EnvironmentFile=-${t.dir}/shared/.env\nEnvironment=DATABASE_PATH=${t.dir}/shared/data.db`}
 Environment=UPLOADS_DIR=${t.dir}/shared/uploads
 Environment=BACKUP_DIR=${t.dir}/backups
 Environment=KEEP=${t.keep}
@@ -268,6 +277,7 @@ export function backupBeforeScript(t, id) {
 need_pg
 pg_save "$(db_url)" "$DIR/backups/pre-${id}.dump" || fail "could not back up the database (pg_dump); is DATABASE_URL right and is the server up?"
 echo "@@predb@@backups/pre-${id}.dump"
+offsite "$DIR/backups/pre-${id}.dump" "$DIR/releases/${id}"
 echo "@@ok@@"
 `
   }
@@ -275,6 +285,7 @@ echo "@@ok@@"
 if [ -f "$DIR/shared/data.db" ]; then
   db_copy "$DIR/shared/data.db" "$DIR/backups/pre-${id}.db" || fail "could not back up the database"
   echo "@@predb@@backups/pre-${id}.db"
+  offsite "$DIR/backups/pre-${id}.db" "$DIR/releases/${id}"
 fi
 echo "@@ok@@"
 `
@@ -407,9 +418,30 @@ echo "@@ok@@"
 export function backupNowScript(t) {
   return `${preamble(t)}
 [ -f "$DIR/current/deploy/backup.ts" ] || fail "the live release has no deploy/backup.ts; ship first"
-${t.db === 'postgres' ? 'need_pg\n' : ''}cd "$DIR" && ${t.db === 'postgres' ? 'DATABASE_URL="$(db_url)"' : 'DATABASE_PATH="$DIR/shared/data.db"'} UPLOADS_DIR="$DIR/shared/uploads" BACKUP_DIR="$DIR/backups" KEEP=${q(t.keep)} "$BUN" "$DIR/current/deploy/backup.ts" || fail "backup.ts failed"
+${t.db === 'postgres' ? 'need_pg\n' : ''}cd "$DIR" || fail "no $DIR"
+out=$( (app_env; ${t.db === 'postgres' ? 'export DATABASE_URL="$(db_url)"; ' : ''}"$BUN" "$DIR/current/deploy/backup.ts") 2>&1) || fail "backup.ts failed: $(last_error "$out")"
+echo "$out" | sed -n 's/^offsite: /@@offsite@@/p'
 echo "@@db@@$(ls -1 "$DIR"/backups/db-*.${t.db === 'postgres' ? 'dump' : 'db'} 2>/dev/null | sort | tail -n 1)"
 echo "@@uploads@@$(ls -1 "$DIR"/backups/uploads-*.tgz 2>/dev/null | sort | tail -n 1)"
+echo "@@ok@@"
+`
+}
+
+/**
+ * Put a backup back (deploy/restore.ts of the live release): it is fetched from the bucket unless it is in backups/; the
+ * service is stopped while the database or the uploads are replaced (the replaced copy is kept in backups/), then started.
+ */
+export function restoreScript(t, name) {
+  return `${preamble(t)}
+[ -f "$DIR/current/deploy/restore.ts" ] || fail "the live release has no deploy/restore.ts: ship once, then restore"
+echo "@@release@@$(release_of)"
+${t.db === 'postgres' ? 'need_pg\n' : ''}cd "$DIR" || fail "no $DIR"
+svc stop
+out=$( (app_env; ${t.db === 'postgres' ? 'export DATABASE_URL="$(db_url)"; ' : ''}"$BUN" "$DIR/current/deploy/restore.ts" ${q(name)}) 2>&1)
+code=$?
+svc start || fail "the app did not start again after the restore"
+[ $code -eq 0 ] || fail "$(last_error "$out")"
+echo "@@restored@@$(echo "$out" | tail -n 1)"
 echo "@@ok@@"
 `
 }

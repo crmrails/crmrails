@@ -55,7 +55,7 @@ const STEPS = [
   ['02', 'Generate', 'bunx crmrails add entity clients name:text:required', 'One command per table, form, booking page or report. Each prints the routes, pages and files it wrote and where business rules go.'],
   ['03', 'Check', 'bunx crmrails check', 'Types, the app\'s tests and a probe that calls every route as another manager, role, account and visitor. One line of JSON; fix until `"ok":true`.'],
   ['04', 'Try', 'bunx crmrails try', 'Starts the app on a temporary database, signs up an admin, invites two managers, uses every entity, form and booking page, then stops.'],
-  ['05', 'Ship', 'bunx crmrails ship', 'The full check runs first; a release that fails its health check is rolled back, code and database. A first deploy has nothing to roll back to.'],
+  ['05', 'Ship', 'bunx crmrails ship fly', 'To Fly.io with no server of your own, or to your own server with ship init. The full check runs first; a release that fails its health check is rolled back, code and database. A first deploy has nothing to roll back to.'],
 ]
 
 const SALON_CMDS = `npx crmrails create salon && cd salon
@@ -107,7 +107,7 @@ const OTHER = [
 const FAQ = (c) => [
   ['Is it free?', 'Yes. crmrails is open source under the MIT license, and the apps it generates are yours.'],
   ['Which stack does it generate?', 'Plain TypeScript: Bun, Hono, Drizzle on SQLite (or Postgres, from 0.5.0), React 19 and Zod. The browser calls the API through Hono\'s typed client, so a renamed column fails `check` in the page that uses it.'],
-  ['Where does it run?', 'On your machine with `bun run dev`, and in production on your own Debian or Ubuntu server, which `crmrails ship init` sets up with Bun, a systemd service, Caddy with HTTPS (when given a domain) and a daily backup. See [Deploy](/docs/deploy).'],
+  ['Where does it run?', `On your machine with \`bun run dev\`. In production either on Fly.io with no server of your own (\`crmrails ship fly\`, ${c.since('0.6.0')}; the person signs in to Fly in a browser), or on your own Debian or Ubuntu server, which \`crmrails ship init\` sets up with Bun, a systemd service, Caddy with HTTPS (when given a domain) and a daily backup. Every app has a Dockerfile for other Docker hosts. See [Deploy](/docs/deploy).`],
   ['Can I edit the generated code?', 'Yes. It is copied into your project and belongs to it; `check` keeps verifying the access rules after your edits. Upgrading crmrails does not rewrite it: see [Upgrading](/docs/upgrading).'],
   ['Does it lock me in?', 'No. The app has no runtime dependency on crmrails (it is a dev dependency for the CLI), so it keeps running if the framework stops being developed.'],
   ['Is it mature?', `No: version ${c.VERSION}, one maintainer, no production deployments or user counts to report. It works end to end and the API may still change. Mature alternatives are compared on [Compare](/compare).`],
@@ -236,7 +236,7 @@ The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated o
 
 ## Not built yet, and next
 
-Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; deploy targets other than your own Debian or Ubuntu server. PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Next: deploy for beginners, then data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
+Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
 
 ## FAQ
 
@@ -365,7 +365,7 @@ ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</s
 
 <section class="s band" id="not-built-yet-and-next"><div class="wrap">
 <h2>Not built yet, and next</h2>
-<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; deploy targets other than your own Debian or Ubuntu server. PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Next: deploy for beginners, then data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
+<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
 </div></section>
 
 <section class="s faq" id="faq"><div class="wrap narrow">

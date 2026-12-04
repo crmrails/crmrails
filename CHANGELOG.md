@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0 — unreleased
+
+### Deploy for beginners (backlog item 22)
+
+- Every new app has a `Dockerfile` and `.dockerignore` (`oven/bun:1-slim`; the Postgres one adds `pg_dump` 17 from the PostgreSQL project's packages): one instance, the SQLite file (or PGlite folder), uploads and backups on one volume at `/data`, the reminders and jobs inside the app's process, the app run as the user `bun` (`deploy/entrypoint.sh` takes over a root-owned volume first), a `HEALTHCHECK` on `/api/health`. New `deploy/start.ts` (a restore ship asked for, a daily backup in the container, then the app), `deploy/health.ts`, `deploy/restore.ts`, `deploy/s3.ts`. Older apps get them with their next `add` or `ship`; an untouched `deploy/backup.ts` is replaced, an edited one is left alone.
+- New guard (`check: "docker"`): `.dockerignore` must keep out `.env*`, `data.db*` and `node_modules`; no `COPY` of a `.env`; the database, uploads and backups on the volume; not run as root; `fly.toml` with one always-on machine and the volume at `/data`. Static, so `check` stays as fast; each rule broken on purpose in the smoke test.
+- `crmrails try` builds the Dockerfile when Docker runs (once per Dockerfile, `.dockerignore`, `package.json` and `bun.lock`), and notes it when Docker is missing.
+- `crmrails ship fly`: Fly.io as a target with no server of your own. The person signs in with `fly auth login` in a browser; ship creates the app, a 1 GB volume, `fly.toml`, staged secrets from `.env.production` (stdin, never printed) and HTTPS on `<app>.fly.dev` (`--domain` adds a certificate). Each deploy: the full check, a snapshot, `pre-<release>.db` (or `.dump`) made inside the running machine and a volume snapshot, `fly deploy` of an image tagged with the release, a health check from inside the machine (release, migrations, `GET /`); on failure the previous image again with the data from before the deploy. `ship rollback [--data]`, `ship backup [--pull]`, `ship status` and `ship restore` work on it. Fly rather than Railway: every step is a documented flyctl command.
+- Off-server backups for every target: `BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` in `.env.production` copy the daily backup and the one before each deploy to Cloudflare R2, Backblaze B2, AWS S3 or another S3-compatible store (AWS Signature V4 over `fetch`, no SDK; newest 30 daily copies kept, `BACKUP_S3_KEEP`). `crmrails ship restore <backup>` puts one back from the target's disk or the bucket, with the app stopped and the replaced data kept.
+- `crmrails ship init --provider hetzner|digitalocean`: the server is created from an API token the person puts in `.env` (`HCLOUD_TOKEN`, `DIGITALOCEAN_TOKEN`; never printed), with this computer's SSH key on it, found again by name on a second run; then the usual setup.
+- `crmrails help deploy` is a plain step-by-step recipe for the three ways (Fly, own server, other Docker hosts) and the bucket; AGENTS.md names `ship fly` in its one deploy line (a fresh app's AGENTS.md is 6480 bytes).
+- Smoke: new sections `docker` (the image built and run with a root-owned volume, data kept across containers), `s3` (a fake S3 that checks every signature; AWS's published Signature V4 examples), `fly` (a fake flyctl that runs the image's command with the volume as a folder; a forced failed health check rolled back) and `provider` (a fake Hetzner and DigitalOcean API and a fake ssh).
+- Not run against the real services: Fly.io (flyctl output formats, `fly ssh console` environment and working folder, the image tag from `--image-label`, volume ownership), Hetzner and DigitalOcean APIs, R2, B2 and AWS S3 buckets.
+- Not done: off-server backups are copied to the bucket unencrypted (encrypted backups come with backlog item 26); use a private bucket with a key limited to it.
+
 ## 0.5.0 — 2026-12-04
 
 ### Postgres as the app's own database (backlog item 21a)

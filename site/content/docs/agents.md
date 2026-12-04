@@ -27,7 +27,7 @@ crmrails {{version}} is built to be driven by an AI coding agent (Claude Code, C
 
 - A computer with **macOS or Linux** (on Windows: WSL 2, untested), **Node.js 20+** and **Bun** (`curl -fsSL https://bun.sh/install | bash`, or `npm i -g bun`). See [Quick start](https://crmrails.com/docs/quick-start#1-requirements).
 - A description: who uses the app, what they track, who may see what.
-- To go online: a Debian or Ubuntu server reachable by SSH key, and a domain for HTTPS. See [Deploy](https://crmrails.com/docs/deploy).
+- To go online: a Fly.io account the person signs in to with `fly auth login` ({{since: 0.6.0}}), or a Debian or Ubuntu server reachable by SSH key (or a Hetzner or DigitalOcean API token in `.env`) and a domain for HTTPS. See [Deploy](https://crmrails.com/docs/deploy).
 - To send real e-mail: a Resend or Postmark key.
 - For an import: the source service's API keys, put in `.env` by the person.
 - Answers to the questions the agent must ask: deleting data, `--save-tokens`, making data visible to others.

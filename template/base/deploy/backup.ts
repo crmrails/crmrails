@@ -1,13 +1,15 @@
-// Backups of the database and the uploaded files. On a server set up by `crmrails ship init` a daily
-// timer runs it; `crmrails ship backup` runs it now. Plain Bun, no dependencies:
-//   bun deploy/backup.ts
-// Settings (environment): DATABASE_PATH (default data.db), UPLOADS_DIR (default uploads),
-// BACKUP_DIR (default backups), KEEP (newest copies of each kind to keep, default 14),
-// BACKUP_DATE (YYYY-MM-DD, only for tests; default today).
-// Backups on the same disk do not survive losing that disk: `crmrails ship backup --pull` copies the newest ones off it.
+// Backups of the database and the uploaded files. On a server set up by `crmrails ship init` a daily timer runs it; in a
+// container (Dockerfile) deploy/start.ts runs it once a day; `crmrails ship backup` runs it now. Plain Bun:
+//   bun deploy/backup.ts                 db-<day>.db and uploads-<day>.tgz, the newest KEEP of each kind kept
+//   bun deploy/backup.ts --pre <release> pre-<release>.db, the copy ship takes before a deploy (newest 5 kept)
+//   bun deploy/backup.ts --upload <file> only copy that file to the bucket
+// Settings (environment): DATABASE_PATH (default data.db), UPLOADS_DIR (default uploads), BACKUP_DIR (default backups),
+// KEEP (default 14), BACKUP_DATE (YYYY-MM-DD, only for tests; default today). With BACKUP_S3_BUCKET every backup is also
+// copied to that bucket (deploy/s3.ts), so it survives losing the server's disk. Restore one: crmrails ship restore <name>.
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { s3FromEnv, sendOffsite } from './s3'
 
 const dbPath = process.env.DATABASE_PATH ?? 'data.db'
 const uploads = process.env.UPLOADS_DIR ?? 'uploads'
@@ -15,13 +17,14 @@ const dir = process.env.BACKUP_DIR ?? 'backups'
 const keep = Math.max(1, Number(process.env.KEEP ?? 14))
 const day = process.env.BACKUP_DATE ?? new Date().toISOString().slice(0, 10)
 if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error(`BACKUP_DATE must look like 2026-01-31, got ${day}`)
+const [mode, arg] = process.argv.slice(2)
+const s3 = s3FromEnv()
 
 mkdirSync(dir, { recursive: true })
 const made: string[] = []
 
-if (existsSync(dbPath)) {
-  // VACUUM INTO writes a consistent copy while the app keeps running (WAL); the source is opened read-only.
-  const out = join(dir, `db-${day}.db`)
+/** A consistent copy while the app keeps running (WAL): VACUUM INTO, the source opened read-only. */
+function copyDb(out: string) {
   rmSync(out, { force: true })
   const db = new Database(dbPath, { readonly: true })
   db.run('VACUUM INTO ?', [out])
@@ -29,22 +32,33 @@ if (existsSync(dbPath)) {
   made.push(out)
 }
 
-if (existsSync(uploads)) {
-  const out = join(dir, `uploads-${day}.tgz`)
-  const tar = Bun.spawnSync(['tar', 'czf', out, '-C', uploads, '.'])
-  if (tar.exitCode !== 0) throw new Error(`tar failed: ${tar.stderr.toString()}`)
-  made.push(out)
-}
-
-// Keep the newest KEEP of each kind; the date in the name sorts by age.
-for (const [prefix, suffix] of [
-  ['db-', '.db'],
-  ['uploads-', '.tgz'],
-]) {
+/** Keep the newest `n` files of a kind; the date or release in the name sorts by age. */
+function prune(prefix: string, suffix: string, n: number) {
   const files = readdirSync(dir)
     .filter((f) => f.startsWith(prefix) && f.endsWith(suffix))
     .sort()
-  for (const old of files.slice(0, Math.max(0, files.length - keep))) rmSync(join(dir, old))
+  for (const old of files.slice(0, Math.max(0, files.length - n))) rmSync(join(dir, old))
 }
 
-console.log(made.length ? `backup: ${made.join(', ')}` : `backup: nothing to save (no ${dbPath}, no ${uploads}/)`)
+if (mode === '--upload') {
+  if (!arg || !existsSync(arg)) throw new Error(`--upload needs a file that exists, got ${arg}`)
+  made.push(arg)
+} else if (mode === '--pre') {
+  if (!arg || !/^[\w.-]+$/.test(arg)) throw new Error('--pre needs the release id')
+  if (existsSync(dbPath)) copyDb(join(dir, `pre-${arg}.db`))
+  prune('pre-', '.db', 5)
+} else {
+  if (existsSync(dbPath)) copyDb(join(dir, `db-${day}.db`))
+  if (existsSync(uploads)) {
+    const out = join(dir, `uploads-${day}.tgz`)
+    const tar = Bun.spawnSync(['tar', 'czf', out, '-C', uploads, '.'])
+    if (tar.exitCode !== 0) throw new Error(`tar failed: ${tar.stderr.toString()}`)
+    made.push(out)
+  }
+  prune('db-', '.db', keep)
+  prune('uploads-', '.tgz', keep)
+}
+
+if (mode !== '--upload') console.log(made.length ? `backup: ${made.join(', ')}` : `backup: nothing to save (no ${dbPath}, no ${uploads}/)`)
+if (s3 && made.length) console.log(await sendOffsite(s3, made))
+else if (!s3 && mode !== '--upload') console.log('offsite: not set up (BACKUP_S3_BUCKET); the backups are on this disk only')

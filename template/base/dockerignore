@@ -1,0 +1,9 @@
+# Never in the image: secrets (the host passes them as environment variables), local data, dependencies (installed in it).
+.env*
+data.db*
+data.pglite
+uploads
+backups
+node_modules
+.crmrails
+.git

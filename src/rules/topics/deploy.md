@@ -1,7 +1,63 @@
 # Putting the app online
 
-- Once: `bunx crmrails ship init root@<ip> --domain <domain>` (the user gives the server and adds an SSH key with `ssh-copy-id`). Server secrets go in `.env.production` here; ship uploads it and never prints it.
-- Every update: `bunx crmrails ship` — check, snapshot of code and data, upload, back up the server database, switch, health check; if anything fails it rolls code and data back by itself and prints why. `--dry-run` shows the commands only.
-- `bunx crmrails ship rollback` goes back to the previous release (code only). `ship rollback --data` also restores the data and LOSES what was entered since the deploy: ask the user first, in plain words.
-- `bunx crmrails ship backup [--pull]` backs up now (`--pull` copies it here); `ship status` shows what runs.
-- Reminders and jobs (app/jobs) run inside the app's service; uploaded files live in `shared/uploads` on the server, kept across deploys and backed up daily.
+Every way below does the same on each update: the full `check` before anything leaves this computer, a snapshot of code
+and local data, a copy of the live data, the release, a health check, and by itself a rollback of code and data if anything
+fails (it prints why). Passwords and tokens never go through the chat: the person types them in a browser or in a file.
+
+## No server: Fly.io (the simplest)
+
+1. The person installs flyctl once: on a Mac `brew install flyctl`, on Linux or WSL `curl -L https://fly.io/install.sh | sh`.
+2. The person runs `fly auth login`: a browser opens, they sign in or sign up (Fly may ask for a payment card).
+3. Server secrets (mail keys, Stripe…) go in `.env.production` here; ship sends them to Fly and never prints them.
+4. `bunx crmrails ship fly` — creates the app (`--app name`, default `<folder>-xxxx`), a 1 GB volume, `fly.toml`, the
+   secrets, HTTPS on `https://<app>.fly.dev`, then deploys. `--region ams` (default), `--domain crm.example.com` adds a
+   certificate; the person then adds the DNS record it prints. One machine, always on (jobs and reminders run in it).
+5. Every update after that: `bunx crmrails ship`.
+
+Data lives on the volume at `/data` (SQLite `data.db`, `uploads/`, `backups/`). Before each deploy: `pre-<release>.db` on
+the volume and a volume snapshot. Postgres apps need `DATABASE_URL=postgres://…` in `.env.production` (crmrails help database).
+
+## Own server (Debian/Ubuntu)
+
+- Have none? Put `HCLOUD_TOKEN=…` (Hetzner: project → Security → API tokens, Read & Write) or `DIGITALOCEAN_TOKEN=…`
+  (API → Tokens) in `.env` — the person pastes it into the file, not the chat — then
+  `bunx crmrails ship init --provider hetzner|digitalocean [--domain d]`: makes the server (`--region`, `--size`), puts this
+  computer's SSH key on it (no key: the person runs `ssh-keygen -t ed25519`), then sets it up as below.
+- Have one: the person runs `ssh-copy-id root@<ip>` once, then `bunx crmrails ship init root@<ip> --domain <domain>`
+  (bun, a systemd service, a daily backup timer, Caddy with HTTPS). Point the domain's A record at the server.
+- Every update: `bunx crmrails ship` (`--dry-run` prints the commands only). Uploaded files live in `shared/uploads`.
+
+## Backups off the server (every target)
+
+Without a bucket the backups stay on the same disk as the app. Add to `.env.production` and ship:
+
+    BACKUP_S3_BUCKET=acme-backups
+    BACKUP_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com   # B2: https://s3.<region>.backblazeb2.com
+    BACKUP_S3_REGION=auto                                              # B2 / AWS: the bucket's region
+    BACKUP_S3_ACCESS_KEY_ID=…
+    BACKUP_S3_SECRET_ACCESS_KEY=…                                      # a key for this bucket only
+
+Then the daily backup and the copy before each deploy also go to the bucket (newest 30 daily copies kept, `BACKUP_S3_KEEP`).
+
+## After it is online
+
+- `bunx crmrails ship status` — what runs, its health, the newest backups.
+- `bunx crmrails ship backup [--pull]` — back up now (`--pull` copies it to `.crmrails/backups/` here).
+- `bunx crmrails ship rollback` — the previous release, code only. `ship rollback --data` also puts back the data from
+  before the current deploy and LOSES what was entered since: ask the person first, in plain words.
+- `bunx crmrails ship restore <backup>` — puts a backup back (`db-2026-01-31.db`, `pre-<release>.db`, `uploads-<day>.tgz`;
+  `.dump` in Postgres apps), from the target or the bucket. Everything entered after that backup is gone: ask first. The
+  replaced data is kept as `backups/replaced-<time>`. After losing a server: set up a new one, ship, then restore.
+
+## Other Docker hosts (Coolify, Render, Railway, a VPS with Docker)
+
+The app's `Dockerfile` runs anywhere: one instance, a persistent volume mounted at `/data`, port 3000, health check
+`GET /api/health`, secrets as environment variables (`APP_URL` too). `crmrails try` builds it when Docker runs here.
+
+    docker build -t acme .
+    docker run -d --name acme -p 3000:3000 -v acme-data:/data --env-file .env.production --restart unless-stopped acme
+
+Never more than one instance (each would have its own database). These hosts redeploy by themselves: run `crmrails check`
+before pushing, and use their own rollback; the daily backup (and the bucket) runs inside the app (`DAILY_BACKUP=off` stops it).
+`check` fails if `.dockerignore` lets in `.env*` or `data.db*`, if data is outside the volume, if the app runs as root, or if
+`fly.toml` lets Fly stop the machine or run more than one.

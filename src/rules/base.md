@@ -10,14 +10,14 @@ Bun + Hono + Drizzle ({{db}}) + React. The person you work for rarely reads code
     bunx crmrails check
     bunx crmrails try
 
-Each `add` prints what it wrote and where rules go. `check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
+Each `add` prints what it wrote, where rules go. `check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
 
 ## Commands
 
 - `bunx crmrails db` after editing `app/db/` (writes the migration, applied on next start; `--redo` replaces the newest unapplied one).
 - `bunx crmrails snapshot` before a risky change; `undo` restores code and local data (`--code`: code only).
-- `bun run dev` (http://localhost:3000) is for the person.
-- `bunx crmrails ship` puts the app online (rolls back on failure); `import` brings data from a file or a service.
+- `bun run dev` is for the person.
+- `bunx crmrails ship fly` puts the app online with no server (rolls back on failure); `import` loads data from files or services.
 - Details: `bunx crmrails help database|deploy|import|lists|owners|public|tests`.
 
 ## Generators: one command per step, then edit what they wrote
