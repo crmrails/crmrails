@@ -46,7 +46,10 @@ Usage:
                                      a value computed from child rows (stock, debt, invoice total) in the parent's API and
                                      pages; --min/--max: a child write that crosses it answers 409 (crmrails help totals)
   crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]
-                                     working hours, free slots, no double booking (409), APP_TZ; staff schedule + public booking page
+                     [--capacity <n>|<field>] [--multi-day]
+                                     working hours, days off, free slots, no double booking (409), seats per time, whole days,
+                                     services per resource, "anyone free", the client's link to cancel or move; staff schedule
+                                     (a resource linked to an account sees only its own) + public booking page (crmrails help booking)
   crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]...
                                      a staff role beyond admin and manager (technician, doctor): rights per table (403),
                                      rows it owns, all, or assigned to it through a ref:users field (crmrails help roles)

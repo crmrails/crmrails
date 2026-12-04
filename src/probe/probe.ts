@@ -1088,6 +1088,8 @@ async function main() {
       if (now) db.update(t).set(orig).where(orm.eq(t.id, orig.id)).run()
       else db.insert(t).values(orig).run()
     }
+    // The phases above call staff routes with other tables' ids too: a front-desk route may have changed or deleted A's row.
+    for (const t of creatorTables) restore(t)
     const ids = [...new Set(creatorTables.map((t: any) => String(seeded.get(t)!.id)))]
     for (const f of files) {
       if (f.kind !== 'staff') continue

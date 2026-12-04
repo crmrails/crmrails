@@ -10,7 +10,7 @@ import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
-import { findTable, lit, localeKeys } from './entity.mjs'
+import { an, findTable, lit, localeKeys } from './entity.mjs'
 
 const ROLES_DIR = join(FRAMEWORK_ROOT, 'template', 'roles')
 
@@ -120,7 +120,7 @@ function testFile(name, rights, config) {
     tables.push(table)
     const owned = !config.entities[table].shared
     if (owned && r.rows !== 'own' && r.rows !== 'all') {
-      T.push(`test('a ${label} sees the ${table} assigned to them and no others', async () => {`)
+      T.push(`test('${an(label)} sees the ${table} assigned to them and no others', async () => {`)
       T.push(`  const me = as(${lit(name)})`)
       T.push(`  const mine = seed(${table}, { ${r.rows}: me.user.id })`)
       T.push(`  const other = seed(${table})`)
@@ -131,7 +131,7 @@ function testFile(name, rights, config) {
       T.push(`})`)
       T.push('')
     } else if (owned) {
-      T.push(`test('a ${label} ${r.rows === 'all' ? 'sees every row of' : 'sees only their own rows of'} ${table}', async () => {`)
+      T.push(`test('${an(label)} ${r.rows === 'all' ? 'sees every row of' : 'sees only their own rows of'} ${table}', async () => {`)
       T.push(`  const me = as(${lit(name)})`)
       T.push(`  const other = seed(${table})`)
       T.push(`  expect((await me.request('GET', \`/${table}/\${other.id}\`)).status).toBe(${r.rows === 'all' ? 200 : 404})`)
@@ -139,7 +139,7 @@ function testFile(name, rights, config) {
       T.push('')
     }
     if (r.can === 'read') {
-      T.push(`test('a ${label} may look at ${table} but not change them', async () => {`)
+      T.push(`test('${an(label)} may look at ${table} but not change them', async () => {`)
       T.push(`  const me = as(${lit(name)})`)
       T.push(`  const row = seed(${table})`)
       T.push(`  expect((await me.request('POST', '/${table}', {})).status).toBe(403)`)
@@ -151,7 +151,7 @@ function testFile(name, rights, config) {
   }
   const closed = Object.keys(config.entities ?? {}).filter((t) => !rights[t])
   if (closed.length) {
-    T.push(`test('a ${label} gets 403 on the tables app/db/roles.ts does not give them', async () => {`)
+    T.push(`test('${an(label)} gets 403 on the tables app/db/roles.ts does not give them', async () => {`)
     T.push(`  const me = as(${lit(name)})`)
     for (const t of closed) T.push(`  expect((await me.request('GET', '/${t}')).status).toBe(403)`)
     T.push(`})`)

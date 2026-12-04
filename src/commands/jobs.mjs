@@ -11,8 +11,8 @@ import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
-import { findTable, labelOf, lit, localeKeys, singularOf, tr } from './entity.mjs'
-import { ZONE } from './booking.mjs'
+import { an, findTable, labelOf, lit, localeKeys, singularOf, tr } from './entity.mjs'
+import { ZONE, bookingAsEntity } from './booking.mjs'
 
 const JOBS_DIR = join(FRAMEWORK_ROOT, 'template', 'jobs')
 
@@ -127,12 +127,13 @@ function parseReminder(argv, root, config) {
   const m = o.args[0].match(/^([a-z][a-zA-Z0-9]*)\.([a-z][a-zA-Z0-9]*)$/)
   if (!m) throw new Error(`"${o.args[0]}": write <table>.<date field>, e.g. matters.deadline\n${REMINDER_USAGE}`)
   const [, table, fieldName] = m
-  const ent = config.entities?.[table]
-  if (!ent) throw new Error(`${table}: not an entity made by crmrails add entity (have: ${Object.keys(config.entities ?? {}).join(', ') || 'none'})`)
+  // A booking table (crmrails add booking) reminds its client: appointments.startsAt --to clientEmail --when status=booked.
+  const ent = config.entities?.[table] ?? bookingAsEntity(config, table)
+  if (!ent) throw new Error(`${table}: not an entity made by crmrails add entity or add booking (have: ${[...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {})].join(', ') || 'none'})`)
   if (!findTable(root, table)) throw new Error(`${table}: no table "export const ${table} = sqliteTable(" in app/db`)
   const field = ent.fields.find((f) => f.name === fieldName || f.key === fieldName)
   if (!field) throw new Error(`${table} has no field "${fieldName}" (fields: ${ent.fields.map((f) => f.name).join(', ')})`)
-  if (field.type !== 'date' && field.type !== 'datetime') throw new Error(`${table}.${field.name} is a ${field.type} field; a reminder needs a date or datetime field`)
+  if (field.type !== 'date' && field.type !== 'datetime') throw new Error(`${table}.${field.name} is ${an(field.type)} field; a reminder needs a date or datetime field`)
   const before = parseBefore(o.before)
   if (o.at !== undefined && field.type !== 'date') throw new Error(`--at is for a date field (a whole day); ${field.name} is a datetime, its reminder goes out exactly ${o.before} before it`)
   const at = minutesOf(o.at ?? '09:00', '--at')
@@ -147,7 +148,7 @@ function parseReminder(argv, root, config) {
       const email = f.ref === 'users' ? 'email' : config.entities?.[f.ref]?.fields?.find((x) => x.type === 'email')?.key
       if (!email) throw new Error(`--to ${o.to}: ${f.ref} has no email field to send to; add one (email:email) or pick another --to`)
       to = { kind: 'link', key: f.key, table: f.ref, email, what: `its ${words(f.name)}'s ${words(email)}` }
-    } else throw new Error(`--to ${o.to}: a ${f.type} field holds no address; use owner, an email field or a link field`)
+    } else throw new Error(`--to ${o.to}: ${an(f.type)} field holds no address; use owner, an email field or a link field`)
   }
 
   const when = o.when.map((w) => {
@@ -160,7 +161,7 @@ function parseReminder(argv, root, config) {
       if (values.length !== 1 || !['true', 'false'].includes(values[0]) || wm[2] !== '=') throw new Error(`--when ${w}: a bool field takes ${f.name}=true or ${f.name}=false`)
       return { key: f.key, type: 'bool', not: false, values: [values[0] === 'true'], all: [true, false] }
     }
-    if (f.type !== 'enum' && f.type !== 'status') throw new Error(`--when ${w}: ${f.name} is a ${f.type} field; use an enum, status or bool field`)
+    if (f.type !== 'enum' && f.type !== 'status') throw new Error(`--when ${w}: ${f.name} is ${an(f.type)} field; use an enum, status or bool field`)
     for (const v of values) if (!f.values.includes(v)) throw new Error(`--when ${w}: "${v}" is not one of ${f.values.join(', ')}`)
     return { key: f.key, type: f.type, not: wm[2] === '!=', values, all: f.values }
   })
@@ -202,9 +203,9 @@ function reminderFile(r) {
   const whenText = r.when.map((w) => `${words(w.key)} ${w.not ? 'is not' : 'is'} ${w.values.join(' or ')}`).join(' and ')
   const what = label ? `r.label || '#' + r.id` : `'#' + r.id`
   const L = []
-  L.push(`// Reminder: ${r.beforeText} before ${words(F)} of a ${S}${day ? ` (at ${hhmm(r.at)} APP_TZ on its day)` : ''}, to ${r.to.what}${whenText ? `, while ${whenText}` : ''}.`)
+  L.push(`// Reminder: ${r.beforeText} before ${words(F)} of ${an(S)}${day ? ` (at ${hhmm(r.at)} APP_TZ on its day)` : ''}, to ${r.to.what}${whenText ? `, while ${whenText}` : ''}.`)
   L.push(`// Written by \`crmrails add reminder\`; listed in app/jobs/index.ts. app/jobs/_scheduler.ts sends it once per ${S} and ${words(F)}`)
-  L.push(`// (a ${words(F)} that moves gets a reminder of its own) through sendMail, so every message is in mail_outbox.`)
+  L.push(`// (${an(words(F))} that moves gets a reminder of its own) through sendMail, so every message is in mail_outbox.`)
   L.push(`// Change the text and the rules freely; renaming \`name\` sends again the reminders that are still pending.`)
   const body = []
   body.push(`/** How long before the ${words(F)} the reminder goes out. */`)
@@ -231,7 +232,9 @@ function reminderFile(r) {
     body.push(`      if (now < sendAt || now >= zonedTime(addDays(date, 1), 0)) return []`)
   }
   body.push(`      const text = t('Reminder: {what}, {field} {when}', { what: ${what}, field: ${tr(labelOf(r.field))}, when: shownAt(r.at${day ? ', { day: true }' : ''}) })`)
-  body.push(`      const mail = r.to ? { to: r.to, subject: text, text: [text, recordLink(\`/${T}/\${r.id}\`)].filter(Boolean).join('\\n\\n') } : null`)
+  // A booking's client has no sign-in: their reminder carries no link into the staff app.
+  if (r.ent.booking) body.push(`      const mail = r.to ? { to: r.to, subject: text, text } : null`)
+  else body.push(`      const mail = r.to ? { to: r.to, subject: text, text: [text, recordLink(\`/${T}/\${r.id}\`)].filter(Boolean).join('\\n\\n') } : null`)
   body.push(`      return [{ rowId: r.id, dueAt: r.at, mail }]`)
   body.push(`    })`)
   body.push(`  },`)
@@ -243,7 +246,7 @@ function reminderFile(r) {
   L.push(`import { ${[...tables].join(', ')} } from '../db/schema'`)
   L.push(`import { t } from '../i18n'`)
   if (day) L.push(`import { addDays, zonedTime } from '../api/_zone'`)
-  L.push(`import { recordLink, shownAt, type Reminder } from './_scheduler'`)
+  L.push(`import { ${r.ent.booking ? '' : 'recordLink, '}shownAt, type Reminder } from './_scheduler'`)
   return L.join('\n') + '\n\n' + code + '\n'
 }
 

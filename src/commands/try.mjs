@@ -22,7 +22,7 @@ import { join } from 'node:path'
 import { findRoot, loadConfig } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
-import { sample, sampleFile, singularOf } from './entity.mjs'
+import { an, sample, sampleFile, singularOf } from './entity.mjs'
 
 const PASSWORD = 'try-password-1'
 
@@ -88,7 +88,7 @@ export async function tryApp({ root = findRoot() } = {}) {
     process.exit(130)
   })
 
-  const extra = [...Object.keys(config.roles ?? {}).map((r) => `a ${r}`), ...Object.keys(config.accounts ?? {}).map((k) => `two ${k} accounts`)]
+  const extra = [...Object.keys(config.roles ?? {}).map((r) => `${an(r)}`), ...Object.keys(config.accounts ?? {}).map((k) => `two ${k} accounts`)]
   const lines = [`crmrails try: the app on port ${port} with a temporary database; an admin, managers A and B, a signed-out visitor${tenants ? ", the admin of another organization" : ''}${extra.length ? `, ${extra.join(', ')}` : ''}`]
   let failed = 0
   let errors500 = 0
@@ -264,7 +264,7 @@ export async function tryApp({ root = findRoot() } = {}) {
       const owned = columns[plural].some((c) => c.key === 'ownerId')
       const made = bodyFor(plural, fields)
       if (made.missing) {
-        report(plural, [], '', entities[made.missing] ? `it needs a ${made.missing} row and ${made.missing} failed above` : `it needs a ${made.missing} row, and try makes rows only of tables added by crmrails add entity`)
+        report(plural, [], '', entities[made.missing] ? `it needs ${an(made.missing)} row and ${made.missing} failed above` : `it needs ${an(made.missing)} row, and try makes rows only of tables added by crmrails add entity`)
         continue
       }
       const url = `/${plural}`
@@ -530,7 +530,7 @@ export async function tryApp({ root = findRoot() } = {}) {
       const recEnt = entities[acc.record]
       const rec1 = rowsOfA.get(acc.record)
       if (!rec1) {
-        report(name, [], '', `it needs a ${acc.record} row, and ${acc.record} failed above`)
+        report(name, [], '', `it needs ${an(acc.record)} row, and ${acc.record} failed above`)
         continue
       }
       const second = await A('POST', `/${acc.record}`, bodyFor(acc.record, recEnt?.fields ?? []).body)
@@ -664,47 +664,94 @@ export async function tryApp({ root = findRoot() } = {}) {
       const res = rowsOfA.get(bk.resource)
       const svc = bk.service ? rowsOfA.get(bk.service) : null
       if (!res || (bk.service && !svc)) {
-        report(name, [], '', `it needs a ${bk.resource}${bk.service ? ` and a ${bk.service}` : ''} row, and that entity failed above`)
+        report(name, [], '', `it needs ${an(bk.resource)}${bk.service ? ` and ${an(bk.service)}` : ''} row, and that entity failed above`)
         continue
       }
       const rKey = `${entities[bk.resource]?.singular ?? singularOf(bk.resource)}Id`
       const sKey = bk.service ? `${entities[bk.service]?.singular ?? singularOf(bk.service)}Id` : null
       const ids = { [rKey]: res.id, ...(sKey ? { [sKey]: svc.id } : {}) }
-      const pub = `/book/${bk.path}`
+      // Apps made before 0.3 mount the public routes under /api/book/<path>.
+      const pub = bk.api ?? `/book/${bk.path}`
+      const day = (n) => new Date(Date.now() + n * 86400_000).toISOString().slice(0, 10)
+      const options = await anon('GET', `${pub}/options`)
+      if (want(problems, options, 200) && !options.body?.[bk.resource]?.some?.((r) => r.id === res.id)) problems.push(`${shown(options)}: ${bk.resource} row ${res.id} is not offered`)
+      want(problems, await A('PUT', `/${plural}/days-off/${res.id}`, { dates: [] }), 403)
+
+      if (bk.multiDay) {
+        // Whole days: two visitors race for the same three days; the free route carries ids only; staff cancel and the days are free again.
+        const [from, to] = [day(2), day(4)]
+        const freeUrl = `${pub}/free?from=${from}&to=${to}`
+        const before = await anon('GET', freeUrl)
+        if (!want(problems, before, 200) || !before.body?.free?.includes?.(res.id)) {
+          if (before.status === 200) problems.push(`${shown(before)}: ${bk.resource} row ${res.id} is not free from ${from} to ${to}`)
+          report(name, problems)
+          continue
+        }
+        const visit = (who, phone) => ({ [rKey]: res.id, from, to, name: who, phone })
+        const race = await Promise.all([anon('POST', pub, visit('Try Racer One', '+1 555 0101')), anon('POST', pub, visit('Try Racer Two', '+1 555 0102'))])
+        const codes = race.map((r) => r.status).sort()
+        if (codes.join() !== '200,409') problems.push(`two visitors POST ${pub} for ${from}…${to} at once: answered ${codes.join(' and ')}, expected 200 and 409 (app/api/_${plural}.ts: the check and the insert in one transaction)`)
+        const after = await anon('GET', freeUrl)
+        if (want(problems, after, 200)) {
+          if (/Try Racer|555 010/.test(JSON.stringify(after.body))) problems.push(`${shown(after)}: shows a client's name or phone to visitors`)
+          if (after.body?.free?.includes?.(res.id)) problems.push(`${shown(after)}: still offers the booked ${bk.resource} row ${res.id}`)
+        }
+        want(problems, await anon('GET', `/${plural}?from=${from}&to=${to}`), 401)
+        const list = await A('GET', `/${plural}?from=${from}&to=${to}`)
+        const booking = want(problems, list, 200) && list.body?.[plural]?.find?.((x) => x.from === from && x.status !== 'cancelled' && x.clientName?.startsWith('Try Racer'))
+        if (list.status === 200 && !booking) problems.push(`${shown(list)}: the visitor's booking from ${from} is not in the list`)
+        if (booking) {
+          want(problems, await A('PATCH', `/${plural}/${booking.id}`, { status: 'cancelled' }), 200)
+          const freed = await anon('GET', freeUrl)
+          if (want(problems, freed, 200) && !freed.body?.free?.includes?.(res.id)) problems.push(`${shown(freed)}: the cancelled days are not free again`)
+        }
+        report(name, problems, 'two visitors race for the same days: 200 and 409; the free route carries no names or phones; staff see the booking and cancel it, the days are free again; a manager gets 403 on days off; signed-out 401')
+        continue
+      }
+
       const week = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, opens: '09:00', closes: '18:00' }))
       want(problems, await admin('PUT', `/${plural}/hours/${res.id}`, { hours: week }), 200)
       want(problems, await A('PUT', `/${plural}/hours/${res.id}`, { hours: [] }), 403)
-      const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10)
-      const options = await anon('GET', `${pub}/options`)
-      if (want(problems, options, 200) && !options.body?.[bk.resource]?.some?.((r) => r.id === res.id)) problems.push(`${shown(options)}: ${bk.resource} row ${res.id} is not offered`)
+      const date = day(2)
       const slotsUrl = `${pub}/slots?${new URLSearchParams({ date, ...Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, String(v)])) })}`
       const before = await anon('GET', slotsUrl)
       const first = before.body?.slots?.[0]
       if (!want(problems, before, 200) || !first) {
-        if (before.status === 200) problems.push(`${shown(before)}: no free time on ${date} although the ${singularOf(bk.resource)} works 09:00-18:00 every day`)
+        if (before.status === 200) problems.push(`${shown(before)}: no free time on ${date} although the ${singularOf(bk.resource)} works 09:00-18:00 every day${bk.capacity ? ` (seats: ${bk.capacity}; a row with 0 seats offers nothing)` : ''}`)
         report(name, problems)
         continue
       }
-      const visit = (who, phone) => ({ ...ids, startsAt: first.startsAt, name: who, phone })
+      // With seats, both visitors ask for every seat left: one gets them, the other 409.
+      const seats = bk.capacity ? { seats: first.left } : {}
+      const visit = (who, phone) => ({ ...ids, ...seats, startsAt: first.startsAt, name: who, phone })
       const race = await Promise.all([anon('POST', pub, visit('Try Racer One', '+1 555 0101')), anon('POST', pub, visit('Try Racer Two', '+1 555 0102'))])
       const codes = race.map((r) => r.status).sort()
-      if (codes.join() !== '200,409') problems.push(`two visitors POST ${pub} for ${first.startsAt} at once: answered ${codes.join(' and ')}, expected 200 and 409 (app/api/_${plural}.ts: the overlap check and the insert in one transaction)`)
+      if (codes.join() !== '200,409') problems.push(`two visitors POST ${pub} for ${first.startsAt}${bk.capacity ? ` (${first.left} seats each)` : ''} at once: answered ${codes.join(' and ')}, expected 200 and 409 (app/api/_${plural}.ts: the overlap check and the insert in one transaction)`)
       const after = await anon('GET', slotsUrl)
       if (want(problems, after, 200)) {
         const text = JSON.stringify(after.body)
         if (/Try Racer|555 010/.test(text)) problems.push(`${shown(after)}: shows a client's name or phone to visitors`)
         if (after.body?.slots?.some((x) => x.startsAt === first.startsAt)) problems.push(`${shown(after)}: still offers the booked ${first.time}`)
       }
+      // The winner's private link opens their booking; a made-up one gets 404.
+      const link = race.find((r) => r.status === 200)?.body?.link
+      const token = typeof link === 'string' ? link.split('/').pop() : null
+      if (!token) problems.push(`POST ${pub} answered no private link for the client: ${JSON.stringify(race.map((r) => r.body))}`)
+      else {
+        const mine = await anon('GET', `${pub}/visit/${token}`)
+        if (want(problems, mine, 200) && mine.body?.startsAt !== first.startsAt) problems.push(`${shown(mine)}: the link opens ${JSON.stringify(mine.body)}, not the booking at ${first.startsAt}`)
+        want(problems, await anon('GET', `${pub}/visit/made-up-token`), 404)
+      }
       want(problems, await anon('GET', `/${plural}?date=${date}`), 401)
-      const day = await A('GET', `/${plural}?date=${date}`)
-      const booking = want(problems, day, 200) && day.body?.[plural]?.find?.((x) => x.startsAt === first.startsAt && x.status !== 'cancelled')
-      if (day.status === 200 && !booking) problems.push(`${shown(day)}: the visitor's booking at ${first.time} is not in the day`)
+      const dayRes = await A('GET', `/${plural}?date=${date}`)
+      const booking = want(problems, dayRes, 200) && dayRes.body?.[plural]?.find?.((x) => x.startsAt === first.startsAt && x.status !== 'cancelled')
+      if (dayRes.status === 200 && !booking) problems.push(`${shown(dayRes)}: the visitor's booking at ${first.time} is not in the day`)
       if (booking) {
         want(problems, await A('PATCH', `/${plural}/${booking.id}`, { status: 'cancelled' }), 200)
         const freed = await anon('GET', slotsUrl)
         if (want(problems, freed, 200) && !freed.body?.slots?.some((x) => x.startsAt === first.startsAt)) problems.push(`${shown(freed)}: the cancelled ${first.time} is not free again`)
       }
-      report(name, problems, 'the admin sets hours (a manager gets 403); two visitors race for one slot: 200 and 409; free times carry no names or phones; staff see the booking and cancel it, the time is free again; signed-out 401')
+      report(name, problems, `the admin sets hours (a manager gets 403 on hours and days off); two visitors race for ${bk.capacity ? 'the last seats' : 'one slot'}: 200 and 409; free times carry no names or phones; the client's link opens the booking; staff see it and cancel it, the time is free again; signed-out 401`)
     }
 
     // ---- exports, reports and print forms (crmrails add report / add print) ----

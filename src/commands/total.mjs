@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { takeSnapshot } from './snapshot.mjs'
-import { findTable, lit, localeKeys, parseKinds, sampleOf, singularOf, tr } from './entity.mjs'
+import { an, findTable, lit, localeKeys, parseKinds, sampleOf, singularOf, tr } from './entity.mjs'
 import { appendItem, matchClose } from './external.mjs'
 
 const USAGE = `usage: crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where field=value] [--sign field] [--min n] [--max n] [--label Text] [--by link]
@@ -26,7 +26,6 @@ const snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
 const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 const words = (s) => snake(s).replace(/_/g, ' ')
 /** "an item", "a move". */
-const an = (w) => `${/^[aeiou]/i.test(w) ? 'an' : 'a'} ${w}`
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
 function parseArgs(argv) {
@@ -412,7 +411,7 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
     link = links.find((l) => l.name === o.by || l.key === o.by)
     if (!link) throw new Error(`--by ${o.by}: ${o.child} links to ${o.table} by ${links.map((l) => l.name).join(', ') || 'nothing'}`)
   } else if (links.length === 1) link = links[0]
-  else if (!links.length) throw new Error(`${o.child} has no link to ${o.table}; make it with --parent ${o.table} or a ${P.singular}:ref:${o.table} field`)
+  else if (!links.length) throw new Error(`${o.child} has no link to ${o.table}; make it with --parent ${o.table} or ${an(P.singular)}:ref:${o.table} field`)
   else throw new Error(`${o.child} links to ${o.table} ${links.length} times (${links.map((l) => l.name).join(', ')}); pick one with --by <field>`)
 
   // Signs: --sign, or the ledger's --kind.
@@ -442,7 +441,7 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
       if (!/^-?\d+$/.test(raw)) throw new Error(`--where ${o.where}: a whole number`)
       value = Number(raw)
     } else if (f.type === 'text' || f.type === 'email') value = raw
-    else throw new Error(`--where ${m[1]}: a ${f.type} field cannot be a filter here; use enum, status, bool, int or text`)
+    else throw new Error(`--where ${m[1]}: ${an(f.type)} field cannot be a filter here; use enum, status, bool, int or text`)
     where = { key: f.key, name: f.name, type: f.type, value, values: f.values, initial: f.type === 'status' ? f.values[0] : null, code: typeof value === 'string' ? lit(value) : String(value) }
   }
 

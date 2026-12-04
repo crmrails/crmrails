@@ -1487,7 +1487,8 @@ async function bookingSection() {
   const booking = bcli('add', 'booking', 'appointments', '--resource', 'masters', '--service', 'treatments', '--slot', '30', '--hours', '10:00-20:00', '--days', 'mon-sat')
   ok(
     booking.status === 0 &&
-      ['GET /api/book/book/slots?date=&masterId=&treatmentId=', 'POST /api/book/book', '/#/appointments (schedule', '/#/book (public', 'app/api/_appointments.ts', 'marked // crmrails:public-read in app/db/masters.ts, app/db/treatments.ts; tell the user'].every((x) => booking.stdout.includes(x)),
+      ['GET /api/book/slots?date=&masterId=&treatmentId=', 'POST /api/book (5 per', '/#/appointments (schedule', '/#/book (public', '/#/book/visit/<token>', 'app/api/_appointments.ts', 'marked // crmrails:team-edit: appointments in app/db/appointments.ts; tell the user', 'marked // crmrails:public-read in app/db/masters.ts, app/db/treatments.ts; tell the user'].every((x) => booking.stdout.includes(x)) &&
+      !booking.stdout.includes('/api/book/book'),
     `add booking prints routes, pages, files and what visitors now see (${(booking.stdout + booking.stderr).trim()})`,
   )
   const night = bcli('add', 'booking', 'reservations', '--resource', 'tables', '--slot', '120', '--hours', '18:00-02:00', '--days', 'daily', '--path', 'reserve', '--title', 'Reserve a table')
@@ -1508,21 +1509,19 @@ async function bookingSection() {
 
   // Break the no-double-booking rule: the generated tests catch it.
   const rules = join(bapp, 'app', 'api', '_appointments.ts')
-  const rulesOriginal = edit(rules, "      if (values.status !== 'cancelled' && taken(", "      if (false && taken(")
+  const rulesOriginal = edit(rules, "        return busy.length ? 'this time is already taken' : null", '        return null')
   const doubled = json(bcli('check'))
   ok(doubled.errors.length === 1 && doubled.errors[0].check === 'tests' && doubled.errors[0].file?.includes('appointments.test.ts') && doubled.errors[0].message.includes('two visitors race for one slot'), `without the overlap check the race test fails the check (${JSON.stringify(doubled.errors.map((e) => e.message))})`)
   writeFileSync(rules, rulesOriginal)
 
   // Leak client data from the public slots route: the probe asks it about the planted rows and fails the check.
-  const pub = join(bapp, 'app', 'api', 'book-book.ts')
-  const pubOriginal = edit(pub, "import { masters, treatments } from '../db/schema'", "import { appointments, masters, treatments } from '../db/schema'")
-  edit(pub, "import { asc } from 'drizzle-orm'", "import { asc, eq } from 'drizzle-orm'")
-  edit(pub, 'return c.json({ date: q.date, slots:', 'return c.json({ date: q.date, taken: db.select().from(appointments).where(eq(appointments.masterId, q.masterId)).all(), slots:')
+  const pub = join(bapp, 'app', 'api', 'book.ts')
+  const pubOriginal = edit(pub, '      return c.json({ date: q.date, slots: freeSlots(q.masterId,', '      return c.json({ date: q.date, taken: db.select().from(appointments).where(eq(appointments.masterId, q.masterId)).all(), slots: freeSlots(q.masterId,')
   const testFile = join(bapp, 'app', 'test', 'appointments.test.ts')
   const testOriginal = readFileSync(testFile, 'utf8')
   rmSync(testFile)
   const leaked = json(bcli('check'))
-  ok(leaked.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/book-book.ts' && e.message.includes('GET /book/book/slots returned rows of appointments')), `a public slots route that returns bookings is caught by the probe alone, tests removed (${JSON.stringify(leaked.errors.map((e) => e.message))})`)
+  ok(leaked.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/book.ts' && e.message.includes('GET /book/slots returned rows of appointments')), `a public slots route that returns bookings is caught by the probe alone, tests removed (${JSON.stringify(leaked.errors.map((e) => e.message))})`)
   writeFileSync(pub, pubOriginal)
   writeFileSync(testFile, testOriginal)
 
@@ -1555,24 +1554,224 @@ async function bookingSection() {
   ok((await boss('PUT', `/appointments/hours/${master.id}`, { hours: nights })).status === 200, 'the admin sets a night shift 20:00-02:00 every day')
   const date = new Date(Date.now() + 5 * 86400_000).toISOString().slice(0, 10)
   const prev = new Date(Date.parse(date) - 86400_000).toISOString().slice(0, 10)
-  const slotsOn = async (d) => (await visitor('GET', `/book/book/slots?date=${d}&masterId=${master.id}&treatmentId=${treatment.id}`)).body
+  const slotsOn = async (d) => (await visitor('GET', `/book/slots?date=${d}&masterId=${master.id}&treatmentId=${treatment.id}`)).body
   const day = await slotsOn(date)
   ok(
     day.slots?.map((x) => x.time).join() === '00:00,00:30,01:00,20:00,20:30,21:00,21:30,22:00,22:30,23:00,23:30' && day.slots[0].startsAt === `${prev}T15:00:00.000Z`,
     `a day in Tokyo lists the night that began the evening before, stored as UTC (${JSON.stringify(day.slots?.slice(0, 2))})`,
   )
-  const options = (await visitor('GET', '/book/book/options')).body
-  ok(options.masters?.[0]?.name === 'Olga' && Object.keys(options.masters[0]).sort().join() === 'id,name', `the public options carry ids and names only (${JSON.stringify(options.masters)})`)
+  const options = (await visitor('GET', '/book/options')).body
+  ok(options.masters?.[0]?.name === 'Olga' && Object.keys(options.masters[0]).sort().join() === 'id,name,treatmentIds', `the public options carry ids, names and the treatments each master does only (${JSON.stringify(options.masters)})`)
   const slot = day.slots[3]
-  const race = await Promise.all(['Anna Secret', 'Boris Secret'].map((name, i) => visitor('POST', '/book/book', { masterId: master.id, treatmentId: treatment.id, startsAt: slot.startsAt, name, phone: `+7 900 000-00-0${i}` })))
+  const race = await Promise.all(['Anna Secret', 'Boris Secret'].map((name, i) => visitor('POST', '/book', { masterId: master.id, treatmentId: treatment.id, startsAt: slot.startsAt, name, phone: `+7 900 000-00-0${i}` })))
   ok(race.map((r) => r.status).sort().join() === '200,409', `two visitors race for ${slot.time}: one 200, one 409 (${race.map((r) => `${r.status} ${JSON.stringify(r.body)}`).join(' | ')})`)
   const after = await slotsOn(date)
   ok(!JSON.stringify(after).includes('Secret') && !JSON.stringify(after).includes('900') && !after.slots.some((x) => x.startsAt === slot.startsAt) && after.slots.length === day.slots.length - 2, `the slots route then shows two fewer times and nothing about the client (${JSON.stringify(after).slice(0, 200)})`)
   const eve = (await slotsOn(prev)).slots.find((x) => x.time === '23:30')
-  ok((await visitor('POST', '/book/book', { masterId: master.id, treatmentId: treatment.id, startsAt: eve.startsAt, name: 'Late', phone: '+7 900 111-11-11' })).status === 200 && (await slotsOn(date)).slots[0].time === '00:30', 'a visit at 23:30 the evening before takes the 00:00 slot of the next day')
+  ok((await visitor('POST', '/book', { masterId: master.id, treatmentId: treatment.id, startsAt: eve.startsAt, name: 'Late', phone: '+7 900 111-11-11' })).status === 200 && (await slotsOn(date)).slots[0].time === '00:30', 'a visit at 23:30 the evening before takes the 00:00 slot of the next day')
   const grid = (await boss('GET', `/appointments?date=${date}`)).body
   ok(grid.tz === 'Asia/Tokyo' && grid.rows[0].time === '00:00' && typeof grid.rows[0].cells[0] === 'number' && grid.appointments.some((a) => a.clientName.endsWith('Secret')), `the staff day grid is in APP_TZ, with the late visit at 00:00 and the race winner (${JSON.stringify(grid.rows?.slice(0, 1))})`)
   ok((await visitor('GET', `/appointments?date=${date}`)).status === 401, 'the staff day needs sign-in')
+  await stopServer()
+  await deeperBookingSection()
+}
+
+// ---- add booking, deeper: masters as accounts, services per master, anyone free, the client's link, seats, whole days ----
+async function deeperBookingSection() {
+  const dapp = join(work, 'deepbook')
+  const dcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: dapp, encoding: 'utf8' })
+  const json = (r) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], tests: {} }
+    }
+  }
+  const said = (r) => (r.stdout + r.stderr).trim()
+  ok(spawnSync('node', [CLI, 'create', 'deepbook'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for deeper bookings')
+
+  // Uncountable nouns are table names; what the booking errors suggest, add entity takes.
+  const toUsers = dcli('add', 'booking', 'appointments', '--resource', 'users')
+  const noTable = dcli('add', 'booking', 'appointments', '--resource', 'staff')
+  const singular = dcli('add', 'booking', 'appointments', '--resource', 'master')
+  ok(
+    toUsers.status !== 0 && toUsers.stderr.includes('user:ref:users --shared') && noTable.stderr.includes('crmrails add entity staff name:text:required --shared') && singular.stderr.includes('crmrails add entity masters name:text:required --shared'),
+    `add booking --resource users explains linking a table to accounts; a missing table suggests a name add entity takes (${[toUsers, noTable, singular].map((r) => r.stderr.trim().split('\n')[0]).join(' | ')})`,
+  )
+  const ents = [
+    dcli('add', 'entity', 'staff', 'name:text:required', 'user:ref:users', '--shared'),
+    dcli('add', 'entity', 'equipment', 'name:text:required', '--shared'),
+    dcli('add', 'entity', 'services', 'name:text:required', 'minutes:int:required', '--shared'),
+    dcli('add', 'entity', 'tours', 'name:text:required', '--shared'),
+    dcli('add', 'entity', 'inventory', 'name:text:required', 'qty:int'),
+  ]
+  const dcfg = () => JSON.parse(readFileSync(join(dapp, 'crmrails.json'), 'utf8'))
+  ok(
+    ents.every((r) => r.status === 0) && dcfg().entities.staff.singular === 'staffMember' && dcfg().entities.equipment.singular === 'equipmentItem' && existsSync(join(dapp, 'app', 'ui', 'pages', 'StaffMemberCard.tsx')),
+    `add entity takes uncountable nouns: staff (a staff member), equipment, inventory (${ents.map(said).filter((x) => x.startsWith('crmrails:')).join(' | ')})`,
+  )
+  const equipmentTest = readFileSync(join(dapp, 'app', 'test', 'equipment.test.ts'), 'utf8')
+  ok(equipmentTest.includes('a manager adds an equipment item') && !/\ba [aeio]\w/.test(equipmentTest.replace(/a manager adds an/g, '')), 'generated text says "an equipment item", not "a equipment item"')
+
+  const salon = dcli('add', 'booking', 'appointments', '--resource', 'staff', '--service', 'services', '--hours', '10:00-20:00', '--days', 'daily')
+  const tour = dcli('add', 'booking', 'tourBookings', '--resource', 'tours', '--capacity', '20', '--slot', '120', '--hours', '10:00-18:00', '--days', 'daily', '--path', 'tour')
+  const rental = dcli('add', 'booking', 'rentals', '--resource', 'equipment', '--multi-day', '--path', 'rent')
+  const badDays = dcli('add', 'booking', 'stays', '--resource', 'equipment', '--multi-day', '--slot', '30', '--path', 'stay')
+  const badCap = dcli('add', 'booking', 'stays', '--resource', 'tours', '--capacity', 'seats', '--path', 'stay')
+  ok(
+    salon.status === 0 &&
+      tour.status === 0 &&
+      rental.status === 0 &&
+      salon.stdout.includes('marked // crmrails:team-edit: appointments in app/db/appointments.ts; tell the user') &&
+      salon.stdout.includes('staff linked to an account (staff.userId)') &&
+      salon.stdout.includes('GET PUT(admin) /api/appointments/services/:staffMemberId') &&
+      tour.stdout.includes('20 seats at one time') &&
+      rental.stdout.includes('by whole days') &&
+      readFileSync(join(dapp, 'app', 'db', 'appointments.ts'), 'utf8').startsWith('// crmrails:team-edit: appointments\n') &&
+      badDays.status !== 0 &&
+      badDays.stderr.includes('leave out --slot') &&
+      badCap.status !== 0 &&
+      badCap.stderr.includes('seats:int:required'),
+    `add booking: a salon of staff accounts with services, a tour for 20, a rental by days; it says what it marks; --multi-day refuses hours, --capacity a missing field (${[salon, tour, rental, badDays, badCap].map((r) => said(r).split('\n')[0]).join(' | ')})`,
+  )
+  const reminder = dcli('add', 'reminder', 'appointments.startsAt', '--before', '1d', '--to', 'clientEmail', '--when', 'status=booked')
+  ok(reminder.status === 0 && !readFileSync(join(dapp, 'app', 'jobs', 'appointmentsStartsAt1d.ts'), 'utf8').includes('recordLink'), `add reminder takes a booking table: the client gets an e-mail before the visit, with no staff link (${said(reminder).split('\n')[0]})`)
+
+  const deep = json(dcli('check'))
+  ok(deep.ok && deep.tests.failed === 0 && deep.tests.passed >= 30, `the output of add booking passes its own check: salon, tour, rental, reminder (${JSON.stringify({ errors: deep.errors?.map((e) => `${e.file}: ${e.message}`), tests: deep.tests })})`)
+
+  // Break each rule on purpose; check says where.
+  const dbFile = join(dapp, 'app', 'db', 'appointments.ts')
+  const dbOriginal = edit(dbFile, '// crmrails:team-edit: appointments\n', '')
+  const noMarker = json(dcli('check'))
+  ok(noMarker.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/appointments.ts' && e.fix.includes('crmrails:team-edit: appointments')), `without the team-edit line the probe flags the front desk routes (${JSON.stringify(noMarker.errors.map((e) => e.message))})`)
+  writeFileSync(dbFile, dbOriginal)
+
+  const tourRules = join(dapp, 'app', 'api', '_tourBookings.ts')
+  const tourOriginal = edit(tourRules, '.reduce((n, b) => n + b.seats, 0)\n', '.length\n')
+  const perBooking = json(dcli('check'))
+  ok(perBooking.errors.some((e) => e.check === 'tests' && e.file?.includes('tourBookings.test.ts') && e.message.includes('race for the last seat')), `seats counted per booking instead of per seat fail the race test (${JSON.stringify(perBooking.errors.map((e) => e.message))})`)
+  writeFileSync(tourRules, tourOriginal)
+
+  const salonRules = join(dapp, 'app', 'api', '_appointments.ts')
+  const salonOriginal = edit(salonRules, 'return mine.length ? mine.map((r) => r.id) : null', 'return null')
+  const seesAll = json(dcli('check'))
+  ok(seesAll.errors.some((e) => e.check === 'tests' && e.message.includes('who signs in sees only their own schedule')), `a staff member who sees everyone's bookings fails the generated test (${JSON.stringify(seesAll.errors.map((e) => e.message))})`)
+  writeFileSync(salonRules, salonOriginal)
+
+  const rentRules = join(dapp, 'app', 'api', '_rentals.ts')
+  const rentOriginal = edit(rentRules, '.where(eq(rentals.tokenHash, hashToken(token)))', '.where(token ? undefined : eq(rentals.tokenHash, hashToken(token)))')
+  const anyToken = json(dcli('check'))
+  ok(
+    anyToken.errors.some((e) => e.check === 'tests' && e.file?.includes('rentals.test.ts') && e.message.includes('private link')) && anyToken.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/rent.ts'),
+    `a client link that opens any booking fails the generated test and the probe (${JSON.stringify(anyToken.errors.map((e) => `${e.check}: ${e.message}`))})`,
+  )
+  writeFileSync(rentRules, rentOriginal)
+
+  const tried = dcli('try')
+  ok(tried.status === 0 && ['booking /#/book: ', 'booking /#/tour: ', 'booking /#/rent: '].every((x) => tried.stdout.includes(`✓ ${x}`)) && tried.stdout.trim().endsWith('all passed'), `try books the salon, races for the last seats of a tour and for the days of a rental (${tried.stdout.trim().split('\n').filter((l) => l.includes('booking') || l.startsWith('✗')).join(' | ')})`)
+
+  // Over HTTP: the salon.
+  await startServer({}, { cwd: dapp })
+  const boss = session()
+  const anonS = session()
+  ok((await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })).status === 200, 'deeper bookings: first account')
+  ok((await addPerson(boss, { email: 'olga@example.com', name: 'Olga' })).status === 200, 'the admin invites Olga, a master')
+  const olgaUser = (await boss('GET', '/users')).body.find((u) => u.email === 'olga@example.com')
+  const olga = (await boss('POST', '/staff', { name: 'Olga', userId: olgaUser.id })).body
+  const ivan = (await boss('POST', '/staff', { name: 'Ivan' })).body
+  const cut = (await boss('POST', '/services', { name: 'Haircut', minutes: 60 })).body
+  const color = (await boss('POST', '/services', { name: 'Coloring', minutes: 120 })).body
+  const daily = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, opens: '10:00', closes: '20:00' }))
+  ok((await boss('PUT', `/appointments/services/${olga.id}`, { serviceIds: [cut.id] })).status === 200, 'the admin sets: Olga does haircuts only')
+  const opts = (await anonS('GET', '/book/options')).body
+  ok(opts.staff?.find((p) => p.id === olga.id)?.serviceIds?.join() === String(cut.id) && opts.staff?.find((p) => p.id === ivan.id)?.serviceIds === null, `the public options say who does what (${JSON.stringify(opts.staff)})`)
+  const date = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10)
+  const slotsFor = async (q) => (await anonS('GET', `/book/slots?${new URLSearchParams({ date, ...q })}`)).body
+  ok((await slotsFor({ staffMemberId: olga.id, serviceId: color.id })).slots?.length === 0 && (await slotsFor({ staffMemberId: ivan.id, serviceId: color.id })).slots?.length > 0, 'Olga offers no coloring; Ivan does')
+  const anyTime = (await slotsFor({ serviceId: cut.id })).slots?.[0]
+  const anyOne = await Promise.all(['Any Ann', 'Any Bob'].map((name) => session()('POST', '/book', { serviceId: cut.id, startsAt: anyTime.startsAt, name, phone: '+1 555 0100' })))
+  const third = await session()('POST', '/book', { serviceId: cut.id, startsAt: anyTime.startsAt, name: 'Any Cid', phone: '+1 555 0100' })
+  const grid = (await boss('GET', `/appointments?date=${date}`)).body
+  const anyRows = grid.appointments?.filter((a) => a.clientName.startsWith('Any ')) ?? []
+  ok(
+    anyOne.every((r) => r.status === 200) && third.status === 409 && anyRows.length === 2 && new Set(anyRows.map((a) => a.staffMemberId)).size === 2,
+    `"anyone free": two visitors at ${anyTime?.time} land on Olga and Ivan, a third gets 409 (${JSON.stringify([...anyOne, third].map((r) => r.status))})`,
+  )
+  const olgaS = session()
+  ok((await olgaS('POST', '/auth/login', { email: 'olga@example.com', password: 'secret123' })).status === 200, 'Olga signs in')
+  const hers = (await olgaS('GET', `/appointments?date=${date}`)).body
+  ok(
+    hers.mine?.join() === String(olga.id) && hers.staff?.map((p) => p.id).join() === String(olga.id) && hers.appointments?.every((a) => a.staffMemberId === olga.id) && hers.appointments?.length === 1,
+    `Olga sees only her own column and booking (${JSON.stringify({ mine: hers.mine, staff: hers.staff, n: hers.appointments?.length })})`,
+  )
+  const ivansBooking = anyRows.find((a) => a.staffMemberId === ivan.id)
+  ok(
+    (await olgaS('PUT', `/appointments/hours/${olga.id}`, { hours: daily })).status === 200 &&
+      (await olgaS('PUT', `/appointments/days-off/${olga.id}`, { dates: [date] })).status === 200 &&
+      (await olgaS('PUT', `/appointments/hours/${ivan.id}`, { hours: [] })).status === 403 &&
+      (await olgaS('GET', `/appointments/${ivansBooking.id}`)).status === 404 &&
+      (await olgaS('PUT', `/appointments/services/${olga.id}`, { serviceIds: [] })).status === 403,
+    'Olga sets her own hours and a day off; Ivan\'s hours, his booking and her services list are not hers to change',
+  )
+  const next = new Date(Date.now() + 4 * 86400_000).toISOString().slice(0, 10)
+  const first = (await anonS('GET', `/book/slots?date=${next}&staffMemberId=${ivan.id}&serviceId=${cut.id}`)).body.slots[0]
+  const client = await session()('POST', '/book', { staffMemberId: ivan.id, serviceId: cut.id, startsAt: first.startsAt, name: 'Link Client', phone: '+1 555 0199', email: 'client@example.com' })
+  const token = String(client.body?.link ?? '').split('/').pop()
+  const outbox = sqlite(join(dapp, 'data.db'), "(db) => db.query(\"SELECT text FROM mail_outbox WHERE \\\"to\\\" = 'client@example.com'\").all().map((r) => r.text)")
+  const later = (await anonS('GET', `/book/slots?date=${next}&staffMemberId=${ivan.id}&serviceId=${cut.id}`)).body.slots.at(-1)
+  const moved = await session()('POST', `/book/visit/${token}/move`, { startsAt: later.startsAt })
+  const seen = await session()('GET', `/book/visit/${token}`)
+  const cancelled = await session()('POST', `/book/visit/${token}/cancel`)
+  ok(
+    client.status === 200 &&
+      client.body.link.includes('/#/book/visit/') &&
+      outbox.length === 1 &&
+      outbox[0].includes(client.body.link) &&
+      moved.status === 200 &&
+      seen.body?.startsAt === later.startsAt &&
+      cancelled.body?.status === 'cancelled' &&
+      (await session()('GET', '/book/visit/not-the-token')).status === 404,
+    `the client moves and cancels their visit by the private link from the e-mail (${JSON.stringify({ link: client.body?.link, outbox: outbox.length, moved: moved.status, cancelled: cancelled.body })})`,
+  )
+
+  // A tour for 20: 19 seats go to a group, two visitors race for the last one.
+  const walk = (await boss('POST', '/tours', { name: 'Old town walk' })).body
+  ok((await boss('PUT', `/tourBookings/hours/${walk.id}`, { hours: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, opens: '10:00', closes: '12:00' })) })).status === 200, 'the admin sets one tour a day, at 10:00')
+  const tourSlot = (await anonS('GET', `/tour/slots?date=${date}&tourId=${walk.id}`)).body.slots?.[0]
+  const group = await session()('POST', '/tour', { tourId: walk.id, startsAt: tourSlot.startsAt, seats: 19, name: 'School group', phone: '+1 555 0150' })
+  const leftOne = (await anonS('GET', `/tour/slots?date=${date}&tourId=${walk.id}`)).body.slots?.[0]
+  const lastSeat = await Promise.all(['Last One', 'Last Two'].map((name) => session()('POST', '/tour', { tourId: walk.id, startsAt: tourSlot.startsAt, name, phone: '+1 555 0151' })))
+  const full = (await anonS('GET', `/tour/slots?date=${date}&tourId=${walk.id}`)).body.slots
+  ok(
+    tourSlot?.left === 20 && group.status === 200 && leftOne?.left === 1 && lastSeat.map((r) => r.status).sort().join() === '200,409' && !full.some((x) => x.startsAt === tourSlot.startsAt),
+    `a tour for 20: a group takes 19, two visitors race for the last seat: 200 and 409, then the tour is full (${JSON.stringify({ left: [tourSlot?.left, leftOne?.left], race: lastSeat.map((r) => `${r.status} ${JSON.stringify(r.body)}`) })})`,
+  )
+
+  // A rental from date to date: the days are taken as a whole; anyone free; the client cancels by link.
+  const bikes = [(await boss('POST', '/equipment', { name: 'Bike A' })).body, (await boss('POST', '/equipment', { name: 'Bike B' })).body]
+  const d = (n) => new Date(Date.now() + n * 86400_000).toISOString().slice(0, 10)
+  const rentA = await session()('POST', '/rent', { equipmentItemId: bikes[0].id, from: d(5), to: d(7), name: 'Renter One', phone: '+1 555 0160' })
+  const clash = await session()('POST', '/rent', { equipmentItemId: bikes[0].id, from: d(7), to: d(8), name: 'Renter Two', phone: '+1 555 0161' })
+  const after = await session()('POST', '/rent', { equipmentItemId: bikes[0].id, from: d(8), to: d(9), name: 'Renter Three', phone: '+1 555 0162' })
+  const freeMid = (await anonS('GET', `/rent/free?from=${d(6)}&to=${d(6)}`)).body
+  const anyBike = await session()('POST', '/rent', { from: d(6), to: d(6), name: 'Renter Any', phone: '+1 555 0163' })
+  const noneLeft = await session()('POST', '/rent', { from: d(6), to: d(6), name: 'Renter None', phone: '+1 555 0164' })
+  const rentToken = String(rentA.body?.link ?? '').split('/').pop()
+  const rentCancel = await session()('POST', `/rent/visit/${rentToken}/cancel`)
+  const freeAgain = (await anonS('GET', `/rent/free?from=${d(5)}&to=${d(7)}`)).body
+  ok(
+    rentA.status === 200 &&
+      clash.status === 409 &&
+      after.status === 200 &&
+      freeMid.free?.join() === String(bikes[1].id) &&
+      !JSON.stringify(freeMid).includes('Renter') &&
+      anyBike.status === 200 &&
+      noneLeft.status === 409 &&
+      rentCancel.status === 200 &&
+      freeAgain.free?.includes(bikes[0].id),
+    `a rental from date to date: overlapping days get 409, the next day is free, "anyone free" takes the other bike, the client cancels by link (${JSON.stringify({ statuses: [rentA, clash, after, anyBike, noneLeft, rentCancel].map((r) => r.status), freeMid, freeAgain })})`,
+  )
   await stopServer()
 }
 
