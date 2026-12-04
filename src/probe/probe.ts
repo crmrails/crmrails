@@ -19,7 +19,10 @@
 //   reports   — GET routes of report files (`// crmrails:report` at the top, or a file named like report/dashboard/stats)
 //               answer manager B (and organization B) the same before and after manager A (organization A) adds rows:
 //               sums and counts carry no canary text, so a leak shows only as a changed number;
-//   migrations-on-data — each migration also applies to a database that already has a row in every table.
+//   migrations-on-data — each migration also applies to a database that already has a row in every table;
+//   hooks     — every incoming webhook (`// crmrails:hook <source> <ENV>` at the top, crmrails add hook): a wrong or missing
+//               secret answers 401/404 and changes nothing, one address is rate-limited before the secret is checked, and
+//               a good delivery (built from imports/<source>.json) is answered without rows, ids or other records' text.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -35,7 +38,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -106,7 +109,7 @@ export function headerOf(text: string): { kind: Kind; account?: string } {
     head.push(t)
   }
   const h = head.join('\n')
-  if (/\/\/\s*crmrails:public\b/.test(h)) return { kind: 'public' }
+  if (/\/\/\s*crmrails:(public|hook)\b/.test(h)) return { kind: 'public' }
   if (/\/\/\s*crmrails:portal\b/.test(h)) return { kind: 'portal' }
   const account = h.match(/\/\/\s*crmrails:account\s+(\w+)/)
   if (account) return { kind: 'account', account: account[1] }
@@ -1208,6 +1211,132 @@ async function main() {
   }
 
   await signinProbe({ db, schema, orm, files, routesOf, call, sid, orgId: tenant ? orgA : undefined })
+  await hookProbe({ db, schema, orm, tables, files, routesOf })
+}
+
+// ---- incoming webhooks (crmrails add hook) -------------------------------------------------------------------
+async function hookProbe(ctx: { db: any; schema: any; orm: any; tables: [string, any][]; files: { file: string; text: string; routers: Router[]; mount: Map<Router, string> }[]; routesOf: (f: any) => { router: Router; method: string; path: string; shown: string }[] }) {
+  const { db, orm, tables } = ctx
+  const hooks = ctx.files.map((f) => ({ f, m: f.text.match(/\/\/\s*crmrails:hook\s+([\w-]+)\s+([A-Z][A-Z0-9_]*)/) })).filter((x) => x.m)
+  if (!hooks.length) return
+  stats.hooks = []
+  /** Rows in every table but the webhook log and the outbox: what a refused delivery must not change. */
+  const counts = () => tables.filter(([, t]) => !['hook_deliveries', 'mail_outbox'].includes(orm.getTableName(t))).map(([e, t]) => `${e}:${db.select({ n: orm.count() }).from(t).get().n}`).join(',')
+  const send = async (router: Router, path: string, body: unknown, ip: string) => {
+    try {
+      const res = await router.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, { ip })
+      return { status: res.status, text: await res.text() }
+    } catch (e) {
+      return { status: 500, text: String(e) }
+    }
+  }
+  for (const { f, m } of hooks) {
+    const [, source, envName] = m!
+    stats.hooks.push(source)
+    const posts = ctx.routesOf(f).filter((r) => r.method === 'POST')
+    if (!posts.length) {
+      errors.push({ check: 'hooks', file: f.file, line: 1, message: `webhook ${source} has no POST route`, fix: 'crmrails add hook writes .post(\'/:secret\', rateLimit(...), ...); put it back' })
+      continue
+    }
+    for (const r of posts) {
+      const line = lineOfRoute(f.text, 'POST', r.path)
+      if (!r.path.includes(':')) {
+        errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown}: the secret is not in the URL, so anyone who finds the address can post`, fix: `take it as a parameter: .post('/:secret', rateLimit({ max: 60, windowSec: 60 }), ...) and answer 404 unless secretOk(c.req.param('secret'), process.env.${envName})` })
+        continue
+      }
+      // (1) A wrong secret, and no secret in .env at all: 401/404, nothing written.
+      const secret = `crmrails-probe-secret-${crypto.randomUUID()}`
+      const kept = process.env[envName]
+      const before = counts()
+      const wrong = await send(r.router, fill(r.path, 'not-the-secret-0123456789'), {}, `crmrails-probe-hook-${++probeIp}`)
+      delete process.env[envName]
+      const unset = await send(r.router, fill(r.path, 'undefined'), {}, `crmrails-probe-hook-${++probeIp}`)
+      const blank = await send(r.router, fill(r.path, ''), {}, `crmrails-probe-hook-${++probeIp}`)
+      const refused = [wrong, unset, blank].find((x) => ![401, 403, 404].includes(x.status))
+      if (refused) errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown} answers ${refused.status} without the right secret; it must answer 404 (or 401) before reading the body`, fix: `start the handler with: if (!secretOk(c.req.param('secret'), process.env.${envName})) throw new HTTPException(404, { message: 'not found' })` })
+      else if (counts() !== before) errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown} wrote rows on a delivery without the right secret`, fix: 'check the secret first, before anything is stored' })
+      // (2) A rate limit that holds before the secret is checked (guessing and flooding).
+      let limited = false
+      for (let i = 0; i < 400 && !limited; i++) limited = (await send(r.router, fill(r.path, `guess-${i}`), {}, 'crmrails-probe-hook-flood')).status === 429
+      if (!limited) errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown}: 400 deliveries with a wrong secret from one address were never refused with 429`, fix: 'add rateLimit({ max: 60, windowSec: 60 }) from ./_guard as the first handler, before the secret is checked' })
+      // (3) A good delivery: the answer carries no rows, no ids, no text of other records.
+      process.env[envName] = secret
+      const sample = hookSample(source, ctx)
+      if (sample) {
+        const res = await send(r.router, fill(r.path, secret), sample, `crmrails-probe-hook-${++probeIp}`)
+        let parsed: unknown = null
+        try {
+          parsed = JSON.parse(res.text)
+        } catch {}
+        const keys: string[] = []
+        const walk = (v: unknown, depth: number): void => {
+          if (depth > 6 || !v || typeof v !== 'object') return
+          if (Array.isArray(v)) {
+            keys.push('[list]')
+            return v.forEach((x) => walk(x, depth + 1))
+          }
+          for (const [k, x] of Object.entries(v)) {
+            if (/^(id|rows?|items|data)$|Id$/.test(k)) keys.push(k)
+            walk(x, depth + 1)
+          }
+        }
+        walk(parsed, 0)
+        const leaked = [CANARY, ORG_CANARY, STAFF_ONLY, NEUTRAL].find((c) => res.text.includes(c))
+        if (leaked || keys.length) {
+          errors.push({ check: 'hooks', file: f.file, line, message: `POST ${r.shown} answers a delivery with ${leaked ? "another record's text" : `${keys.slice(0, 3).join(', ')}`}; the sender must read nothing back`, fix: 'answer c.json({ ok: true }) only' })
+        } else if (res.status >= 400) {
+          warnings.push({ check: 'hooks', file: f.file, line, message: `a delivery built from imports/${source}.json was refused (${res.status} ${res.text.slice(0, 160)}), so the answer to a good one was not checked`, fix: `run bun test app/test/hook-${source}.test.ts and fix the mapping` })
+        }
+      }
+      if (kept === undefined) delete process.env[envName]
+      else process.env[envName] = kept
+    }
+  }
+}
+
+/** A delivery the mapping in imports/<source>.json accepts: each mapped path gets a value its column takes. */
+function hookSample(source: string, ctx: { orm: any; tables: [string, any][] }): Record<string, unknown> | null {
+  let cfg: any
+  try {
+    cfg = JSON.parse(readFileSync(join(root, 'imports', `${source}.json`), 'utf8'))
+  } catch {
+    errors.push({ check: 'hooks', file: `imports/${source}.json`, message: `the mapping of webhook ${source} is missing or not JSON`, fix: 'crmrails add hook writes it; see crmrails help leads' })
+    return null
+  }
+  const [name, ent] = Object.entries<any>(cfg?.entities ?? {})[0] ?? []
+  const table = ctx.tables.find(([e, t]) => e === name || ctx.orm.getTableName(t) === name)?.[1]
+  if (!table || !ent?.fields) return null
+  const cols = ctx.orm.getTableColumns(table) as Record<string, any>
+  const body: Record<string, unknown> = {}
+  const put = (path: string, v: unknown) => {
+    const parts = path.replace(/\[(\d+)\]/g, '.$1').split('.')
+    let cur: any = body
+    parts.slice(0, -1).forEach((p) => (cur = cur[p] ??= {}))
+    cur[parts.at(-1)!] = v
+  }
+  for (const [key, spec] of Object.entries<any>(ent.fields)) {
+    const col = cols[key]
+    const s = typeof spec === 'string' ? { path: spec } : spec
+    if (!col || !s || 'value' in s) continue
+    const cents = [s.transform ?? []].flat().includes('cents')
+    const value = s.map
+      ? Object.keys(s.map)[0]
+      : col.columnType === 'SQLiteTimestamp'
+        ? '2026-01-15'
+        : col.columnType === 'SQLiteBoolean'
+          ? 'yes'
+          : ['SQLiteInteger', 'SQLiteReal', 'SQLiteNumeric'].includes(col.columnType)
+            ? cents ? '12.50' : '7'
+            : col.enumValues?.length
+              ? col.enumValues[0]
+              : /mail/i.test(key)
+                ? `probe-${crypto.randomUUID().slice(0, 8)}@crmrails.invalid`
+                : `crmrails-hook-${crypto.randomUUID().slice(0, 8)}`
+    if (s.template) for (const m of String(s.template).matchAll(/\{([^}]+)\}/g)) put(m[1].trim(), value)
+    else if (typeof s.path === 'string') put(s.path, value)
+  }
+  if (typeof ent.id === 'string') put(ent.id, crypto.randomUUID())
+  return body
 }
 
 // ---- sign-in: one-time links, password changes, two-factor sign-in -------------------------------------------

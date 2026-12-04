@@ -70,6 +70,7 @@ export async function importData(argv) {
 
   let config
   if (isImportConfig(parsed)) {
+    if (parsed.hook !== undefined) throw new Error(`${a.source} is the mapping of a webhook (crmrails add hook): deliveries come to /api/hooks/${basename(path, '.json')}/<secret>; there is nothing to import from it`)
     const problems = importConfigProblems(parsed, text)
     if (problems.length) {
       throw new Error(`${a.source} cannot be used:\n${problems.map((p) => `  line ${p.at !== undefined ? text.slice(0, p.at).split('\n').length : lineOfKey(text, p.key)}: ${p.message}\n    fix: ${p.fix}`).join('\n')}`)

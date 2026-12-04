@@ -7,7 +7,8 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, isAbsolute, join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
-import { ENV_PLACEHOLDER, TRANSFORMS } from './config.mjs'
+import { ENV_PLACEHOLDER } from './config.mjs'
+import { coerce as coerceTo, get, valueOf } from '../../template/hooks/app/api/_mapping.ts'
 
 const MARK = '@@crmrails-import@@'
 const FILE_BATCH = 200
@@ -46,111 +47,7 @@ let current = ''
 class Fatal extends Error {}
 
 // ---------------------------------------------------------------------------- values
-
-/** a.b.0.c, a.b[0].c; a key that itself contains dots or spaces ("E-mail", "Client ID") is found first. */
-function get(obj: Json, path: string | undefined): Json {
-  if (path === undefined || path === '') return obj
-  if (obj == null) return undefined
-  if (typeof obj === 'object' && path in obj) return obj[path]
-  let cur = obj
-  for (const part of path.replace(/\[(\d+)\]/g, '.$1').split('.')) {
-    if (cur == null) return undefined
-    cur = cur[part]
-  }
-  return cur
-}
-
-function toNumber(v: Json): number {
-  if (typeof v === 'number') return v
-  let s = String(v).replace(/[\s ']/g, '')
-  if (/^-?\d+,\d+$/.test(s)) s = s.replace(',', '.')
-  else s = s.replace(/,/g, '')
-  const n = Number(s)
-  if (s === '' || Number.isNaN(n)) throw new Error(`"${v}" is not a number`)
-  return n
-}
-
-/** Numbers: below 100000 = an Excel day number, below 1e11 = Unix seconds, else milliseconds. Also dd.mm.yyyy. */
-function toDate(v: Json): Date {
-  if (v instanceof Date) return v
-  let d: Date
-  const num = typeof v === 'number' ? v : /^\d+(\.\d+)?$/.test(String(v).trim()) ? Number(v) : null
-  if (num !== null) d = num < 100000 ? new Date(Math.round((num - 25569) * 86400000)) : new Date(num < 1e11 ? num * 1000 : num)
-  else {
-    const s = String(v).trim()
-    const ru = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/)
-    d = ru ? new Date(`${ru[3]}-${ru[2].padStart(2, '0')}-${ru[1].padStart(2, '0')}`) : new Date(s)
-  }
-  if (Number.isNaN(d.getTime())) throw new Error(`"${v}" is not a date`)
-  return d
-}
-
-function toBool(v: Json): boolean {
-  if (typeof v === 'boolean') return v
-  const s = String(v).trim().toLowerCase()
-  if (['1', 'true', 'yes', 'y', 'on', 'да', 'x'].includes(s)) return true
-  if (['0', 'false', 'no', 'n', 'off', 'нет', ''].includes(s)) return false
-  throw new Error(`"${v}" is not yes/no`)
-}
-
-function transform(name: string, v: Json): Json {
-  if (v === undefined || v === null) return v
-  switch (name) {
-    case 'trim':
-      return typeof v === 'string' ? v.trim() : v
-    case 'lower':
-      return String(v).toLowerCase()
-    case 'upper':
-      return String(v).toUpperCase()
-    case 'number':
-      return v === '' ? null : toNumber(v)
-    case 'int':
-      return v === '' ? null : Math.round(toNumber(v))
-    case 'cents':
-      return v === '' ? null : Math.round(toNumber(v) * 100)
-    case 'date':
-      return v === '' ? null : toDate(v)
-    case 'bool':
-      return toBool(v)
-    case 'string':
-      return typeof v === 'object' ? JSON.stringify(v) : String(v)
-    case 'digits':
-      return String(v).replace(/[^\d+]/g, '')
-    case 'first':
-      return Array.isArray(v) ? v[0] : v
-    case 'join':
-      return Array.isArray(v) ? v.filter((x) => x != null && x !== '').join(', ') : v
-    case 'abs':
-      return v === '' ? null : Math.abs(toNumber(v))
-    case 'sign':
-      return v === '' ? null : toNumber(v) < 0 ? '-' : '+'
-  }
-  throw new Error(`unknown transform "${name}" (use ${TRANSFORMS.join(', ')})`)
-}
-
-function valueOf(raw: Json, spec: Spec, field: string): Json {
-  if (typeof spec === 'string') return get(raw, spec)
-  let v: Json
-  if ('value' in spec) v = spec.value
-  else if (spec.template !== undefined) {
-    v = spec.template
-      .replace(/\{([^}]+)\}/g, (_, p) => {
-        const x = get(raw, p.trim())
-        return x == null ? '' : String(x)
-      })
-      .replace(/\s+/g, ' ')
-      .trim()
-  } else v = get(raw, spec.path)
-  for (const t of [spec.transform ?? []].flat()) v = transform(t, v)
-  if (spec.map && v != null && v !== '') {
-    const key = String(v)
-    if (key in spec.map) v = spec.map[key]
-    else if (spec.default !== undefined) v = spec.default
-    else throw new Error(`${field}: "${key}" is not in "map" (${Object.keys(spec.map).join(', ')})`)
-  }
-  if ((v === undefined || v === null || v === '') && spec.default !== undefined) v = spec.default
-  return v
-}
+// get, valueOf, transform, coerce: the same file the webhook receivers of `crmrails add hook` use in the app.
 
 // ---------------------------------------------------------------------------- files
 
@@ -763,31 +660,7 @@ async function main() {
     return id
   }
 
-  function coerce(key: string, v: Json): Json {
-    if (v === undefined) return undefined
-    if (v === null || v === '') return null
-    const col = cols[key]
-    switch (col.columnType) {
-      case 'SQLiteTimestamp':
-        return toDate(v)
-      case 'SQLiteBoolean':
-        return toBool(v)
-      case 'SQLiteInteger': {
-        const n = toNumber(v)
-        if (!Number.isInteger(n)) throw new Error(`${key}: ${v} is not a whole number${key.endsWith('Cents') ? ' (add "transform": "cents")' : ''}`)
-        return n
-      }
-      case 'SQLiteReal':
-      case 'SQLiteNumeric':
-        return toNumber(v)
-      case 'SQLiteText': {
-        const s = typeof v === 'object' ? JSON.stringify(v) : String(v)
-        if (col.enumValues?.length && !col.enumValues.includes(s)) throw new Error(`${key}: "${s}" is not one of ${col.enumValues.join(', ')} (add "map" to the field)`)
-        return s
-      }
-    }
-    return v
-  }
+  const coerce = (key: string, v: Json): Json => coerceTo(cols[key], key, v)
 
   const same = (a: Json, b: Json) => (a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b)
   const dryCreated = new Set<string>()

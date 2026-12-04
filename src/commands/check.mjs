@@ -83,7 +83,7 @@ export function headerKind(text) {
     head.push(t)
   }
   const h = head.join('\n')
-  if (/\/\/\s*crmrails:public\b/.test(h)) return 'public'
+  if (/\/\/\s*crmrails:(public|hook)\b/.test(h)) return 'public'
   if (/\/\/\s*crmrails:portal\b/.test(h)) return 'portal'
   if (/\/\/\s*crmrails:account\s+\w+/.test(h)) return 'account'
   return 'staff'
@@ -169,6 +169,35 @@ function tenantTables(root, config) {
         message: `table ${m[1]} has no orgId, so every organization shares its rows`,
         fix: "add orgId: integer('org_id').notNull().references(() => organizations.id) (import organizations from './auth'), set it from c.get('user').orgId and filter queries with inOrg/visibleTo; then bunx crmrails db",
       })
+    }
+  }
+  return errors
+}
+
+/**
+ * Cross-origin posts (crmrails add embed): the allowlist names sites. cors() without an origin, origin '*', or a '*' in
+ * ORIGINS of a form on other sites would let any page on the internet post into the app from a visitor's browser.
+ * Webhook receivers (// crmrails:hook <source> <ENV>) need their mapping; the probe calls them.
+ */
+function crossOrigin(root) {
+  const errors = []
+  const fix = "name each site: export const ORIGINS = ['https://mysite.com'] (bunx crmrails add embed <form> --allow mysite.com rewrites it)"
+  for (const f of listFiles(join(root, 'app', 'api'))) {
+    if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue
+    const rel = `app/api/${f}`
+    const text = readFileSync(join(root, 'app', 'api', f), 'utf8')
+    for (const m of text.matchAll(/\bcors\(\s*\)|\borigin\s*:\s*['"`]\*['"`]/g)) {
+      errors.push({ check: 'cors', file: rel, line: lineOf(text, m.index), message: 'CORS lets every site post here', fix })
+    }
+    if (/^\/\/\s*crmrails:embed\b/m.test(text)) {
+      const m = text.match(/^export const ORIGINS = \[(.*)\]$/m)
+      const bad = m ? [...m[1].matchAll(/['"`]([^'"`]*)['"`]/g)].map((x) => x[1]).filter((o) => !/^https?:\/\/[^*/\s]+$/.test(o)) : []
+      if (!m) errors.push({ check: 'cors', file: rel, line: 1, message: 'a form on other sites without its list of sites (export const ORIGINS = [...])', fix })
+      else if (bad.length) errors.push({ check: 'cors', file: rel, line: lineOf(text, m.index), message: `ORIGINS has ${bad.map((b) => `"${b}"`).join(', ')}: only full origins of named sites (https://mysite.com), no wildcards`, fix })
+    }
+    const hook = text.match(/^\/\/\s*crmrails:hook\s+([\w-]+)\s+([A-Z][A-Z0-9_]*)/m)
+    if (hook && !existsSync(join(root, 'imports', `${hook[1]}.json`))) {
+      errors.push({ check: 'hooks', file: rel, line: 1, message: `webhook ${hook[1]} has no mapping imports/${hook[1]}.json`, fix: 'write it in the format of crmrails import with "hook": { "secretEnv": "' + hook[2] + '" } (bunx crmrails help leads)' })
     }
   }
   return errors
@@ -427,6 +456,7 @@ export function runCheck(root) {
     ...jobsWired(root),
     ...tenantTables(root, config),
     ...apiGuards(root, { probed: !!probe?.stats }),
+    ...crossOrigin(root),
     ...(probe?.errors ?? []),
     ...tests.errors,
     ...secrets(root),
@@ -465,6 +495,7 @@ export async function check({ pretty = false } = {}) {
       if (p.uploads?.length) parts.push(`files planted in ${p.uploads.join(', ')} and not sent to whoever may not see the row`)
       if (p.reports?.length) parts.push(`reports compared for manager B before and after manager A adds rows: ${p.reports.join(', ')}`)
       if (p.signin?.length) parts.push(`sign-in misuse tried on ${p.signin.join(', ')}`)
+      if (p.hooks?.length) parts.push(`webhooks ${p.hooks.join(', ')}: secret, rate limit and answer checked`)
       console.log(`  probe: ${parts.join('; ')}`)
     }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)

@@ -53,7 +53,10 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
   }
   if (config.source !== undefined && !/^[\w.-]{1,60}$/.test(String(config.source))) add('source', '"source" must be a short name (letters, digits, _ . -)', 'e.g. "source": "pipedrive"')
   const api = config.baseUrl !== undefined
-  if (api === (config.file !== undefined)) add(null, 'the config needs either "baseUrl" (a REST API) or "file" (a CSV, XLSX or JSON file)', 'add one of them')
+  // A webhook config (crmrails add hook): deliveries come to the app, so there is no baseUrl or file to read.
+  const hook = config.hook !== undefined
+  if (hook) hookProblems(config, add)
+  else if (api === (config.file !== undefined)) add(null, 'the config needs either "baseUrl" (a REST API) or "file" (a CSV, XLSX or JSON file)', 'add one of them')
 
   if (api) {
     let url = null
@@ -121,8 +124,8 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
       add(name, `"${where.slice(0, -1)}" must be an object`, 'e.g. { "endpoint": "/people", "id": "id", "fields": { "name": "full_name" } }')
       continue
     }
-    if (api && (typeof e.endpoint !== 'string' || !e.endpoint.startsWith('/'))) add(name, `"${where}endpoint" must be a path starting with / (added to baseUrl)`, 'e.g. "endpoint": "/people"')
-    if (typeof e.id !== 'string' || !e.id) add(name, `"${where}id" must name where the record's id is in the source (e.g. "id")`, 'the id is stored in externalId, so a second run updates instead of duplicating')
+    if (api && !hook && (typeof e.endpoint !== 'string' || !e.endpoint.startsWith('/'))) add(name, `"${where}endpoint" must be a path starting with / (added to baseUrl)`, 'e.g. "endpoint": "/people"')
+    if (!hook && (typeof e.id !== 'string' || !e.id)) add(name, `"${where}id" must name where the record's id is in the source (e.g. "id")`, 'the id is stored in externalId, so a second run updates instead of duplicating')
     if (e.method !== undefined && !['GET', 'POST'].includes(String(e.method).toUpperCase())) add(name, `"${where}method" must be GET or POST`, 'e.g. "method": "POST", "body": { "filter": {} }')
     if (e.body !== undefined && (!isObj(e.body) || String(e.method ?? 'GET').toUpperCase() !== 'POST')) add(name, `"${where}body" must be an object, sent with "method": "POST"`, 'e.g. "method": "POST", "body": { "filter": {} }')
     if (e.forEach !== undefined) {
@@ -156,4 +159,31 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
     }
   }
   return out
+}
+
+export const LEAD_SOURCE_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'referrer', 'page']
+const HOOK_FIX = 'e.g. "hook": { "secretEnv": "HOOK_TILDA_SECRET", "windowSec": 86400 } (crmrails help leads)'
+
+/** What a webhook config (imports/<source>.json with "hook") must hold, besides what every import config must. */
+function hookProblems(config, add) {
+  const h = config.hook
+  if (config.baseUrl !== undefined || config.file !== undefined) add('hook', 'a webhook config has no "baseUrl" or "file": deliveries come to the app', 'remove them, or keep the import and the webhook in two files')
+  if (!isObj(h)) return add('hook', '"hook" must be an object', HOOK_FIX)
+  if (typeof h.secretEnv !== 'string' || !ENV_NAME.test(h.secretEnv)) add('hook', '"hook.secretEnv" must be the NAME of the .env variable that holds the secret of the URL', HOOK_FIX)
+  if (h.windowSec !== undefined && !(Number.isInteger(h.windowSec) && h.windowSec > 0 && h.windowSec <= 2592000)) add('hook', '"hook.windowSec" must be a whole number of seconds, 1 to 2592000 (30 days)', 'e.g. "windowSec": 86400: the same delivery within a day is stored once')
+  if (h.skip !== undefined && (!isObj(h.skip) || Object.values(h.skip).some((v) => typeof v !== 'string'))) add('hook', '"hook.skip" must be an object of path → value; a delivery matching all of them is answered ok and not stored', 'e.g. "skip": { "test": "test" } for a test ping')
+  const names = Object.keys(config.entities)
+  if (names.length !== 1) add('entities', `a webhook fills one table; "entities" has ${names.length}`, 'one receiver per table: crmrails add hook <source> --to <table>')
+  for (const [name, e] of Object.entries(config.entities)) {
+    if (!isObj(e)) continue
+    for (const k of ['endpoint', 'forEach', 'opening', 'method', 'body', 'pagination', 'items']) if (e[k] !== undefined) add(name, `"entities.${name}.${k}" is for imports; a webhook gets one record per delivery`, `remove "${k}"`)
+    if (e.id !== undefined && (typeof e.id !== 'string' || !e.id)) add(name, `"entities.${name}.id" must name where the delivery's id is (a repeat with the same id is stored once)`, 'e.g. "id": "tranid"; without it, a repeat is a delivery with the same body')
+    for (const [col, spec] of Object.entries(isObj(e.fields) ? e.fields : {})) {
+      if (isObj(spec) && (spec.ref !== undefined || spec.users !== undefined || spec.usersFrom !== undefined)) add(col, `field "${col}": "ref", "users" and "usersFrom" need imported rows; a webhook does not take them`, 'the owner comes from LEAD_RULES and FORM_ASSIGN (app/api/_leads.ts)')
+    }
+    if (e.leadSource !== undefined) {
+      if (!isObj(e.leadSource)) add(name, `"entities.${name}.leadSource" must map ${LEAD_SOURCE_KEYS.join(', ')} to paths in the delivery`, 'e.g. "leadSource": { "utm_source": "extra.utm.source", "page": "extra.href" }')
+      else for (const k of Object.keys(e.leadSource)) if (!LEAD_SOURCE_KEYS.includes(k)) add(name, `"entities.${name}.leadSource.${k}": not one of ${LEAD_SOURCE_KEYS.join(', ')}`, 'remove it, or map it in "fields"')
+    }
+  }
 }

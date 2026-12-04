@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -142,6 +142,7 @@ try {
   if (runs('reports')) await reportsSection()
   if (runs('reports-access')) await reportsAccessSection()
   if (runs('signin')) await signinSection()
+  if (runs('leads')) await leadsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -2776,4 +2777,144 @@ async function signinSection() {
   }
   const tried = scli('try')
   ok(tried.status === 0 && tried.stdout.includes('invites managers') && tried.stdout.trim().endsWith('all passed'), `try invites the managers through the link (${tried.stdout.trim()})`)
+}
+
+// ---- leads from the website: a form on other sites (CORS allowlist), a webhook mapped like an import, UTM, round-robin ----
+async function leadsSection() {
+  const base = join(work, 'leads')
+  mkdirSync(base, { recursive: true })
+  const lapp = join(base, 'app')
+  const lcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: lapp, encoding: 'utf8' })
+  const file = (rel) => join(lapp, rel)
+  const checkOf = () => {
+    const r = lcli('check')
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message.slice(0, 140)}`))
+
+  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for leads')
+  const agents = readFileSync(file('AGENTS.md'), 'utf8')
+  const help = lcli('help', 'leads')
+  ok(help.status === 0 && ['add embed', 'add hook', 'LEAD_RULES', 'utm_source', 'hook-log', 'Apps Script'].every((x) => help.stdout.includes(x)) && pointsTo(agents, 'leads') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help leads prints the recipe; AGENTS.md points to it and stays within ${AGENTS_MAX_BYTES} bytes (${Buffer.byteLength(agents)})`)
+  const mapping = readFileSync(join(ROOT, 'template', 'hooks', 'app', 'api', '_mapping.ts'), 'utf8')
+  const { TRANSFORMS } = await import(pathToFileURL(join(ROOT, 'src', 'import', 'config.mjs')).href)
+  const mapped = [...(mapping.match(/TRANSFORM_NAMES = \[([^\]]*)\]/)?.[1] ?? '').matchAll(/'(\w+)'/g)].map((m) => m[1])
+  ok(mapped.join() === TRANSFORMS.join() && TRANSFORMS.every((x) => mapping.includes(`case '${x}':`)) && readFileSync(join(ROOT, 'src', 'import', 'engine.ts'), 'utf8').includes("from '../../template/hooks/app/api/_mapping.ts'"), `import and webhooks map fields with one file, and the transforms check accepts are the ones it runs (${mapped.join()})`)
+  const steps = [
+    lcli('add', 'entity', 'leads', 'name:text:required', 'email:email', 'phone:text', 'city:text'),
+    lcli('add', 'form', 'leads', 'name', 'email', 'phone', '--path', 'contact-us', '--title', 'Contact us'),
+  ]
+  ok(steps.every((s) => s.status === 0) && steps[1].stdout.includes('lead_sources') && steps[1].stdout.includes('Source tab'), `add entity leads, add form leads: the form keeps where visitors came from (${steps.map((s) => s.stderr.trim()).join(' ')}${steps[1].stdout})`)
+  const embed = lcli('add', 'embed', 'contact-us', '--allow', 'mysite.com,http://localhost:5500')
+  ok(embed.status === 0 && embed.stdout.includes('<script src="https://<your app>/api/embed/contact-us/form.js" async></script>') && embed.stdout.includes('<iframe') && embed.stdout.includes('https://www.mysite.com'), `add embed prints a one-line script tag and an iframe for the listed sites (${embed.stdout}${embed.stderr})`)
+  const wild = lcli('add', 'embed', 'contact-us', '--allow', '*.mysite.com')
+  ok(wild.status !== 0 && wild.stderr.includes('no wildcards'), `add embed refuses a wildcard site (${wild.stderr.trim()})`)
+  ok(lcli('add', 'embed', 'nope', '--allow', 'a.com').status !== 0, 'add embed refuses a form that does not exist')
+  const hook = lcli('add', 'hook', 'tilda', '--to', 'leads')
+  ok(hook.status === 0 && hook.stdout.includes('/api/hooks/tilda/') && existsSync(file('imports/tilda.json')) && /^HOOK_TILDA_SECRET=\S{20,}$/m.test(readFileSync(file('.env'), 'utf8')) && !hook.stdout.includes(readFileSync(file('.env'), 'utf8').match(/^HOOK_TILDA_SECRET=(\S+)$/m)[1]), `add hook writes the receiver, the mapping and a random secret in .env without printing it (${hook.stdout}${hook.stderr})`)
+  // The mapping a Tilda form sends: its variable names, tranid as the delivery id, its test ping skipped.
+  writeFileSync(
+    file('imports/tilda.json'),
+    JSON.stringify({ source: 'tilda', hook: { secretEnv: 'HOOK_TILDA_SECRET', windowSec: 86400, skip: { test: 'test' } }, entities: { leads: { id: 'tranid', fields: { name: 'Name', email: { path: 'Email', transform: ['trim', 'lower'] }, phone: { path: 'Phone', transform: 'digits' }, city: 'City' } } } }, null, 2),
+  )
+  edit(file('app/test/hook-tilda.test.ts'), '"name": `Test name ${n}`', 'Name: `Test name ${n}`, tranid: `${n}:${n}`')
+  const green = checkOf()
+  ok(green.ok && green.probe.hooks?.includes('tilda') && green.tests.failed === 0, `check is green: the probe called the webhook, the form, embed and hook tests pass (${brief(green)} ${JSON.stringify(green.tests)})`)
+  ok(lcli('import', 'leads', 'imports/tilda.json').stderr.includes('mapping of a webhook'), 'crmrails import says a webhook mapping is not something to import')
+
+  // ---- over HTTP: two managers, round-robin, the real server ----
+  const port = await freePort()
+  const secret = 'smoke-secret-0123456789abcdef'
+  await startServer({ HOOK_TILDA_SECRET: secret, FORM_ASSIGN: 'round-robin', EMBED_ORIGINS: '' }, { cwd: lapp, port })
+  try {
+    const adm = session(port)
+    const m1 = session(port)
+    const m2 = session(port)
+    await adm('POST', '/auth/setup', { email: 'admin@leads.test', password: 'secret123', name: 'Admin' })
+    for (const [s, email] of [[m1, 'm1@leads.test'], [m2, 'm2@leads.test']]) {
+      await addPerson(adm, { email, name: email, port })
+      await s('POST', '/auth/login', { email, password: 'secret123' })
+    }
+    const url = `http://localhost:${port}/api`
+    const js = await fetch(`${url}/embed/contact-us/form.js`)
+    ok(js.status === 200 && (await js.text()).includes("'/api/embed/contact-us'"), 'the snippet script is served')
+    const post = (origin, json) => fetch(`${url}/embed/contact-us`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify(json) })
+    const pre = await fetch(`${url}/embed/contact-us`, { method: 'OPTIONS', headers: { origin: 'https://www.mysite.com', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } })
+    const allowed = await post('https://www.mysite.com', { name: 'From the site', email: 'site@example.com', source: { utm_source: 'google', utm_campaign: 'spring', page: 'https://www.mysite.com/landing?utm_source=google' } })
+    ok(pre.headers.get('access-control-allow-origin') === 'https://www.mysite.com' && allowed.status === 200 && allowed.headers.get('access-control-allow-origin') === 'https://www.mysite.com' && (await allowed.json()).ok === true, `a listed site passes the preflight and posts the form (${pre.status} ${allowed.status})`)
+    const refused = await post('https://evil.example', { name: 'From elsewhere' })
+    const preEvil = await fetch(`${url}/embed/contact-us`, { method: 'OPTIONS', headers: { origin: 'https://evil.example', 'access-control-request-method': 'POST' } })
+    ok(refused.status === 403 && !refused.headers.get('access-control-allow-origin') && !preEvil.headers.get('access-control-allow-origin'), `another site is refused (403) and gets no CORS header (${refused.status} ${preEvil.headers.get('access-control-allow-origin')})`)
+    const db = file('data.db')
+    const rows = () => sqlite(db, "(db) => db.query('SELECT l.id, l.name, l.phone, l.owner_id AS ownerId, s.via, s.utm_source AS utmSource, s.utm_campaign AS utmCampaign FROM leads l LEFT JOIN lead_sources s ON s.entity = \\'leads\\' AND s.row_id = l.id ORDER BY l.id').all()")
+    let all = rows()
+    ok(all.length === 1 && all[0].name === 'From the site' && all[0].via === 'embed:contact-us' && all[0].utmSource === 'google' && all[0].utmCampaign === 'spring', `the lead from the other site is stored once, with its UTM (${JSON.stringify(all)})`)
+
+    const tilda = (fields, s = secret) => fetch(`${url}/hooks/tilda/${s}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() })
+    const delivery = { Name: 'Ivan Petrov', Email: ' Ivan@Example.COM ', Phone: '+7 (900) 123-45-67', City: 'Kazan', tranid: '5551:1001', formid: 'form100', utm_source: 'yandex', utm_medium: 'cpc', utm_campaign: 'autumn' }
+    const first = await tilda(delivery)
+    const firstBody = await first.text()
+    const again = await tilda(delivery)
+    const retried = await tilda({ ...delivery, Phone: '+7 900 123 45 67' })
+    all = rows()
+    const ivan = all.filter((r) => r.name === 'Ivan Petrov')
+    ok(first.status === 200 && firstBody === '{"ok":true}' && again.status === 200 && retried.status === 200 && ivan.length === 1, `a Tilda-style form-encoded delivery becomes one lead; the same tranid again is stored once (${first.status} ${firstBody} ${again.status} ${retried.status}; ${ivan.length} rows)`)
+    const stored = sqlite(db, "(db) => db.query(\"SELECT email, phone, city FROM leads WHERE name = 'Ivan Petrov'\").get()")
+    ok(stored.email === 'ivan@example.com' && stored.phone === '+79001234567' && stored.city === 'Kazan' && ivan[0].via === 'hook:tilda' && ivan[0].utmSource === 'yandex' && ivan[0].utmCampaign === 'autumn', `fields are mapped by the import engine (trim, lower, digits) and UTM is kept (${JSON.stringify({ ...stored, ...ivan[0] })})`)
+    const noId = { Name: 'No Id', Phone: '1' }
+    const plain = [await tilda(noId), await tilda(noId)]
+    ok(plain.every((r) => r.status === 200) && rows().filter((r) => r.name === 'No Id').length === 1, 'without a delivery id, the same body twice is stored once')
+    const ping = await tilda({ test: 'test' })
+    ok(ping.status === 200 && rows().length === all.length + 1, 'the builder\'s test ping is answered and stores nothing')
+    ok((await tilda(delivery, 'wrong-secret-0123456789')).status === 404 && (await fetch(`${url}/hooks/tilda`, { method: 'POST' })).status === 404, 'a wrong secret, or none, gets 404')
+    const json = await fetch(`${url}/hooks/tilda/${secret}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ Name: 'Json Lead', tranid: 'j-1' }) })
+    const broken = await tilda({ Phone: '5', tranid: 'x-1' })
+    ok(json.status === 200 && broken.status === 400 && (await broken.text()).includes('name'), `a JSON delivery works too; one without the required name is refused with the reason (${json.status} ${broken.status})`)
+
+    // Round-robin: the next leads alternate between the two managers.
+    for (let i = 0; i < 4; i++) await tilda({ Name: `RR ${i}`, tranid: `rr-${i}` })
+    const ids = sqlite(db, "(db) => db.query(\"SELECT u.email AS email, count(*) AS n FROM leads l JOIN users u ON u.id = l.owner_id GROUP BY u.email\").all()")
+    const per = Object.fromEntries(ids.map((r) => [r.email, r.n]))
+    ok(per['m1@leads.test'] > 0 && per['m2@leads.test'] > 0 && Math.abs(per['m1@leads.test'] - per['m2@leads.test']) <= 1 && !per['admin@leads.test'], `FORM_ASSIGN=round-robin spreads leads across the two managers (${JSON.stringify(per)})`)
+    const mails = sqlite(db, "(db) => db.query(\"SELECT \\\"to\\\" AS t, count(*) AS n FROM mail_outbox GROUP BY \\\"to\\\"\").all()")
+    ok(mails.some((m) => m.t === 'm1@leads.test') && mails.some((m) => m.t === 'm2@leads.test'), `each manager got an e-mail about their leads (${JSON.stringify(mails)})`)
+
+    const log = await adm('GET', '/hook-log')
+    const statuses = new Set((log.body ?? []).map((d) => d.status))
+    ok(log.status === 200 && ['stored', 'duplicate', 'skipped', 'rejected'].every((s) => statuses.has(s)) && (await m1('GET', '/hook-log')).status === 403, `the admin's webhook log shows stored, repeated, skipped and refused deliveries; a manager gets 403 (${[...statuses]})`)
+    const mine = all.find((r) => r.name === 'Ivan Petrov')
+    const ownerEmail = sqlite(db, `(db) => db.query('SELECT email FROM users WHERE id = ${mine.ownerId}').get().email`)
+    const [owner, other] = ownerEmail === 'm1@leads.test' ? [m1, m2] : [m2, m1]
+    const src = await owner('GET', `/lead-sources/leads/${mine.id}`)
+    ok(src.status === 200 && src.body.source?.utmSource === 'yandex' && (await other('GET', `/lead-sources/leads/${mine.id}`)).status === 404, `the lead's owner reads its source; the other manager gets 404 (${JSON.stringify(src.body)})`)
+  } finally {
+    await stopServer()
+  }
+
+  // ---- each rule broken on purpose: check names it ----
+  const hookFile = 'app/api/hook-tilda.ts'
+  const embedFile = 'app/api/embed-contact-us.ts'
+  const breaks = [
+    ['a receiver that does not check the secret', [[hookFile, "  if (!secretOk(c.req.param('secret'), process.env.HOOK_TILDA_SECRET)) throw new HTTPException(404, { message: 'not found' })\n", '  void secretOk\n  void HTTPException\n']], 'hooks', 'without the right secret'],
+    ['a receiver without a rate limit', [[hookFile, "rateLimit({ max: 60, windowSec: 60 }), async", 'async']], 'hooks', 'never refused with 429'],
+    ['a receiver that answers with rows', [[hookFile, '  return c.json({ ok: true })', '  return c.json({ ok: true, rows: db.select().from(leads).all() })']], 'hooks', 'the sender must read nothing back'],
+    ['a secret that is not in the URL', [[hookFile, ".post('/:secret',", ".post('/',"], [hookFile, "c.req.param('secret')", "c.req.query('secret')"]], 'hooks', 'the secret is not in the URL'],
+    ['a wildcard in the list of sites', [[embedFile, "export const ORIGINS = ['https://mysite.com', 'https://www.mysite.com', 'http://localhost:5500']", "export const ORIGINS = ['*']"]], 'cors', 'no wildcards'],
+    ['cors() open to every site', [[embedFile, "  .use('*', cors({ origin: (origin, c) => allowedOrigin(origin, ORIGINS, c.req.url), allowMethods: ['POST'], maxAge: 600 }))", "  .use('*', cors())"]], 'cors', 'CORS lets every site post here'],
+    ['a webhook mapping with a baseUrl', [['imports/tilda.json', '"source": "tilda",', '"source": "tilda",\n  "baseUrl": "https://api.example.com",']], 'imports', 'no "baseUrl" or "file"'],
+  ]
+  for (const [what, edits, check, words] of breaks) {
+    const saved = edits.map(([rel, from, to]) => [rel, edit(file(rel), from, to)])
+    const c = checkOf()
+    ok(!c.ok && c.errors.some((e) => e.check === check && e.message.includes(words)), `check fails on ${what} (${brief(c)})`)
+    for (const [rel, text] of saved.reverse()) writeFileSync(file(rel), text)
+  }
+  const back = checkOf()
+  ok(back.ok, `putting everything back makes check green (${brief(back)})`)
+  const tried = lcli('try')
+  ok(tried.status === 0 && tried.stdout.trim().endsWith('all passed'), `try passes with the form, the embed and the webhook (${tried.stdout.trim().slice(-400)})`)
 }
