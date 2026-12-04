@@ -126,6 +126,11 @@ cd my-app && bun run dev                   # http://localhost:3000, first accoun
 
 A leak of numbers only (an id or amount without a text column); public POST routes other than webhook receivers; routes written directly in `server.ts`; `allow()` missing from the router of a hand-written table (roles); a migration that fails only on particular values; a reset link valid for a day or less instead of 30 minutes (expiry is tested at 25 hours). Guards placed in `app/api/index.ts` instead of the router file are not seen, so check reports those routes as open (a false failure). Without Bun, the probe and tests do not run; `check` falls back to a text search and says so. Output: at most 25 errors plus a `more` count.
 
+## Coming next
+
+In this order, from the roadmap (https://crmrails.com/roadmap, BACKLOG.md; not a promise or a date): Telegram and SMS notifications (in progress); invoices and quotes with lines and tax; an inspector mode (click an element in development, the agent gets its place in the code); `crmrails status` (the app as the framework knows it, `--json` for agents); a one-command install and an owner console; interface languages es, de, pt, fr; personal data tools (GDPR export and erase, access audit, encrypted backups); portal accounts that upload, edit their own rows and approve; mobile and field work, booking with deposits and scheduling grids, e-signature and checklists; then data modeling (many-to-many, `add field`, renames), errors visible in production, owner settings in the UI, and SaaS on organizations. If the user needs one of these now, say it is planned and build it by hand on top of the generators; do not wait for it.
+
 ## Links
 
 - Repository: https://github.com/crmrails/crmrails
+- Roadmap: https://crmrails.com/roadmap

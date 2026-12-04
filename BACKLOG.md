@@ -47,6 +47,32 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 39 | **Inspector mode (click to point)**: in development, generated components carry their source (file, line, component, table); a "Point at an element" button highlights what is under the cursor and, on click, hands the agent the exact place (copied to the clipboard and written to `.crmrails/selection.json`, later exposed over MCP), so "make this column wider and green" needs no guessing which screen is meant. Off in production builds | owner's suggestions, 2026-12-04 | every vibe coder who edits by eye | next to `crmrails status` (31), right after invoices (32) |
 | 40 | **Install without pain and an owner console**: one install command that brings Bun and the app (and a devcontainer / Codespaces setup with nothing to install); a local owner console in development built on `crmrails status`: what is in the app, where it is deployed, the last backup, "undo the last change" and "deploy" buttons that run the same CLI commands. Not a project-creation wizard with checkboxes: the agent already creates projects from plain words | owner's suggestions, 2026-12-04 | beginners afraid of the terminal; owners between agent sessions | after status (31) and the "what changed" summary |
 
+## Road to 1.0
+
+1.0 means: an app built today keeps working and keeps upgrading, the back-office jobs crmrails is for are covered without hand-written plumbing, and the production basics are in place and proven on real services. Until then, minor versions may change generated code; from 1.0 semver holds. Planned releases (contents can move between them; not a promise or a date):
+
+| Release | Contents | Items |
+|---|---|---|
+| 0.7 | Telegram and SMS notifications with a channel choice per person | 25 |
+| 0.8 | Invoices and quotes with lines and tax, monthly runs; inspector mode | 32, 39 |
+| 0.9 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; interface languages es, de, pt, fr | 31, 40, 33 |
+| 0.10 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
+| 0.11 | Data modeling (`add field`, many-to-many, record labels) and safe renames; errors visible in production | 11, 27, 29 |
+| 0.12 | Owner settings in the UI (picklists, simple fields, templates); booking with deposits and buffers; e-signature and checklists | 28, 36, 37 |
+| 1.0 | Release criteria below, no new features | |
+
+**1.0 release criteria**, each checked and written down before the version is cut:
+
+1. **Upgrades**: `crmrails upgrade` moves an app made with any 0.x from 0.5 on to the current version, generated files updated and hand edits kept; tested on a customized app per minor version.
+2. **Stable contracts**: the layout of a generated app, the helpers agents call (`visibleTo`, `sendMail`/`notify`, `logActivity`, the test harness), `check` and `status --json` output shapes and the CLI flags are documented and covered by tests; breaking any of them needs a major version.
+3. **Real services**: every deploy path (`ship` to a VPS, `ship fly`, `--provider hetzner|digitalocean`), off-server backups to R2 or S3 with a restore, Stripe payments and the Telegram and SMS channels have each been run against a real account at least once, with the run written up.
+4. **Security**: an outside review of `check`'s probe and the generated auth, rights and payment code; no open finding of high severity.
+5. **Production use**: at least three apps used by real businesses for a month or more, with what broke written up.
+6. **Evidence**: on a fresh blind set of back-office, portal and internal-tool requests, judges pick crmrails in at least 70% of votes (54% on 0.6.0); Claude Haiku builds working apps in 6 of 6 runs with 0 security holes.
+7. **Docs**: every generator and command has a help topic, the site matches the released version, and the agent instructions fit the AGENTS.md budget.
+
+**Not in 1.0** (1.x or later): SaaS on organizations with billing (38), mobile and field work (35), WhatsApp and a request bot (25), an MCP server, caching across several servers (24), MySQL and connecting an existing database (21b), line-item helpdesk threads and e-mail sync. Outside the scope at any version: storefronts and carts, marketplaces, directories with maps, forums and content sites.
+
 ## Order of the work (after release 0.4.0)
 
 Done and no longer in the queue: custom roles and outside accounts (1), e-mail reminders and scheduled jobs (2), files (3), reports and documents out (4), moving out of a SaaS (6), sign-in basics (7), booking deeper (8), lead forms and webhooks (20), and most of day-one CRM depth (13). Release 0.4.0 added payments as a tool (5, without line-item documents), group classes (the classes part of 8, and unique pairs and attendance for a group from 11) and dates relative to today, saved views, period and calc totals and public catalogs (part of 10). What is left, in this order:

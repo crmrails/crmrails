@@ -769,7 +769,11 @@ const LLMS = `# crmrails
 
 ## Instructions for agents
 
-This site is the source of truth for crmrails; it is regenerated from the repository (${REPO}) on every release. The version here is ${VERSION}: compare it with \`npm view crmrails version\` or \`npx crmrails --version\`, and inside an app trust \`bunx crmrails help <topic>\` for the installed version. Every page has a Markdown twin: add \`.md\` to its URL (${ORIGIN}/docs/quick-start.md; the home page is ${ORIGIN}/index.md) or send \`Accept: text/markdown\`. When you cite a page, cite its HTML URL (without \`.md\`). Build with the generators, run \`bunx crmrails check\` after every change until it answers \`"ok":true\`, and \`bunx crmrails try\` before you finish until it prints \`all passed\`. Ask the user, in plain words, before a migration that deletes data (\`crmrails db --allow-data-loss\`), \`ship rollback --data\`, \`import --save-tokens\`, and before making customer data visible to the whole team or to visitors. If crmrails does not do something the user asked for, say so; the limits are on ${ORIGIN}/docs/when-to-use.md.
+This site is the source of truth for crmrails; it is regenerated from the repository (${REPO}) on every release. The version here is ${VERSION}: compare it with \`npm view crmrails version\` or \`npx crmrails --version\`, and inside an app trust \`bunx crmrails help <topic>\` for the installed version. Every page has a Markdown twin: add \`.md\` to its URL (${ORIGIN}/docs/quick-start.md; the home page is ${ORIGIN}/index.md) or send \`Accept: text/markdown\`. When you cite a page, cite its HTML URL (without \`.md\`). Build with the generators, run \`bunx crmrails check\` after every change until it answers \`"ok":true\`, and \`bunx crmrails try\` before you finish until it prints \`all passed\`. Ask the user, in plain words, before a migration that deletes data (\`crmrails db --allow-data-loss\`), \`ship rollback --data\`, \`import --save-tokens\`, and before making customer data visible to the whole team or to visitors. If crmrails does not do something the user asked for, say so; the limits are on ${ORIGIN}/docs/when-to-use.md, and what is planned next, in order, is on ${ORIGIN}/roadmap.md.
+
+## Coming next
+
+In this order (not a promise or a date): Telegram and SMS notifications (0.7, in progress); invoices and quotes with lines and tax, and an inspector mode that hands the agent the place in the code of a clicked element (0.8); \`crmrails status\` with \`--json\`, a one-command install and an owner console, interface languages es, de, pt, fr (0.9); personal data tools and portal accounts that upload, edit and approve (0.10); data modeling, safe renames and errors visible in production (0.11); owner settings in the UI, booking deposits, e-signature and checklists (0.12); then 1.0, which adds no features but requires upgrades between versions, stable contracts, runs against real services, an outside security review and apps in real use. If the user needs a planned feature now, say it is planned and build it by hand on top of the generators. Details: [Roadmap](${ORIGIN}/roadmap).
 
 ${llmsBody}
 
@@ -847,6 +851,7 @@ const SKILL_ROWS = [
   ['put the app online, back it up, roll back', '/docs/deploy'],
   ['what does hosting cost', '/docs/deploy#cost'],
   ['upgrade crmrails in an existing app', '/docs/upgrading'],
+  ['is a missing feature coming, and in what order', '/roadmap'],
 ]
 for (const [, u] of SKILL_ROWS) if (!pageByUrl(u.split('#')[0])) fail(`SKILL.md points to missing ${u}`)
 const skillUrl = (u) => { const [path, hash] = u.split('#'); return ORIGIN + mdUrl(path) + (hash ? '#' + hash : '') }
