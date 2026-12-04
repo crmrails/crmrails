@@ -40,7 +40,7 @@ gh repo edit crmrails/crmrails \
 
 ## 5. npm
 
-`package.json` now has `"homepage": "https://crmrails.com"` and the same description; npmjs.com shows them after the next publish (0.3.1). Nothing to do before that.
+`package.json` now has `"homepage": "https://crmrails.com"` and the same description; npmjs.com shows them after the next publish (0.4.0). Nothing to do before that.
 
 ## 6. Context7 (documentation for coding agents)
 
