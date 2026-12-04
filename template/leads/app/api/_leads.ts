@@ -36,8 +36,8 @@ export type LeadRule = { entity?: string; when: Record<string, string | string[]
  * Who gets which lead, checked in order before the mode. `when`: a field of the new record (city) or a key of the
  * source (utm_source) → a value or a list of values (any of them, case ignored). `to`: the e-mail of a user of this app;
  * when nobody has it, the next rule is tried. `entity` limits a rule to one table. Examples:
- *   { when: { utm_source: 'yandex' }, to: 'anna@firm.ru' },
- *   { entity: 'contacts', when: { city: ['Москва', 'Moscow'] }, to: 'boris@firm.ru' },
+ *   { when: { utm_source: 'google' }, to: 'anna@example.com' },
+ *   { entity: 'contacts', when: { city: ['München', 'Munich'] }, to: 'boris@example.com' },
  */
 export const LEAD_RULES: LeadRule[] = []
 

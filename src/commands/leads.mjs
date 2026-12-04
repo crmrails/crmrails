@@ -1,9 +1,9 @@
 // Leads from outside the app (recipe: crmrails help leads):
 //   ensureLeads / leadTable — template/leads: where each lead came from (UTM, referrer, page), who gets it (LEAD_RULES, then
 //                             FORM_ASSIGN) and the e-mail to that person; add form, add embed and add hook use it.
-//   crmrails add embed <form path> --allow a.com,b.ru — the form of `crmrails add form` on other sites: a script tag or an
+//   crmrails add embed <form path> --allow a.com,b.com — the form of `crmrails add form` on other sites: a script tag or an
 //                             iframe, a CORS allowlist (no wildcards), the form's rate limit and honeypot.
-//   crmrails add hook <source> --to <entity> — an incoming webhook (Tilda, Marquiz, Google Forms, any JSON or form POST):
+//   crmrails add hook <source> --to <entity> — an incoming webhook (Typeform, Webflow, Google Forms, any JSON or form POST):
 //                             a secret in the URL from .env, rate limit, a repeated delivery stored once, a log for admins;
 //                             fields mapped by imports/<source>.json, the format and code of crmrails import.
 import { randomBytes } from 'node:crypto'
@@ -110,7 +110,7 @@ export function leadTable(root, plural) {
 
 // ---------------------------------------------------------------------------- add embed
 
-const EMBED_USAGE = `usage: crmrails add embed <form path> --allow mysite.com,other.ru
+const EMBED_USAGE = `usage: crmrails add embed <form path> --allow mysite.com,other.com
   <form path>: a form made by crmrails add form (its --path, e.g. contact-us)
   --allow: the sites the form may be shown on; a bare host allows https://host and https://www.host,
            a full origin (http://localhost:8080) only itself. No wildcards.`
@@ -197,7 +197,7 @@ export async function addEmbed(argv, { root = findRoot(), snapshot = true, quiet
   const out = [`${existed ? 'changed the sites of' : 'added'} the form /#/${path} for other sites: ${origins.join(', ')} (CORS allowlist; EMBED_ORIGINS in .env adds more)`]
   out.push(`  script <script src="${base}/api/embed/${path}/form.js" async></script>`)
   out.push(`  iframe <iframe src="${base}/api/embed/${path}/frame" style="width:100%;height:520px;border:0"></iframe>`)
-  out.push(`         paste one of them into an HTML or embed-code block of the page (Tilda, WordPress, Wix); <your app> = APP_URL`)
+  out.push(`         paste one of them into an HTML or embed-code block of the page (WordPress, Webflow, Wix, Squarespace); <your app> = APP_URL`)
   out.push(`  posts  POST /api/embed/${path}: another site's Origin gets 403; 5 sends per 10 min per IP; hidden "website" field = bot; UTM, referrer and page are kept`)
   if (!existed) out.push(`  files  ${apiRel} ${testRel}`)
   if (snap) out.push(`snapshot: ${snap}`)
@@ -235,7 +235,7 @@ function embedApi({ path, Comp, fields, entity, originsLine, singular }) {
   L.push(`import { body } from './_validate'`)
   L.push(`import { ${camel(path)}Fields, save${Comp} } from './form-${path}'`)
   L.push('')
-  L.push(`// The sites this form may be shown on (CORS allowlist, no wildcards). \`bunx crmrails add embed ${path} --allow a.com,b.ru\``)
+  L.push(`// The sites this form may be shown on (CORS allowlist, no wildcards). \`bunx crmrails add embed ${path} --allow a.com,b.com\``)
   L.push(`// rewrites this line; EMBED_ORIGINS in .env adds more for every form (full origins, e.g. https://staging.example.com).`)
   L.push(originsLine)
   L.push('')
@@ -408,7 +408,7 @@ function embedTest({ path, plural, fields }) {
 // ---------------------------------------------------------------------------- add hook
 
 const HOOK_USAGE = `usage: crmrails add hook <source> --to <entity> [--assign first-admin|round-robin]
-  <source>: a short name (tilda, marquiz, google-forms); the URL is /api/hooks/<source>/<secret from .env>
+  <source>: a short name (typeform, webflow, google-forms); the URL is /api/hooks/<source>/<secret from .env>
   --to: the entity each delivery creates (made by crmrails add entity)
   fields are mapped in imports/<source>.json, the format of crmrails import (crmrails help leads)`
 
@@ -435,7 +435,7 @@ export async function addHook(argv, { root = findRoot(), snapshot = true, migrat
   const opts = parseOptions(argv, ['to', 'assign'], HOOK_USAGE)
   const source = opts.positional[0]
   if (!source || !opts.to) throw new Error(HOOK_USAGE)
-  if (!/^[a-z][a-z0-9-]{0,40}$/.test(source)) throw new Error(`<source> "${source}": lowercase letters, digits and -, e.g. tilda`)
+  if (!/^[a-z][a-z0-9-]{0,40}$/.test(source)) throw new Error(`<source> "${source}": lowercase letters, digits and -, e.g. typeform`)
   const assign = opts.assign ?? 'round-robin'
   if (!['first-admin', 'round-robin'].includes(assign)) throw new Error('--assign is first-admin or round-robin')
   const config = loadConfig(root)

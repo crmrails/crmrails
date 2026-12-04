@@ -1,6 +1,6 @@
 // Incoming webhooks from form builders (recipe: bunx crmrails help leads). app/api/hook-<source>.ts, made by
 // crmrails add hook, does this for every delivery:
-//   if (!secretOk(c.req.param('secret'), process.env.HOOK_TILDA_SECRET)) throw new HTTPException(404, ...)
+//   if (!secretOk(c.req.param('secret'), process.env.HOOK_TYPEFORM_SECRET)) throw new HTTPException(404, ...)
 //   const { payload, raw } = await readPayload(c.req.raw)            — JSON, form-encoded or multipart
 //   receive({ config, entity: 'contacts', columns, payload, raw, ip }, (values, source) => { insert the row })
 // receive maps the body with "fields" of imports/<source>.json (the code crmrails import uses: _mapping.ts), stores a
@@ -41,7 +41,7 @@ export function secretOk(given: string | undefined, expected: string | undefined
   return timingSafeEqual(hash(given), hash(expected))
 }
 
-/** The body as an object: JSON, form-encoded (Tilda) or multipart. A repeated form key becomes a list. */
+/** The body as an object: JSON, form-encoded (a plain HTML form) or multipart. A repeated form key becomes a list. */
 export async function readPayload(req: Request): Promise<{ payload: Record<string, unknown>; raw: string }> {
   const bytes = await req.arrayBuffer()
   if (bytes.byteLength > MAX_BODY) throw new HTTPException(413, { message: 'delivery too large' })

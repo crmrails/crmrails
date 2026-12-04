@@ -3186,22 +3186,22 @@ async function leadsSection() {
   const wild = lcli('add', 'embed', 'contact-us', '--allow', '*.mysite.com')
   ok(wild.status !== 0 && wild.stderr.includes('no wildcards'), `add embed refuses a wildcard site (${wild.stderr.trim()})`)
   ok(lcli('add', 'embed', 'nope', '--allow', 'a.com').status !== 0, 'add embed refuses a form that does not exist')
-  const hook = lcli('add', 'hook', 'tilda', '--to', 'leads')
-  ok(hook.status === 0 && hook.stdout.includes('/api/hooks/tilda/') && existsSync(file('imports/tilda.json')) && /^HOOK_TILDA_SECRET=\S{20,}$/m.test(readFileSync(file('.env'), 'utf8')) && !hook.stdout.includes(readFileSync(file('.env'), 'utf8').match(/^HOOK_TILDA_SECRET=(\S+)$/m)[1]), `add hook writes the receiver, the mapping and a random secret in .env without printing it (${hook.stdout}${hook.stderr})`)
-  // The mapping a Tilda form sends: its variable names, tranid as the delivery id, its test ping skipped.
+  const hook = lcli('add', 'hook', 'webform', '--to', 'leads')
+  ok(hook.status === 0 && hook.stdout.includes('/api/hooks/webform/') && existsSync(file('imports/webform.json')) && /^HOOK_WEBFORM_SECRET=\S{20,}$/m.test(readFileSync(file('.env'), 'utf8')) && !hook.stdout.includes(readFileSync(file('.env'), 'utf8').match(/^HOOK_WEBFORM_SECRET=(\S+)$/m)[1]), `add hook writes the receiver, the mapping and a random secret in .env without printing it (${hook.stdout}${hook.stderr})`)
+  // The mapping a plain site form sends (form-encoded, as a WordPress or Webflow form posts): its field names, submission_id as the delivery id, its test ping skipped.
   writeFileSync(
-    file('imports/tilda.json'),
-    JSON.stringify({ source: 'tilda', hook: { secretEnv: 'HOOK_TILDA_SECRET', windowSec: 86400, skip: { test: 'test' } }, entities: { leads: { id: 'tranid', fields: { name: 'Name', email: { path: 'Email', transform: ['trim', 'lower'] }, phone: { path: 'Phone', transform: 'digits' }, city: 'City' } } } }, null, 2),
+    file('imports/webform.json'),
+    JSON.stringify({ source: 'webform', hook: { secretEnv: 'HOOK_WEBFORM_SECRET', windowSec: 86400, skip: { test: 'test' } }, entities: { leads: { id: 'submission_id', fields: { name: 'Name', email: { path: 'Email', transform: ['trim', 'lower'] }, phone: { path: 'Phone', transform: 'digits' }, city: 'City' } } } }, null, 2),
   )
-  edit(file('app/test/hook-tilda.test.ts'), '"name": `Test name ${n}`', 'Name: `Test name ${n}`, tranid: `${n}:${n}`')
+  edit(file('app/test/hook-webform.test.ts'), '"name": `Test name ${n}`', 'Name: `Test name ${n}`, submission_id: `${n}:${n}`')
   const green = checkOf()
-  ok(green.ok && green.probe.hooks?.includes('tilda') && green.tests.failed === 0, `check is green: the probe called the webhook, the form, embed and hook tests pass (${brief(green)} ${JSON.stringify(green.tests)})`)
-  ok(lcli('import', 'leads', 'imports/tilda.json').stderr.includes('mapping of a webhook'), 'crmrails import says a webhook mapping is not something to import')
+  ok(green.ok && green.probe.hooks?.includes('webform') && green.tests.failed === 0, `check is green: the probe called the webhook, the form, embed and hook tests pass (${brief(green)} ${JSON.stringify(green.tests)})`)
+  ok(lcli('import', 'leads', 'imports/webform.json').stderr.includes('mapping of a webhook'), 'crmrails import says a webhook mapping is not something to import')
 
   // ---- over HTTP: two managers, round-robin, the real server ----
   const port = await freePort()
   const secret = 'smoke-secret-0123456789abcdef'
-  await startServer({ HOOK_TILDA_SECRET: secret, FORM_ASSIGN: 'round-robin', EMBED_ORIGINS: '' }, { cwd: lapp, port })
+  await startServer({ HOOK_WEBFORM_SECRET: secret, FORM_ASSIGN: 'round-robin', EMBED_ORIGINS: '' }, { cwd: lapp, port })
   try {
     const adm = session(port)
     const m1 = session(port)
@@ -3226,29 +3226,29 @@ async function leadsSection() {
     let all = rows()
     ok(all.length === 1 && all[0].name === 'From the site' && all[0].via === 'embed:contact-us' && all[0].utmSource === 'google' && all[0].utmCampaign === 'spring', `the lead from the other site is stored once, with its UTM (${JSON.stringify(all)})`)
 
-    const tilda = (fields, s = secret) => fetch(`${url}/hooks/tilda/${s}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() })
-    const delivery = { Name: 'Ivan Petrov', Email: ' Ivan@Example.COM ', Phone: '+7 (900) 123-45-67', City: 'Kazan', tranid: '5551:1001', formid: 'form100', utm_source: 'yandex', utm_medium: 'cpc', utm_campaign: 'autumn' }
-    const first = await tilda(delivery)
+    const webform = (fields, s = secret) => fetch(`${url}/hooks/webform/${s}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() })
+    const delivery = { Name: 'Ivan Petrov', Email: ' Ivan@Example.COM ', Phone: '+1 (415) 555-0123', City: 'Austin', submission_id: '5551:1001', formid: 'form100', utm_source: 'bing', utm_medium: 'cpc', utm_campaign: 'autumn' }
+    const first = await webform(delivery)
     const firstBody = await first.text()
-    const again = await tilda(delivery)
-    const retried = await tilda({ ...delivery, Phone: '+7 900 123 45 67' })
+    const again = await webform(delivery)
+    const retried = await webform({ ...delivery, Phone: '+1 415 555 0123' })
     all = rows()
     const ivan = all.filter((r) => r.name === 'Ivan Petrov')
-    ok(first.status === 200 && firstBody === '{"ok":true}' && again.status === 200 && retried.status === 200 && ivan.length === 1, `a Tilda-style form-encoded delivery becomes one lead; the same tranid again is stored once (${first.status} ${firstBody} ${again.status} ${retried.status}; ${ivan.length} rows)`)
+    ok(first.status === 200 && firstBody === '{"ok":true}' && again.status === 200 && retried.status === 200 && ivan.length === 1, `a form-encoded delivery becomes one lead; the same submission_id again is stored once (${first.status} ${firstBody} ${again.status} ${retried.status}; ${ivan.length} rows)`)
     const stored = sqlite(db, "(db) => db.query(\"SELECT email, phone, city FROM leads WHERE name = 'Ivan Petrov'\").get()")
-    ok(stored.email === 'ivan@example.com' && stored.phone === '+79001234567' && stored.city === 'Kazan' && ivan[0].via === 'hook:tilda' && ivan[0].utmSource === 'yandex' && ivan[0].utmCampaign === 'autumn', `fields are mapped by the import engine (trim, lower, digits) and UTM is kept (${JSON.stringify({ ...stored, ...ivan[0] })})`)
+    ok(stored.email === 'ivan@example.com' && stored.phone === '+14155550123' && stored.city === 'Austin' && ivan[0].via === 'hook:webform' && ivan[0].utmSource === 'bing' && ivan[0].utmCampaign === 'autumn', `fields are mapped by the import engine (trim, lower, digits) and UTM is kept (${JSON.stringify({ ...stored, ...ivan[0] })})`)
     const noId = { Name: 'No Id', Phone: '1' }
-    const plain = [await tilda(noId), await tilda(noId)]
+    const plain = [await webform(noId), await webform(noId)]
     ok(plain.every((r) => r.status === 200) && rows().filter((r) => r.name === 'No Id').length === 1, 'without a delivery id, the same body twice is stored once')
-    const ping = await tilda({ test: 'test' })
+    const ping = await webform({ test: 'test' })
     ok(ping.status === 200 && rows().length === all.length + 1, 'the builder\'s test ping is answered and stores nothing')
-    ok((await tilda(delivery, 'wrong-secret-0123456789')).status === 404 && (await fetch(`${url}/hooks/tilda`, { method: 'POST' })).status === 404, 'a wrong secret, or none, gets 404')
-    const json = await fetch(`${url}/hooks/tilda/${secret}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ Name: 'Json Lead', tranid: 'j-1' }) })
-    const broken = await tilda({ Phone: '5', tranid: 'x-1' })
+    ok((await webform(delivery, 'wrong-secret-0123456789')).status === 404 && (await fetch(`${url}/hooks/webform`, { method: 'POST' })).status === 404, 'a wrong secret, or none, gets 404')
+    const json = await fetch(`${url}/hooks/webform/${secret}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ Name: 'Json Lead', submission_id: 'j-1' }) })
+    const broken = await webform({ Phone: '5', submission_id: 'x-1' })
     ok(json.status === 200 && broken.status === 400 && (await broken.text()).includes('name'), `a JSON delivery works too; one without the required name is refused with the reason (${json.status} ${broken.status})`)
 
     // Round-robin: the next leads alternate between the two managers.
-    for (let i = 0; i < 4; i++) await tilda({ Name: `RR ${i}`, tranid: `rr-${i}` })
+    for (let i = 0; i < 4; i++) await webform({ Name: `RR ${i}`, submission_id: `rr-${i}` })
     const ids = sqlite(db, "(db) => db.query(\"SELECT u.email AS email, count(*) AS n FROM leads l JOIN users u ON u.id = l.owner_id GROUP BY u.email\").all()")
     const per = Object.fromEntries(ids.map((r) => [r.email, r.n]))
     ok(per['m1@leads.test'] > 0 && per['m2@leads.test'] > 0 && Math.abs(per['m1@leads.test'] - per['m2@leads.test']) <= 1 && !per['admin@leads.test'], `FORM_ASSIGN=round-robin spreads leads across the two managers (${JSON.stringify(per)})`)
@@ -3262,22 +3262,22 @@ async function leadsSection() {
     const ownerEmail = sqlite(db, `(db) => db.query('SELECT email FROM users WHERE id = ${mine.ownerId}').get().email`)
     const [owner, other] = ownerEmail === 'm1@leads.test' ? [m1, m2] : [m2, m1]
     const src = await owner('GET', `/lead-sources/leads/${mine.id}`)
-    ok(src.status === 200 && src.body.source?.utmSource === 'yandex' && (await other('GET', `/lead-sources/leads/${mine.id}`)).status === 404, `the lead's owner reads its source; the other manager gets 404 (${JSON.stringify(src.body)})`)
+    ok(src.status === 200 && src.body.source?.utmSource === 'bing' && (await other('GET', `/lead-sources/leads/${mine.id}`)).status === 404, `the lead's owner reads its source; the other manager gets 404 (${JSON.stringify(src.body)})`)
   } finally {
     await stopServer()
   }
 
   // ---- each rule broken on purpose: check names it ----
-  const hookFile = 'app/api/hook-tilda.ts'
+  const hookFile = 'app/api/hook-webform.ts'
   const embedFile = 'app/api/embed-contact-us.ts'
   const breaks = [
-    ['a receiver that does not check the secret', [[hookFile, "  if (!secretOk(c.req.param('secret'), process.env.HOOK_TILDA_SECRET)) throw new HTTPException(404, { message: 'not found' })\n", '  void secretOk\n  void HTTPException\n']], 'hooks', 'without the right secret'],
+    ['a receiver that does not check the secret', [[hookFile, "  if (!secretOk(c.req.param('secret'), process.env.HOOK_WEBFORM_SECRET)) throw new HTTPException(404, { message: 'not found' })\n", '  void secretOk\n  void HTTPException\n']], 'hooks', 'without the right secret'],
     ['a receiver without a rate limit', [[hookFile, "rateLimit({ max: 60, windowSec: 60 }), async", 'async']], 'hooks', 'never refused with 429'],
     ['a receiver that answers with rows', [[hookFile, '  return c.json({ ok: true })', '  return c.json({ ok: true, rows: db.select().from(leads).all() })']], 'hooks', 'the sender must read nothing back'],
     ['a secret that is not in the URL', [[hookFile, ".post('/:secret',", ".post('/',"], [hookFile, "c.req.param('secret')", "c.req.query('secret')"]], 'hooks', 'the secret is not in the URL'],
     ['a wildcard in the list of sites', [[embedFile, "export const ORIGINS = ['https://mysite.com', 'https://www.mysite.com', 'http://localhost:5500']", "export const ORIGINS = ['*']"]], 'cors', 'no wildcards'],
     ['cors() open to every site', [[embedFile, "  .use('*', cors({ origin: (origin, c) => allowedOrigin(origin, ORIGINS, c.req.url), allowMethods: ['POST'], maxAge: 600 }))", "  .use('*', cors())"]], 'cors', 'CORS lets every site post here'],
-    ['a webhook mapping with a baseUrl', [['imports/tilda.json', '"source": "tilda",', '"source": "tilda",\n  "baseUrl": "https://api.example.com",']], 'imports', 'no "baseUrl" or "file"'],
+    ['a webhook mapping with a baseUrl', [['imports/webform.json', '"source": "webform",', '"source": "webform",\n  "baseUrl": "https://api.example.com",']], 'imports', 'no "baseUrl" or "file"'],
   ]
   for (const [what, edits, check, words] of breaks) {
     const saved = edits.map(([rel, from, to]) => [rel, edit(file(rel), from, to)])
