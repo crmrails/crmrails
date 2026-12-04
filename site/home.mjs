@@ -236,7 +236,7 @@ The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated o
 
 ## Not built yet, and next
 
-Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
+Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: notifications by Telegram and SMS, then personal data tools (GDPR export and erase, encrypted backups). The full list: [Roadmap](${c.ORIGIN}/roadmap).
 
 ## FAQ
 
@@ -365,7 +365,7 @@ ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</s
 
 <section class="s band" id="not-built-yet-and-next"><div class="wrap">
 <h2>Not built yet, and next</h2>
-<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
+<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: notifications by Telegram and SMS, then personal data tools (GDPR export and erase, encrypted backups). The full list: <a href="/roadmap">Roadmap</a>.</p>
 </div></section>
 
 <section class="s faq" id="faq"><div class="wrap narrow">

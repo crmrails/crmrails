@@ -373,7 +373,7 @@ The browser calls the API through Hono's typed client, and `check` runs the Type
 
 ## Roadmap
 
-From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). In progress for 0.6.0: deploy for beginners (a Dockerfile in every app, `ship fly`, backups to S3-compatible storage, servers from a Hetzner or DigitalOcean token; item 22). Next: data modeling (many-to-many links, `add field`, record labels; item 11).
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). Done for 0.6.0 (unreleased): deploy for beginners (a Dockerfile in every app, `ship fly`, backups to S3-compatible storage, servers from a Hetzner or DigitalOcean token; item 22; not yet run against the real services). Next: notifications beyond e-mail (Telegram, SMS; item 25), then personal data tools (GDPR export and erase, encrypted backups; item 26), then data modeling (item 11).
 
 ## License
 
