@@ -2,14 +2,12 @@
 
 **The web-app framework built for AI coding agents.**
 
-Business apps with an admin panel (CRMs, booking, inventory, client and dealer portals, internal tools), assembled from generators. `crmrails check` calls every route as another manager, another role, another account and a signed-out visitor, and answers with one line of JSON: each error names the check, the file and (usually) the line, and the fix. `crmrails ship` deploys to your own server and goes back to the previous release when the new one fails its health check.
+Business apps with an admin panel (CRMs, booking, inventory, client and dealer portals, internal tools), assembled from generators. `crmrails check` calls every route as another manager, another role, another account and a signed-out visitor, and answers with one line of JSON: each error names the check, usually the file and line, and access or test errors carry the fix (type errors carry the compiler's message). `crmrails ship` deploys to your own server and goes back to the previous release when the new one fails its health check.
 
 ```bash
 npx crmrails create my-app      # or: bunx crmrails create my-app   (requires Bun: https://bun.sh)
 cd my-app && bun run dev        # http://localhost:3000, the first account you create is the admin
 ```
-
-> **Not on npm yet.** The package will be published as `crmrails`; until the first release is out, `npm view crmrails` answers 404 and the commands above fail. Meanwhile clone https://github.com/crmrails/crmrails and run `node <path-to-checkout>/bin/crmrails.mjs create my-app`. The new app links that checkout as its `crmrails` devDependency, so `bunx crmrails …` works inside it.
 
 An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page and a UI kit. Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite, React 19, Zod) and is yours to edit.
 
@@ -72,7 +70,7 @@ Requires [Bun](https://bun.sh) (`npm i -g bun`) to run the app, Node 20+ for the
 
 1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|crm|deploy|files|import|jobs|leads|lists|owners|public|reports|roles|signin|tenants|tests|totals`.
 2. Build with generators; each prints the routes, pages and files it wrote, and most say where business rules go.
-3. After every change: `bunx crmrails check`, then fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`.
+3. After every change: `bunx crmrails check`, then fix each item in `errors` (`file`, `line`, and `fix` or the compiler's `message`) until `"ok":true`.
 4. Before finishing: `bunx crmrails try`, then fix each `✗` until `all passed`. Do not start the server and curl it by hand; `try` does that.
 5. `bun run dev` is for the person to look at the app.
 6. Ask the person, in plain words, before: a migration that deletes data (`crmrails db --allow-data-loss`), `ship rollback --data`, `import --save-tokens`, or making customer data visible to the whole team or to visitors.
@@ -142,7 +140,7 @@ What was proved: `check` → 62 routes probed, 69 tests passed; `try` → for co
  ... three generated tests failed as well (66 passed, 3 failed) ]}
 ```
 
-One line of JSON, a file, a line and a fix: an agent can act on it without reading the framework. With the line restored, `check` is `"ok":true` again.
+One line of JSON, a file, a line and a fix for each access error: an agent can act on it without reading the framework. With the line restored, `check` is `"ok":true` again.
 
 ### 3. "An inventory app: stock in and out, stock can never go negative"
 
@@ -157,7 +155,7 @@ bunx crmrails add print items --template receipt --lines moves
 bunx crmrails check && bunx crmrails try
 ```
 
-`moves` is add-only (no edit or delete); `--kind in,out` makes `in` add and `out` subtract. `stock` is one SQL expression, shown on the list and record pages. A move that would take it below zero answers 409 `stock cannot go below 0` and is undone in the same transaction; a generated test checks exactly that. The report has a period filter, a chart and a table view; the storekeeper role gets 403 on everything it was not given. Moving off Zoho Inventory: `bunx crmrails import --init zoho-inventory` (items and opening stock; untested against a live account).
+`moves` is add-only (no edit or delete); `--kind in,out` makes `in` add and `out` subtract. `stock` is one SQL expression, shown on the list and record pages. A move that would take it below zero answers 409 `stock cannot go below 0` and is undone in the same transaction; a generated test checks exactly that. The report has a period filter, a chart and a table view; the storekeeper role gets 403 on everything it was not given. Moving off Zoho Inventory: `bunx crmrails import --init zoho-inventory` (items, clients, opening stock and opening receivables; untested against a live account).
 
 What was proved: `check` → `"ok":true`, 32 routes probed, 26 tests passed, the report and the `storekeeper` role probed; `try` → `moves: A adds, lists (a page, a search by note), reads (PATCH and DELETE refused)`, `role storekeeper: signs in; reads items but its writes there get 403`, `report stockOut: the admin, A and B get { rows, total }` … `all passed`.
 
@@ -194,14 +192,14 @@ On this app `check` probed 40 routes and passed 29 tests. The job runs once per 
 
 ## Generators
 
-One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. Most write a table, API, pages, a migration and a test; `add external` only adds columns and a migration, `add report` and `add print` add no table, `add embed` writes an API file that serves the script and the frame with its CORS allowlist, plus a test.
+One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. `add entity`, `add booking`, `add accounts`, `add tasks`, `add views` and `add comments` write tables, API, pages, a migration and tests; `add external` only adds columns and a migration; `add total`, `add report`, `add print`, `add bulk`, `add role`, `add embed` and `add hook` add no table of their own (code, pages or routes, and tests).
 
 | Command | What it builds |
 |---|---|
 | `add entity <plural> name:type[:required][:unique[:global]][:label=Text]… [--parent t] [--shared] [--ledger [--kind in,out]] [--kanban] [--flow a:b,c/b:c] [--owner-from <link>\|creator] [--assign] [--calendar <field>]` | Table + API with the owner filter and link checks + list page (search, filters, pages, CSV/Excel export) + record page + activity log + test + migration. Types: `text email int money date datetime bool enum:a,b status:a,b ref:<table> file` |
 | `add total <table>.<name> sum:<child>.<field> \| count:<child> [--where f=v] [--min n] [--max n]` | A computed value (stock, debt, invoice total); a bound checked in one transaction (409) |
 | `add booking <plural> --resource t [--service t] [--slot 30] [--hours …] [--days …] [--capacity n\|field] [--multi-day]` | Hours, days off, free slots, no double booking, seats, whole-day rentals, "anyone free", the client's cancel/move link, staff schedule, public booking page |
-| `add form <plural> [fields] --path <url> [--title …] [--also <plural>]` | Public page + rate-limited endpoint that creates a row (and a linked one); keeps UTM; the new row goes to the first admin, or by `LEAD_RULES` / round-robin, and its owner gets an e-mail |
+| `add form <plural> [fields] [--path <url>] [--title …] [--also <plural>]` | Public page + rate-limited endpoint that creates a row (and a linked one); keeps UTM; the new row goes to the first admin, or by `LEAD_RULES` / round-robin, and its owner gets an e-mail |
 | `add embed <form path> --allow site.com` | That form on WordPress, Webflow or any site: a script tag or an iframe, CORS allowlist |
 | `add hook <source> --to <entity>` | Incoming webhook (Typeform, Webflow forms, Google Forms, WordPress plugins, any JSON/form POST): secret URL, rate limit, repeats stored once, log for admins |
 | `add role <name> [--can t:read\|write[:all]]… [--sees t --by <field>]…` | A staff role with rights per table (403); its own, all, or assigned rows |
@@ -209,9 +207,9 @@ One command per step; then edit what they wrote. Each prints the routes and file
 | `add tasks --on <plural>[,…] [--remind 1h]` | Tasks with a due moment and an assignee, My tasks (overdue, today), a calendar, an e-mail reminder |
 | `add calendar <plural>.<date field>` | A month calendar of any entity with a date |
 | `add views <plural>…` / `add bulk <plural>…` / `add comments <plural>…` | Saved filters per person / change status, owner or delete ticked rows (all or none) / comments and change history on record pages |
-| `add report <name> --from t --group f[:day\|week\|month] (--sum f \| --count)` | Sums or counts by field or period: API with the owner filter, page with a chart, test |
+| `add report <name> --from t --group f[:day\|week\|month] (--sum f \| --count) [--where f=v] [--chart bar\|line]` | Sums or counts by field or period: API with the owner filter, page with a chart, test |
 | `add print <table> --template invoice\|work-order\|receipt [--lines <child>]` | One record as an HTML page for paper; PDF from the browser's print dialog |
-| `add reminder <table>.<date> --before 1d --to owner\|<field>` | An e-mail before a date, once per row and date |
+| `add reminder <table>.<date> --before 1d --to owner\|<field> [--when f=v] [--at 09:00]` | An e-mail before a date, once per row and date |
 | `add job <name> --every 15m\|1h\|1d\|1w\|1mo [--at 09:00] [--day n]` | Recurring work, once per scheduled moment (monthly on a fixed day with `1mo --day 1`); you write what it does |
 | `add external <table>…` + `import <table> <file\|imports/x.json>` | Upsert from CSV/XLSX/JSON or a REST API described in JSON (pagination, OAuth2 refresh, owner per row, opening balances, comments); resumable; `--dry-run`; snapshot first |
 | `add tenants` | Organizations, in an app that has no entities yet (or `create --tenants`) |
@@ -289,7 +287,7 @@ Things an agent might assume exist, but do not:
 - **Booking**: no buffers between visits, no resource groups, no cancellation cut-off, no prices or payment on the public page, no e-mail to staff about a new booking; "anyone free" takes the first free resource, not the least busy.
 - **`--tenants` apps**: `add booking`, `add accounts`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
 - **Import**: the HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk configs were written from public API docs and **not tested against live accounts**. No ready configs for Salesforce, Zoho CRM, Calendly or Freshdesk (the same JSON format can describe them). No GraphQL APIs. Imported rows skip API rules (stock floors included) and the activity log; rows deleted in the source stay.
-- **Webhook and embed examples** (Typeform, Webflow, Google Forms, WordPress) are text in `crmrails help leads`, not tested against live accounts. Forms with a pick list cannot be embedded yet.
+- **Webhook and embed examples** (Typeform, Webflow, Google Forms, WordPress) are text in `crmrails help leads`, not tested against live accounts. Forms with a link to another record (a `ref` field) cannot be embedded yet; choice lists can.
 - **Scale**: SQLite on one server; a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.
 - **Interface languages**: English, and Russian with `create --lang ru`.
 - **Old hand-written packs** (`crm`, `portal`, `helpdesk`, `shop`) are frozen: kept, not developed. Do not start from them.
@@ -306,7 +304,7 @@ Generated code is copied into the app and belongs to it; upgrading the `crmrails
 
 **Self-test.** `node scripts/smoke.mjs` in this repository runs 716 checks (counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder with a forced failure and rollback, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
 
-**A cheap model can drive it.** Claude Haiku built a small CRM (clients and cars, two roles) and a warehouse (products, stock moves, stock total) with crmrails: 12 of 12 runs built a working app; an independent verifier started each app and found 5-6 of 5-6 features working and 0 security holes; typically 7-11 agent turns. On the warehouse task crmrails used fewer tokens than building from scratch; on the CRM task about the same. The run logs are not published in this repository.
+**A cheap model can drive it.** Claude Haiku built a small CRM (clients and cars, two roles) and a warehouse (products, stock moves, stock total) with crmrails: 12 of 12 runs built a working app; an independent verifier started each app and found 5-6 of 5-6 features working and 0 security holes; typically 7-11 agent turns. On the warehouse task crmrails used fewer tokens than building from scratch; on the CRM task about the same. Measured on 2026-12-03 on version `107f2a1` and the lead-forms branch; the verifier was another Claude model (Sonnet) that started each app and called it. The run logs are not published in this repository.
 
 **What AI judges picked.** Asked "what would you build this app from, if you build your own app", AI judges picked crmrails in 47.6% of votes on 35 typical mixed requests (100 of 210, 6 judges; earlier versions about 35%) and 87.4% on 35 niche business-tracking requests not used during development (153 of 175, 5 judges; earlier about 80%). About 17 of the mixed requests rightly went to ready products, the "use instead" table above. Caveats: measured on version `107f2a1`, before the deeper booking, the CRM tasks/calendar/views/bulk/comments and the lead-form generators; the judges were Claude models; they were told the package is published (it was not yet) and could read and run it; the mixed set was used during development. This measures what a model would choose, not whether a person's project succeeds.
 
