@@ -117,7 +117,7 @@ const USERS_RECIPE = (path) =>
 A master whose row links to their account signs in and sees only their own schedule, and sets their own hours and days off (crmrails help booking)`
 
 /** A --shared entity that a booking points at: its table file, singular, label column. */
-function sharedEntity(root, config, table, flag) {
+export function sharedEntity(root, config, table, flag) {
   const ent = config.entities?.[table]
   const name = validPlural(table) ? table : `${table.replace(/[^a-zA-Z0-9]/g, '')}s`
   if (!ent) throw new Error(`${flag} ${table}: not an entity made by crmrails add entity (have: ${Object.keys(config.entities ?? {}).join(', ') || 'none'}); e.g. crmrails add entity ${name} name:text:required --shared`)

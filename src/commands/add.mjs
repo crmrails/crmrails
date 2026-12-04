@@ -19,8 +19,8 @@ export function listPacks() {
 }
 
 export async function add(name, { frozen = false } = {}) {
-  if (!name) throw new Error('usage: crmrails add entity|form|total|view|catalog|booking|role|accounts|reminder|job|report|print|tasks|calendar|views|bulk|comments|embed|hook|external|tenants ...   (see crmrails help)')
-  if (!frozen) throw new Error(`"${name}" is not a generator. Generators: add entity, add form, add total, add view, add catalog, add booking, add role, add accounts, add reminder, add job, add report, add print, add tasks, add calendar, add views, add bulk, add comments, add embed, add hook, add external, add tenants. Frozen packs (old hand-written code) install only with --frozen`)
+  if (!name) throw new Error('usage: crmrails add entity|form|total|view|catalog|booking|classes|role|accounts|reminder|job|report|print|tasks|calendar|views|bulk|comments|embed|hook|external|tenants ...   (see crmrails help)')
+  if (!frozen) throw new Error(`"${name}" is not a generator. Generators: add entity, add form, add total, add view, add catalog, add booking, add classes, add role, add accounts, add reminder, add job, add report, add print, add tasks, add calendar, add views, add bulk, add comments, add embed, add hook, add external, add tenants. Frozen packs (old hand-written code) install only with --frozen`)
   const root = findRoot()
   if (loadConfig(root).tenants) throw new Error('frozen packs have no organizations (orgId); they cannot be added to an app made with --tenants')
   // Frozen packs bring their own activity log; it clashes with the one the generators wrote (two exports named activities).

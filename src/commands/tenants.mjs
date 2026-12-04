@@ -43,7 +43,8 @@ export async function addTenants() {
     console.log('this app has organizations already')
     return 0
   }
-  const entities = Object.keys(config.entities ?? {})
+  // Classes (crmrails add classes) need no entity, and their tables have no orgId either.
+  const entities = [...Object.keys(config.entities ?? {}), ...Object.keys(config.classes ?? {})]
   if (entities.length || config.packs.length) {
     throw new Error(
       `add tenants works on an app without entities or packs yet; this one has ${[...entities, ...config.packs].join(', ')}, whose tables and endpoints have no orgId. ` +

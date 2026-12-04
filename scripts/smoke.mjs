@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -149,6 +149,7 @@ try {
   if (runs('library')) await librarySection()
   if (runs('garden')) await gardenSection()
   if (runs('certificates')) await certificatesSection()
+  if (runs('classes')) await classesSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -3628,6 +3629,191 @@ async function certificatesSection() {
     await boss('PATCH', `/certificates/${made.Welding.id}`, { renewedOn: dayFrom(0) })
     ok(JSON.stringify(await names('/certificates/views/expired')) === '[]', 'a renewed certificate leaves the expired view')
     ok((await boss('GET', '/certificates?expiresOnBefore=soon')).status === 400, 'a date word the list does not know answers 400')
+  } finally {
+    await stopServer()
+  }
+}
+
+// ---- add classes: a yoga studio (12 places, weekly series, public schedule, a race for the last place, the waitlist, the cancel
+// link) and a dance academy (parent accounts, teachers who mark attendance for a whole class); the rules broken on purpose ----
+async function classesSection() {
+  const y = scratchApp('yoga')
+  ok(y.created, 'create an app for a yoga studio')
+  const help = spawnSync('node', [CLI, 'help', 'classes'], { encoding: 'utf8' })
+  const agents = readFileSync(y.file('AGENTS.md'), 'utf8')
+  ok(
+    help.status === 0 && ['add classes classes --capacity 12', 'IMMEDIATE transaction', 'teachesOnly', 'add reminder <singular>Enrollments.startsAt'].every((x) => help.stdout.includes(x)) && agents.includes('`add classes`') && agents.includes('crmrails help booking|classes') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES,
+    `crmrails help classes prints the recipe; AGENTS.md points to it in ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES})`,
+  )
+  const owned = y.run('add', 'entity', 'clients', 'name:text:required')
+  const refused = [
+    y.run('add', 'classes', 'classes', '--repeat', 'daily'),
+    y.run('add', 'classes', 'classes', '--teacher', 'clients'),
+    y.run('add', 'classes', 'classes', '--accounts', 'member'),
+    y.run('add', 'classes', 'classes', '--path', 'yoga'),
+    y.run('add', 'classes', 'classes', '--capacity', '0'),
+  ]
+  ok(
+    owned.status === 0 && refused.every((r) => r.status !== 0) && ['only weekly', 'must be --shared', 'make them first', 'add --public', 'places from 1'].every((x, i) => refused[i].stderr.includes(x)) && !existsSync(y.file('app/api/classes.ts')),
+    `add classes refuses a daily repeat, an owned teacher table, unknown accounts, --path without --public, 0 places (${refused.map((r) => r.stderr.trim().split('\n')[0]).join(' | ')})`,
+  )
+  const made = y.run('add', 'classes', 'classes', '--capacity', '12', '--teacher', 'ref:users', '--repeat', 'weekly', '--waitlist', '--public')
+  const reminder = y.run('add', 'reminder', 'classEnrollments.startsAt', '--before', '1d', '--to', 'email', '--when', 'status=enrolled')
+  const cfg = JSON.parse(readFileSync(y.file('crmrails.json'), 'utf8')).classes?.classes
+  const dbText = readFileSync(y.file('app/db/classes.ts'), 'utf8')
+  ok(
+    made.status === 0 &&
+      ['POST /api/schedule (5 per 10 min', 'PUT /api/classes/:id/attendance', '/#/schedule/spot/<token>', 'app/jobs/classSeriesAhead.ts', 'marked // crmrails:team-edit'].every((x) => made.stdout.includes(x)) &&
+      cfg?.enrollments === 'classEnrollments' && cfg.capacity === 12 && cfg.teacher === 'users' && cfg.waitlist === true && cfg.path === 'schedule' && cfg.series === 'classSeries' &&
+      dbText.startsWith('// crmrails:team-edit: classes, class_enrollments, class_series\n// crmrails:public-read: classes') &&
+      reminder.status === 0,
+    `add classes writes the yoga studio, records it in crmrails.json, marks the tables; add reminder takes the places table (${(made.stderr + reminder.stderr).trim()})`,
+  )
+  const noTenants = y.run('add', 'tenants')
+  ok(noTenants.status !== 0 && noTenants.stderr.includes('classes'), `add tenants refuses an app with classes (their tables have no orgId) (${noTenants.stderr.trim().slice(0, 160)})`)
+  const green = y.checkOf()
+  ok(green.ok && green.tests.failed === 0 && green.tests.passed >= 12 && green.probe?.classes?.includes('classes') && green.probe?.shared?.includes('class_enrollments'), `check is green: the generated tests pass, teachers and visitors are probed (${y.brief(green)} ${JSON.stringify(green.tests)})`)
+
+  // Break the rules on purpose.
+  const rules = y.file('app/api/_classes.ts')
+  const full = edit(rules, '      if (enrolledIn(tx, row.id) >= row.capacity) {', '      if (enrolledIn(tx, row.id) >= row.capacity + 1000) {')
+  const overbooked = y.checkOf()
+  ok(overbooked.errors.some((e) => e.check === 'tests' && e.file?.includes('classes.test.ts') && e.message.includes('race for the last place')), `without the count of places the race test fails the check (${y.brief(overbooked)})`)
+  writeFileSync(rules, full)
+  const testFile = y.file('app/test/classes.test.ts')
+  const tests = readFileSync(testFile, 'utf8')
+  rmSync(testFile)
+  edit(rules, '  return only ? inArray(classes.teacherId, only) : undefined', '  return only ? undefined : undefined')
+  const open = y.checkOf()
+  writeFileSync(rules, full)
+  ok(
+    ['GET /classes showed teacher B a class of teacher A', 'GET /classes/:id showed teacher B a class of teacher A and the people in it', 'PATCH /classes/:id let teacher B', 'POST /classes/:id/enrollments let teacher B'].every((m) => open.errors.some((e) => e.check === 'classes' && e.file === 'app/api/classes.ts' && e.message.includes(m))),
+    `a teacher filter left out is caught by the probe alone, tests removed (${y.brief(open)})`,
+  )
+  const pub = y.file('app/api/schedule.ts')
+  const pubText = edit(pub, "import { rateLimit } from './_guard'", "import { db } from '../db/client'\nimport { classEnrollments } from '../db/schema'\nimport { rateLimit } from './_guard'")
+  edit(pub, '    const rows = openClasses(from)', '    const rows = openClasses(from).map((r) => ({ ...r, people: db.select({ name: classEnrollments.name }).from(classEnrollments).all() }))')
+  const leaked = y.checkOf()
+  writeFileSync(pub, pubText)
+  writeFileSync(testFile, tests)
+  ok(leaked.errors.some((e) => e.check === 'classes' && e.file === 'app/api/schedule.ts' && e.message.includes('public GET /schedule showed a visitor the name')), `a public schedule that lists the people is caught by the probe alone (${y.brief(leaked)})`)
+  const tried = y.run('try')
+  ok(tried.status === 0 && tried.stdout.includes('✓ classes classes: two people race for the last place: one gets it, the other waits') && tried.stdout.trim().endsWith('all passed'), `try races two visitors for the last place, cancels by the link, marks attendance, keeps a teacher to their classes (${tried.stdout.trim().split('\n').filter((l) => l.includes('classes') || l.startsWith('✗')).join(' | ')})`)
+
+  // Over HTTP: a weekly Vinyasa class of 12, 11 places taken at the desk, two visitors race for the last one.
+  const port = await freePort()
+  await startServer({}, { cwd: y.dir, port })
+  try {
+    const admin = session(port)
+    const tina = session(port)
+    const desk = session(port)
+    ok((await admin('POST', '/auth/setup', { email: 'owner@yoga.test', password: 'secret123', name: 'Owner' })).status === 200, 'yoga: the first account')
+    for (const [who, email] of [
+      [tina, 'tina@yoga.test'],
+      [desk, 'dan@yoga.test'],
+    ]) {
+      await addPerson(admin, { email, name: email.split('@')[0], port })
+      await who('POST', '/auth/login', { email, password: 'secret123' })
+    }
+    const tinaId = (await tina('GET', '/auth/me')).body.user.id
+    const today = new Date().toISOString().slice(0, 10)
+    const weekday = ((new Date(Date.now() + 2 * 86400_000).getUTCDay() + 6) % 7) + 1
+    const series = await admin('POST', '/classes/series', { title: 'Vinyasa', weekday, time: '18:00', minutes: 60, teacherId: tinaId, from: today })
+    const schedule = async () => (await session(port)('GET', `/schedule?from=${today}`)).body
+    const first = (await schedule()).classes?.find((r) => r.title === 'Vinyasa')
+    ok(series.status === 200 && series.body.made >= 8 && series.body.capacity === 12 && first?.left === 12 && first.time === '18:00', `a weekly series makes 8+ weeks of Vinyasa at 18:00 with 12 places; the public schedule shows it (${JSON.stringify(series.body).slice(0, 160)} ${JSON.stringify(first)})`)
+    for (let i = 1; i <= 11; i++) await desk('POST', `/classes/${first.id}/enrollments`, { name: `Member ${i}`, email: `member-${i}@yoga.test` })
+    const ann = session(port)
+    const bob = session(port)
+    const race = await Promise.all([ann('POST', '/schedule', { classId: first.id, name: 'Ann Secret', email: 'ann@yoga.test' }), bob('POST', '/schedule', { classId: first.id, name: 'Bob Secret', email: 'bob@yoga.test' })])
+    const after = (await schedule()).classes.find((r) => r.id === first.id)
+    ok(race.every((r) => r.status === 200) && race.map((r) => r.body.status).sort().join() === 'enrolled,waitlist' && after.left === 0 && after.full === true && !JSON.stringify(await schedule()).includes('Secret'), `two visitors race for the last of 12 places: one gets it, the other is on the waitlist; the schedule shows it full and no names (${race.map((r) => JSON.stringify(r.body.status)).join(' ')})`)
+    ok((await ann('POST', '/schedule', { classId: first.id, name: 'Ann Again', email: 'ANN@yoga.test' })).status === 409, 'the same e-mail cannot take a second place in one class')
+    const winner = race.find((r) => r.body.status === 'enrolled')
+    const waiting = race.find((r) => r.body.status === 'waitlist')
+    const tokenOf = (r) => r.body.link.split('/').pop()
+    const cancelled = await session(port)('POST', `/schedule/spot/${tokenOf(winner)}/cancel`)
+    const movedUp = await session(port)('GET', `/schedule/spot/${tokenOf(waiting)}`)
+    ok(cancelled.status === 200 && cancelled.body.status === 'cancelled' && movedUp.body.status === 'enrolled' && (await session(port)('GET', '/schedule/spot/not-a-token')).status === 404, `the winner cancels by the private link; the one on the waitlist moves up (${JSON.stringify(movedUp.body)})`)
+    const lone = (await admin('POST', '/classes', { title: 'Workshop', startsAt: new Date(Date.now() + 3 * 86400_000).toISOString(), minutes: 120 })).body
+    const tinaSees = (await tina('GET', `/classes?from=${today}&to=${new Date(Date.now() + 6 * 86400_000).toISOString().slice(0, 10)}`)).body
+    const deskSees = (await desk('GET', `/classes?from=${today}&to=${new Date(Date.now() + 6 * 86400_000).toISOString().slice(0, 10)}`)).body
+    ok(tinaSees.mine?.[0] === tinaId && tinaSees.classes.every((r) => r.teacherId === tinaId) && !tinaSees.classes.some((r) => r.id === lone.id) && (await tina('GET', `/classes/${lone.id}`)).status === 404 && deskSees.classes.some((r) => r.id === lone.id), 'Tina, a teacher, sees only her classes; the front desk sees the workshop too')
+    const soon = (await admin('POST', '/classes', { title: 'Lunch flow', startsAt: new Date(Date.now() + 10 * 60_000).toISOString(), minutes: 45, teacherId: tinaId })).body
+    for (const n of [1, 2, 3]) await desk('POST', `/classes/${soon.id}/enrollments`, { name: `Lunch ${n}` })
+    const roster = (await tina('GET', `/classes/${soon.id}`)).body.people
+    const marked = await tina('PUT', `/classes/${soon.id}/attendance`, { marks: roster.map((p, i) => ({ id: p.id, attendance: i === 2 ? 'absent' : 'present' })) })
+    ok(marked.status === 200 && marked.body.people.map((p) => p.attendance).join() === 'present,present,absent', `the teacher marks attendance for the whole class at once (${JSON.stringify(marked.body).slice(0, 200)})`)
+  } finally {
+    await stopServer()
+  }
+
+  // A dance academy: teachers with sign-ins, dancers with parent accounts, lessons of 8 places.
+  const d = scratchApp('dance')
+  ok(d.created, 'create an app for a dance academy')
+  const steps = [
+    d.run('add', 'entity', 'teachers', 'name:text:required', 'user:ref:users', '--shared'),
+    d.run('add', 'entity', 'dancers', 'name:text:required'),
+    d.run('add', 'accounts', 'parent', '--record', 'dancers', '--reads', 'teachers'),
+    d.run('add', 'classes', 'lessons', '--capacity', '8', '--teacher', 'teachers', '--accounts', 'parent'),
+  ]
+  ok(steps.every((r) => r.status === 0) && steps[3].stdout.includes('GET POST /api/parent-lessons/lessonEnrollments'), `teachers, dancers, parent accounts and lessons (${steps.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const dGreen = d.checkOf()
+  ok(dGreen.ok && dGreen.tests.failed === 0 && dGreen.probe?.accounts?.includes('parent') && dGreen.probe?.classes?.includes('lessons') && !dGreen.warnings.some((w) => w.check === 'accounts'), `check is green: parents and teachers are probed (${d.brief(dGreen)} ${JSON.stringify(dGreen.warnings.map((w) => w.message))})`)
+  const accFile = d.file('app/api/parent-lessons.ts')
+  const accText = edit(accFile, ".where(and(eq(lessonEnrollments.id, Number(c.req.param('id'))), mine(c.get('account'), lessonEnrollments.dancerId)))", ".where(eq(lessonEnrollments.id, Number(c.req.param('id'))))")
+  const lessonTests = d.file('app/test/lessons.test.ts')
+  const lessonTestText = readFileSync(lessonTests, 'utf8')
+  rmSync(lessonTests)
+  const stolen = d.checkOf()
+  writeFileSync(accFile, accText)
+  writeFileSync(lessonTests, lessonTestText)
+  ok(stolen.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/parent-lessons.ts' && e.message.includes('POST /parent-lessons/lessonEnrollments/:id/cancel let parent B change a row of another parent')), `a parent who can cancel another family's place is caught by the probe alone (${d.brief(stolen)})`)
+  const dTried = d.run('try')
+  ok(dTried.status === 0 && dTried.stdout.includes('✓ classes lessons:') && dTried.stdout.includes('parent accounts take places for their own record') && dTried.stdout.trim().endsWith('all passed'), `try on the academy: the race, attendance by the teacher, parents kept to their own places (${dTried.stdout.trim().split('\n').filter((l) => l.includes('lessons') || l.startsWith('✗')).join(' | ')})`)
+
+  const dport = await freePort()
+  await startServer({}, { cwd: d.dir, port: dport })
+  try {
+    const admin = session(dport)
+    const tina = session(dport)
+    const olga = session(dport)
+    await admin('POST', '/auth/setup', { email: 'head@dance.test', password: 'secret123', name: 'Head' })
+    const teacherRows = []
+    for (const [who, email, name] of [
+      [tina, 'tina@dance.test', 'Tina'],
+      [olga, 'olga@dance.test', 'Olga'],
+    ]) {
+      await addPerson(admin, { email, name, port: dport })
+      await who('POST', '/auth/login', { email, password: 'secret123' })
+      const userId = (await who('GET', '/auth/me')).body.user.id
+      teacherRows.push((await admin('POST', '/teachers', { name, userId })).body)
+    }
+    const [tinaRow, olgaRow] = teacherRows
+    const parents = []
+    for (const name of ['Mia', 'Leo']) {
+      const dancer = (await admin('POST', '/dancers', { name })).body
+      const parent = session(dport)
+      const sent = await admin('POST', '/parent-access', { dancerId: dancer.id, email: `parent-of-${name.toLowerCase()}@dance.test`, name: `Parent of ${name}` })
+      await parent('POST', '/parent-auth/join', { token: sent.body.link.split('/').pop(), password: 'secret123' })
+      parents.push({ parent, dancer })
+    }
+    const [p1, p2] = parents
+    const lesson = (await admin('POST', '/lessons', { title: 'Ballet, level 1', startsAt: new Date(Date.now() + 10 * 60_000).toISOString(), minutes: 60, teacherId: tinaRow.id })).body
+    const seen = (await p1.parent('GET', '/parent-lessons/lessons')).body.lessons?.find((r) => r.id === lesson.id)
+    const mine = await p1.parent('POST', '/parent-lessons/lessonEnrollments', { lessonId: lesson.id, dancerId: p2.dancer.id })
+    const theirs = await p2.parent('POST', '/parent-lessons/lessonEnrollments', { lessonId: lesson.id })
+    const p2List = (await p2.parent('GET', '/parent-lessons/lessonEnrollments')).body.rows
+    ok(seen?.left === 8 && mine.status === 200 && theirs.status === 200 && p2List.length === 1 && p2List[0].id === theirs.body.id && (await p2.parent('POST', `/parent-lessons/lessonEnrollments/${mine.body.id}/cancel`)).status === 404, `two parents take places for their own dancers; one sees only their own and cannot cancel the other's (${JSON.stringify(p2List)})`)
+    const roster = await tina('GET', `/lessons/${lesson.id}`)
+    ok(roster.status === 200 && roster.body.people.map((p) => p.name).sort().join() === 'Leo,Mia' && roster.body.people.every((p) => p.dancerId !== null), `Tina sees her lesson with Mia and Leo, each tied to their dancer (${JSON.stringify(roster.body.people?.map((p) => [p.name, p.dancerId]))})`)
+    ok((await olga('GET', `/lessons/${lesson.id}`)).status === 404 && (await olga('PUT', `/lessons/${lesson.id}/attendance`, { marks: [{ id: mine.body.id, attendance: 'absent' }] })).status === 404, 'Olga, another teacher, neither sees the lesson nor marks its attendance')
+    const marks = roster.body.people.map((p) => ({ id: p.id, attendance: p.name === 'Mia' ? 'present' : 'absent' }))
+    const marked = await tina('PUT', `/lessons/${lesson.id}/attendance`, { marks })
+    ok(marked.status === 200 && marked.body.people.map((p) => `${p.name}:${p.attendance}`).sort().join() === 'Leo:absent,Mia:present', `Tina marks the whole lesson at once (${JSON.stringify(marked.body.people?.map((p) => p.attendance))})`)
+    const parentView = (await p1.parent('GET', '/parent-lessons/lessonEnrollments')).body.rows
+    ok(parentView.length === 1 && parentView[0].attendance === 'present' && !JSON.stringify(parentView).includes('Leo'), 'the parent of Mia sees her place and attendance, nothing of Leo')
+    ok(olgaRow.id !== tinaRow.id, 'two teachers in the academy')
   } finally {
     await stopServer()
   }
