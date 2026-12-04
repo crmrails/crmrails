@@ -19,7 +19,7 @@ On top of entities made by `add entity`; each command writes plain files and tes
 
 ## Links to rows the user may not see
 
-A row of yours can point at someone else's: a task given to you on its author's deal, a deal an admin moved to you whose contact stayed with its manager, an import. The API never lets you make such a link (`assertVisible`), but the row still exists, so every join to an owned table carries the filter too: `.leftJoin(contacts, and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId)))` gives `contactName: null` instead of the other manager's contact. `check` plants manager B's row linked to manager A's rows directly in the database and fails when a list, export or record of B shows A's fields.
+A row of yours can point at someone else's: a task given to you on its author's deal, a deal an admin moved to you whose contact stayed with its manager, an import. The API never lets you make such a link (`assertVisible`), but the row still exists, so every join to an owned table carries the filter too: `.leftJoin(contacts, and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId)))` gives `contactName: null` instead of the other manager's contact. `check` plants manager B's row linked to manager A's rows directly in the database and fails when a list, export or record of B shows A's fields. A required link (`.notNull()`: a ticket or an order of one customer) is by design: the row belongs to that customer's record, and whoever it is assigned to sees whom it is for.
 
 ## Calendar
 

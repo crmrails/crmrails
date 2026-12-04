@@ -1268,7 +1268,9 @@ async function main() {
       if (!parent || !canaryRows.includes(parent) || !('ownerId' in (orm.getTableColumns(ref.foreignTable) as Record<string, unknown>))) continue
       const key = Object.entries(cols).find(([, c]) => c === ref.columns[0])?.[0]
       const parentKey = Object.entries(orm.getTableColumns(ref.foreignTable) as Record<string, any>).find(([, c]) => c === ref.foreignColumns[0])?.[0]
-      if (!key || !parentKey) continue
+      // A required link makes the row part of the parent's record (a ticket, an order or a request of one customer): whoever
+      // it is assigned to works it and sees whom it is for. Only optional links (a deal's contact, a task's deal) are probed.
+      if (!key || !parentKey || cols[key].notNull) continue
       overrides[key] = parent[parentKey]
       links.push(`${exportNameOfTable(t)}.${key} → ${exportNameOfTable(ref.foreignTable)}`)
     }

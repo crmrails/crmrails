@@ -19,7 +19,8 @@
 
 - `crmrails import <table> file.csv --id Email` (or `--id email`): the id column is stored as the external id and, when it is named like a field, in that field too (the e-mail was left empty); the column is found in any case.
 - Kanban: the five lanes of the CRM deals board fit beside the sidebar at 1280px (lanes at least 176px instead of 200px; the fifth lane was cut off on the right); in a narrow lane the sum moves under the stage and its count; below that the board scrolls inside itself, never the page.
-- `crmrails check` probes joins: manager B's row linked to manager A's rows (a task given to B on A's deal, a deal an admin moved to B whose contact stayed with A) is planted in the database, and every staff GET route of B (lists, exports, records) fails the check when it shows A's fields. A `leftJoin(contacts, …)` without `visibleTo` in the deals list passed before. `crmrails help crm` says why every join carries the filter.
+- `crmrails check` probes joins: manager B's row linked to manager A's rows (a task given to B on A's deal, a deal an admin moved to B whose contact stayed with A) is planted in the database, and every staff GET route of B (lists, exports, records) fails the check when it shows A's fields. A `leftJoin(contacts, …)` without `visibleTo` in the deals list passed before. `crmrails help crm` says why every join carries the filter. Only optional links are probed: a required one (a ticket, an order or a portal request of one customer) belongs to that customer's record, and its assignee sees whom it is for.
+- The frozen CRM pack (`--with crm`) had the same leak: its contacts list, export and card joined companies, and its deals list joined contacts and companies, without the owner filter. Fixed in the pack; existing apps made with it keep their copy (add `visibleTo(c.get('user'), companies.ownerId)` to those joins by hand, or let `check` point at them).
 
 ## 0.5.0 — 2026-12-04
 

@@ -23,8 +23,8 @@ export const dealRoutes = new Hono<Env>()
     const rows = await db
       .select({ ...getTableColumns(deals), contactName: contacts.name, companyName: companies.name })
       .from(deals)
-      .leftJoin(contacts, eq(contacts.id, deals.contactId))
-      .leftJoin(companies, eq(companies.id, deals.companyId))
+      .leftJoin(contacts, and(eq(contacts.id, deals.contactId), visibleTo(c.get('user'), contacts.ownerId)))
+      .leftJoin(companies, and(eq(companies.id, deals.companyId), visibleTo(c.get('user'), companies.ownerId)))
       .where(
         and(
           visibleTo(c.get('user'), deals.ownerId),
