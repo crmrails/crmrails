@@ -463,6 +463,7 @@ export async function check({ pretty = false } = {}) {
       if (p.accounts?.length) parts.push(`${p.accounts.join(', ')} accounts kept apart from each other and from staff`)
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
       if (p.uploads?.length) parts.push(`files planted in ${p.uploads.join(', ')} and not sent to whoever may not see the row`)
+      if (p.reports?.length) parts.push(`reports compared for manager B before and after manager A adds rows: ${p.reports.join(', ')}`)
       console.log(`  probe: ${parts.join('; ')}`)
     }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)

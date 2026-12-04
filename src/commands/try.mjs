@@ -692,6 +692,60 @@ export async function tryApp({ root = findRoot() } = {}) {
       report(name, problems, 'the admin sets hours (a manager gets 403); two visitors race for one slot: 200 and 409; free times carry no names or phones; staff see the booking and cancel it, the time is free again; signed-out 401')
     }
 
+    // ---- exports, reports and print forms (crmrails add report / add print) ----
+    {
+      const problems = []
+      let files = 0
+      for (const [plural] of Object.entries(entities).filter(([p]) => rowsOfA.has(p))) {
+        for (const format of ['csv', 'xlsx']) {
+          const res = await A('GET', `/${plural}/export?format=${format}`)
+          files++
+          if (!want(problems, res, 200)) continue
+          if (format === 'csv' && !String(res.body).includes(String(rowsOfA.get(plural).id))) problems.push(`${shown(res)}: A's row ${rowsOfA.get(plural).id} is not in the file`)
+          if (format === 'xlsx' && !String(res.body).startsWith('PK')) problems.push(`${shown(res)}: not an .xlsx file`)
+        }
+        want(problems, await anon('GET', `/${plural}/export`), 401)
+      }
+      if (files) report('exports', problems, `${files / 2} lists as CSV and Excel hold A's rows; signed-out 401`)
+    }
+    for (const [name, rep] of Object.entries(config.reports ?? {})) {
+      const problems = []
+      const url = `/reports/${name}`
+      const totals = {}
+      for (const [who, as] of [
+        ['admin', admin],
+        ['A', A],
+        ['B', B],
+      ]) {
+        const res = await as('GET', url)
+        if (want(problems, res, 200) && (!Array.isArray(res.body?.rows) || typeof res.body?.total !== 'number')) problems.push(`${shown(res)}: expected { rows, total }`)
+        totals[who] = res.body?.total
+      }
+      // Counting owned rows: a manager never gets more than the admin, who sees every row.
+      const countsOwned = rep.count && columns[rep.from]?.some((c) => c.key === 'ownerId')
+      if (countsOwned && (totals.A > totals.admin || totals.B > totals.admin)) problems.push(`GET /api${url}: a manager counts more rows (${totals.A}, ${totals.B}) than the admin (${totals.admin})`)
+      want(problems, await A('GET', `${url}?from=2000-01-01&to=2000-12-31`), 200)
+      want(problems, await A('GET', `${url}?from=not-a-day`), 400)
+      want(problems, await anon('GET', url), 401)
+      report(`report ${name}`, problems, `the admin, A and B get { rows, total }${countsOwned ? ' (a manager never counts more than the admin)' : ''}; a period answers, a bad day 400; signed-out 401`)
+    }
+    for (const [key, pr] of Object.entries(config.prints ?? {})) {
+      const problems = []
+      const row = rowsOfA.get(pr.table)
+      if (!row) {
+        report(`print ${key}`, [], '', `there is no row of ${pr.table} from above`)
+        continue
+      }
+      const url = `/print/${pr.table}/${pr.template}/${row.id}`
+      const page = await A('GET', url)
+      if (want(problems, page, 200) && !/<html[\s\S]*@media print/.test(String(page.body))) problems.push(`${shown(page)}: not an HTML page with print styles`)
+      const owned = columns[pr.table]?.some((c) => c.key === 'ownerId')
+      want(problems, await B('GET', url), owned ? 404 : 200)
+      if (X) want(problems, await X('GET', url), 404)
+      want(problems, await anon('GET', url), 401)
+      report(`print ${key}`, problems, `A's row prints as HTML for paper${owned ? '; B gets 404' : ''}${X ? "; another organization's admin 404" : ''}; signed-out 401`)
+    }
+
     // ---- pages ----
     {
       const problems = []

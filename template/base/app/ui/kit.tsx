@@ -281,3 +281,143 @@ export function FileField({ files, href, accept, onUpload, onRemove, error }: { 
     </div>
   )
 }
+
+/**
+ * A download link for a list's export, with the filters the list shows:
+ * <a className="btn btn-ghost" href={exportLink('/api/cars/export', filterQuery, 'xlsx')}>{t('Excel')}</a>
+ */
+export function exportLink(path: string, query: Record<string, string | undefined>, format: 'csv' | 'xlsx') {
+  const params = new URLSearchParams()
+  for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '') params.set(k, v)
+  params.set('format', format)
+  return `${path}?${params}`
+}
+
+/** A day as the date inputs and report APIs take it: 2026-05-01, in the viewer's time zone. */
+export function dayOf(d: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** Ready-made periods for a report's from/to filter: this month, last month, this year, all time. */
+export function periodPresets() {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = now.getMonth()
+  return [
+    { label: t('This month'), from: dayOf(new Date(y, m, 1)), to: dayOf(new Date(y, m + 1, 0)) },
+    { label: t('Last month'), from: dayOf(new Date(y, m - 1, 1)), to: dayOf(new Date(y, m, 0)) },
+    { label: t('This year'), from: dayOf(new Date(y, 0, 1)), to: dayOf(new Date(y, 11, 31)) },
+    { label: t('All time'), from: '', to: '' },
+  ]
+}
+
+/** A report period key as people read it: '2026-05' → 'May 2026'; a day or a week's Monday '2026-05-04' → 'May 4, 2026'. */
+export function periodLabel(key: string, unit: 'day' | 'week' | 'month') {
+  if (!key) return '—'
+  if (unit === 'month') return new Date(`${key}-01T00:00:00Z`).toLocaleDateString(LOCALE, { month: 'short', year: 'numeric', timeZone: 'UTC' })
+  return new Date(`${key}T00:00:00Z`).toLocaleDateString(LOCALE, { dateStyle: 'medium', timeZone: 'UTC' })
+}
+
+/** 1, 2 or 5 times a power of ten, at least x: the step between gridlines. */
+function niceStep(x: number) {
+  const pow = 10 ** Math.floor(Math.log10(x))
+  const f = x / pow
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * pow
+}
+
+/**
+ * A bar or line chart of one number per row, drawn as SVG (no chart library); its "Table" tab shows the same numbers.
+ *   <Chart rows={report.data?.rows} kind="line" name={(r) => periodLabel(r.key, 'month')} format={money} nameTitle={t('Month')} valueTitle={t('Amount')} />
+ * Bars start at zero. Hover a bar, or anywhere above a point, for its name and value.
+ */
+export function Chart<T extends { key: string; value: number }>({
+  rows,
+  kind = 'bar',
+  name,
+  format = (v) => v.toLocaleString(LOCALE),
+  nameTitle,
+  valueTitle,
+}: {
+  rows: T[] | undefined
+  kind?: 'bar' | 'line'
+  name: (row: T) => string
+  format?: (value: number) => string
+  nameTitle: string
+  valueTitle: string
+}) {
+  const [hover, setHover] = useState<number | null>(null)
+  if (!rows) return <p className="muted">{t('Loading…')}</p>
+  if (!rows.length) return <p className="muted">{t('Nothing here yet')}</p>
+  const [W, H, L, R, T, B] = [640, 220, 72, 12, 10, 26]
+  const values = rows.map((r) => r.value)
+  const step = niceStep((Math.max(0, ...values) - Math.min(0, ...values) || 1) / 4)
+  const lo = Math.floor(Math.min(0, ...values) / step) * step
+  const hi = Math.max(Math.ceil(Math.max(0, ...values) / step) * step, lo + step)
+  const ticks: number[] = []
+  for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Math.round(v / step) * step)
+  const y = (v: number) => T + ((H - T - B) * (hi - v)) / (hi - lo)
+  const band = (W - L - R) / rows.length
+  const x = (i: number) => L + band * (i + 0.5)
+  const every = Math.ceil(rows.length / 8)
+  const short = (s: string) => (s.length > 14 ? s.slice(0, 13) + '…' : s)
+  // A bar with its data end rounded (4px), its base square on the zero line.
+  const bar = (i: number, v: number) => {
+    const w = Math.max(1, Math.min(24, band - 2))
+    const x0 = x(i) - w / 2
+    const [base, end] = [y(0), y(v)]
+    const r = Math.min(4, w / 2, Math.abs(base - end))
+    const dir = end < base ? 1 : -1
+    return `M${x0},${base}V${end + dir * r}Q${x0},${end} ${x0 + r},${end}H${x0 + w - r}Q${x0 + w},${end} ${x0 + w},${end + dir * r}V${base}Z`
+  }
+  const h = hover === null ? null : rows[hover]
+  const chart = (
+    <div className="chart" onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${valueTitle} / ${nameTitle}`}>
+        {ticks.map((v) => (
+          <g key={v}>
+            <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className={v === 0 ? 'chart-zero' : 'chart-grid'} />
+            <text x={L - 8} y={y(v)} dy="0.32em" textAnchor="end" className="chart-axis">
+              {format(v)}
+            </text>
+          </g>
+        ))}
+        {rows.map((r, i) =>
+          i % every === 0 ? (
+            <text key={r.key} x={x(i)} y={H - 8} textAnchor="middle" className="chart-axis">
+              {short(name(r))}
+            </text>
+          ) : null,
+        )}
+        {kind === 'bar' ? (
+          rows.map((r, i) => <path key={r.key} d={bar(i, r.value)} className="chart-mark" opacity={hover === null || hover === i ? 1 : 0.55} />)
+        ) : (
+          <>
+            {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} className="chart-cross" />}
+            <path d={rows.map((r, i) => `${i ? 'L' : 'M'}${x(i)},${y(r.value)}`).join('')} className="chart-line" />
+            {rows.map((r, i) => (hover === i || rows.length === 1 ? <circle key={r.key} cx={x(i)} cy={y(r.value)} r={4} className="chart-point" /> : null))}
+          </>
+        )}
+        {/* Hit areas: the whole column, wider than the mark. */}
+        {rows.map((r, i) => (
+          <rect key={r.key} x={L + band * i} y={T} width={band} height={H - T - B} fill="transparent" onMouseEnter={() => setHover(i)} />
+        ))}
+      </svg>
+      {h && hover !== null && (
+        <div className="chart-tip" style={{ left: `${(x(hover) / W) * 100}%`, top: `${(Math.min(y(h.value), y(0)) / H) * 100}%` }}>
+          <div className="muted">{name(h)}</div>
+          <strong>{format(h.value)}</strong>
+        </div>
+      )}
+    </div>
+  )
+  const table = <Table rows={rows.map((r) => ({ ...r, id: r.key || '—' }))} columns={[{ key: 'name', title: nameTitle, render: (r) => name(r) }, { key: 'value', title: valueTitle, render: (r) => format(r.value) }]} />
+  return (
+    <Tabs
+      tabs={[
+        { key: 'chart', title: t('Chart'), content: chart },
+        { key: 'table', title: t('Table'), content: table },
+      ]}
+    />
+  )
+}

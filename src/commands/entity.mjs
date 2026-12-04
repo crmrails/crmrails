@@ -10,6 +10,7 @@ import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
+import { ensureKitParts, ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 
 const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--kind in,out] [--signed a,b]] [--external]
                                     [--kanban] [--flow a:b,c/b:c] [--owner-from <field>|creator] [--singular <name>] [--title <label>] [--singular-title <label>]
@@ -401,6 +402,27 @@ export function zodOf(f) {
   return `${base}.nullable().optional()`
 }
 
+/** The columns of GET /export: what the list shows, money in units (not cents), names of linked records. */
+function exportColumns(e) {
+  const col = (title, value, kind = null) => `{ title: ${title}, value: (r) => ${value}${kind ? `, kind: '${kind}'` : ''} }`
+  const out = [col(`t('ID')`, 'r.id')]
+  const link = (L) => (L.label ? `r.${L.alias} ?? r.${L.key}` : `r.${L.key}`)
+  for (const f of e.fields) {
+    const title = tr(labelOf(f))
+    if (f.type === 'ref') out.push(col(title, link(f.link)))
+    else if (f.type === 'money') out.push(col(title, `(r.${f.key} == null ? null : r.${f.key} / 100)`, 'money'))
+    else if (f.type === 'date' || f.type === 'datetime') out.push(col(title, `r.${f.key}`, f.type))
+    else if (f.type === 'bool') out.push(col(title, `(r.${f.key} == null ? null : r.${f.key} ? t('yes') : t('no'))`))
+    else if (isChoice(f)) out.push(col(title, `(r.${f.key} == null ? null : t(r.${f.key}))`))
+    // A file field exports the file's name (names, for several), never its path on disk.
+    else if (isFile(f)) out.push(col(title, f.many ? `(r.${f.key} ?? []).map((x) => x.name).join(', ')` : `r.${f.key}?.name ?? null`))
+    else out.push(col(title, `r.${f.key}`))
+  }
+  if (e.parent) out.push(col(tr(e.parent.title), link(e.parent)))
+  out.push(col(`t('Added')`, 'r.createdAt', 'datetime'))
+  return out
+}
+
 /** The most rows one list request returns (?limit=); pages ask for PAGE_SIZE, link pickers for this many. */
 export const LIST_MAX = 500
 
@@ -452,6 +474,8 @@ function apiFile(e) {
   L_.push(`  limit: z.coerce.number().int().min(1).max(${LIST_MAX}).default(50),`)
   L_.push(`  offset: z.coerce.number().int().min(0).default(0),`)
   L_.push(`})`)
+  L_.push(`/** GET /export takes the list's filters (not the page) and the file format. */`)
+  L_.push(`const exportQuery = listQuery.omit({ limit: true, offset: true }).extend({ format: z.enum(['csv', 'xlsx']).default('csv') })`)
   L_.push('')
   const files = e.fields.filter(isFile)
   if (files.length) {
@@ -465,6 +489,24 @@ function apiFile(e) {
     L_.push(`const oneFile = zValidator('form', z.object({ file: z.file() }), (r) => {`)
     L_.push(`  if (!r.success) throw new HTTPException(400, { message: 'send one file in the form field "file"' })`)
     L_.push(`})`)
+    L_.push('')
+  }
+  // The owner filter and the list's filters, shared by GET / and GET /export so a file never holds more than the list.
+  const conds = []
+  if (owned) conds.push(`visibleTo(user, ${T}.ownerId)`)
+  else if (e.tenants) conds.push(`inOrg(user, ${T}.orgId)`)
+  if (searched.length === 1) conds.push(`f.q ? like(${T}.${searched[0].key}, \`%\${f.q}%\`) : undefined`)
+  else if (searched.length) conds.push(`f.q ? or(${searched.map((x) => `like(${T}.${x.key}, \`%\${f.q}%\`)`).join(', ')}) : undefined`)
+  for (const L of e.links) conds.push(`f.${L.key} === undefined ? undefined : eq(${T}.${L.key}, f.${L.key})`)
+  for (const x of choices) conds.push(`f.${x.key} === undefined ? undefined : eq(${T}.${x.key}, f.${x.key})`)
+  for (const x of dates) conds.push(`f.${x.key}From === undefined ? undefined : gte(${T}.${x.key}, f.${x.key}From)`, `f.${x.key}To === undefined ? undefined : lte(${T}.${x.key}, f.${x.key}To)`)
+  const whereNeedsUser = owned || e.tenants
+  const whereOf = (u) => (!conds.length ? 'undefined' : whereNeedsUser ? `listWhere(${u}, f)` : 'listWhere(f)')
+  if (conds.length) {
+    L_.push(`/** The rows ${owned ? 'this user may see' : e.tenants ? "of this user's organization" : 'of the list'}, narrowed by the list's filters: GET / and GET /export both use it. */`)
+    L_.push(`function listWhere(${whereNeedsUser ? 'user: SessionUser, ' : ''}f: Omit<z.infer<typeof listQuery>, 'limit' | 'offset'>) {`)
+    L_.push(`  return and(\n    ${conds.join(',\n    ')},\n  )`)
+    L_.push(`}`)
     L_.push('')
   }
   if (!owned && !e.ledger) {
@@ -545,18 +587,19 @@ function apiFile(e) {
   L_.push(`  .get('/', query(listQuery), (c) => {`)
   if (joined.length || owned || e.tenants) L_.push(`    const user = c.get('user')`)
   L_.push(`    const f = c.req.valid('query')`)
-  const conds = []
-  if (owned) conds.push(`visibleTo(user, ${T}.ownerId)`)
-  else if (e.tenants) conds.push(`inOrg(user, ${T}.orgId)`)
-  if (searched.length === 1) conds.push(`f.q ? like(${T}.${searched[0].key}, \`%\${f.q}%\`) : undefined`)
-  else if (searched.length) conds.push(`f.q ? or(${searched.map((x) => `like(${T}.${x.key}, \`%\${f.q}%\`)`).join(', ')}) : undefined`)
-  for (const L of e.links) conds.push(`f.${L.key} === undefined ? undefined : eq(${T}.${L.key}, f.${L.key})`)
-  for (const x of choices) conds.push(`f.${x.key} === undefined ? undefined : eq(${T}.${x.key}, f.${x.key})`)
-  for (const x of dates) conds.push(`f.${x.key}From === undefined ? undefined : gte(${T}.${x.key}, f.${x.key}From)`, `f.${x.key}To === undefined ? undefined : lte(${T}.${x.key}, f.${x.key}To)`)
-  L_.push(conds.length ? `    const where = and(\n      ${conds.join(',\n      ')},\n    )` : `    const where = undefined`)
+  L_.push(`    const where = ${whereOf('user')}`)
   L_.push(`    const rows = ${from}.where(where).orderBy(desc(${T}.id)).limit(f.limit).offset(f.offset).all()`)
   L_.push(`    const total = db.select({ n: count() }).from(${T}).where(where).get()?.n ?? 0`)
   L_.push(`    return c.json({ rows, total })`)
+  L_.push(`  })`)
+  L_.push(`  // The list as a file (?format=csv or xlsx) with the same filters and owner filter as GET /; at most EXPORT_MAX rows.`)
+  L_.push(`  .get('/export', query(exportQuery), (c) => {`)
+  if (joined.length || whereNeedsUser) L_.push(`    const user = c.get('user')`)
+  L_.push(`    const f = c.req.valid('query')`)
+  L_.push(`    const rows = ${from}.where(${whereOf('user')}).orderBy(desc(${T}.id)).limit(EXPORT_MAX).all()`)
+  L_.push(`    return sendTable(c, f.format, '${T}', rows, [`)
+  for (const col of exportColumns(e)) L_.push(`      ${col},`)
+  L_.push(`    ])`)
   L_.push(`  })`)
   L_.push(`  .get('/:id', (c) => {`)
   if (joined.length) L_.push(`    const user = c.get('user')`)
@@ -650,6 +693,8 @@ function apiFile(e) {
   if (e.roles) H.push(`import { allow } from './_roles'`)
   if (files.length) H.push(`import { ${used(bare, ['removeStored', 'saveUpload', 'sendStored']).join(', ')} } from './_files'`)
   H.push(`import { logActivity } from '${e.logFrom}'`)
+  H.push(`import { EXPORT_MAX, sendTable } from './_export'`)
+  H.push(`import { t } from '../i18n'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }
 
@@ -831,7 +876,7 @@ export function cellOf(f, row, e) {
   }[f.type]
 }
 
-const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'FileField', 'FileLink', 'Input', 'Pager', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
+const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'FileField', 'FileLink', 'Input', 'Pager', 'exportLink', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
 /** The import lines of a page, from what its code uses. */
 export function pageImports(e, code, { params = false } = {}) {
   const consts = [...e.fields.filter(isChoice).map((f) => f.constName), ...(e.flow ? [`${e.status.constName}_FLOW`] : [])]
@@ -960,12 +1005,18 @@ function listPage(e) {
   L.push(`export function ${e.Plural}() {`)
   if (filtered) L.push(`  const [filter, setFilter] = useState(noFilter)`)
   L.push(`  const [offset, setOffset] = useState(0)`)
+  if (filtered) {
+    L.push(`  /** The filters as GET /api/${e.url} takes them; the CSV and Excel links send the same. */`)
+    L.push(`  const filterQuery = {`)
+    for (const q of filters.query) L.push(`    ${q},`)
+    L.push(`  }`)
+  }
   L.push(`  const rows = useQuery(`)
   L.push(`    () =>`)
   L.push(`      call(`)
   L.push(`        client.api.${e.url}.$get({`)
   L.push(`          query: {`)
-  for (const q of filters.query) L.push(`            ${q},`)
+  if (filtered) L.push(`            ...filterQuery,`)
   L.push(`            limit: String(PAGE),`)
   L.push(`            offset: String(offset),`)
   L.push(`          },`)
@@ -1003,7 +1054,18 @@ function listPage(e) {
   L.push('')
   L.push(`  return (`)
   L.push(`    <div className="stack">`)
-  L.push(`      <Card title={${tr(e.title)}}>`)
+  L.push(`      <Card`)
+  L.push(`        title={${tr(e.title)}}`)
+  L.push(`        actions={`)
+  L.push(`          <>`)
+  for (const [fmt, text] of [['csv', 'CSV'], ['xlsx', 'Excel']]) {
+    L.push(`            <a className="btn btn-ghost" href={exportLink('/api/${e.url}/export', ${filtered ? 'filterQuery' : '{}'}, '${fmt}')}>`)
+    L.push(`              {t('${text}')}`)
+    L.push(`            </a>`)
+  }
+  L.push(`          </>`)
+  L.push(`        }`)
+  L.push(`      >`)
   if (filters.bar.length) {
     L.push(`        <div className="row">`)
     for (const b of filters.bar) L.push(`          ${b}`)
@@ -1289,6 +1351,23 @@ function testFile(e) {
       T.push(`  const found = (await a.request('GET', \`${url}?q=\${encodeURIComponent(${valid}(22).${searchField.key})}\`)).body`)
       T.push(`  expect(found.rows.map((r: { id: number }) => r.id)).toEqual([ids[1]])`)
     }
+    T.push(`})`)
+    T.push('')
+    T.push(`test('the CSV and Excel export hold what the list shows: ${owned ? "own rows only, " : ''}with its filters', async () => {`)
+    T.push(`  const a = as('manager')`)
+    T.push(`  const b = as('manager')`)
+    T.push(linkLines('a') + linkLines('b', 'B') + `  const mine = (await a.request('POST', '${url}', ${bodyOf(41)})).body`)
+    T.push(`  const theirs = (await b.request('POST', '${url}', ${bodyOf(42, {}, 'B')})).body`)
+    T.push(`  /** The ids in the first column of a CSV export, under its header line. */`)
+    T.push(`  const idsOf = async (query: string) => String((await a.request('GET', \`${url}/export?\${query}\`)).body).trim().split('\\r\\n').slice(1).map((line) => Number(line.split(',')[0]))`)
+    T.push(`  const all = await idsOf('format=csv')`)
+    T.push(`  expect(all).toContain(mine.id)`)
+    T.push(owned ? `  expect(all).not.toContain(theirs.id)` : `  expect(all).toContain(theirs.id)`)
+    if (searchField) T.push(`  expect(await idsOf(\`q=\${encodeURIComponent(${valid}(41).${searchField.key})}\`)).toEqual([mine.id])`)
+    T.push(`  const xlsx = await a.request('GET', '${url}/export?format=xlsx')`)
+    T.push(`  expect(xlsx.status).toBe(200)`)
+    T.push(`  expect(String(xlsx.body).startsWith('PK')).toBe(true)`)
+    T.push(`  expect((await anon().request('GET', '${url}/export')).status).toBe(401)`)
     T.push(`})`)
   }
   const foreign = e.links.find((L) => L.owned)
@@ -1670,6 +1749,9 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   const hasFiles = e.fields.some(isFile)
   const fileKit = hasFiles ? [ensureKitBlock(root, 'FileLink', 'A stored file'), ensureKitBlock(root, 'FileField', 'The files of one field')].some(Boolean) : false
   const harness = hasFiles && !e.ledger ? ensureHarnessForms(root) : false
+  // Apps made before lists had CSV and Excel export get its helpers.
+  const upgraded = [...ensureTemplateFiles(root, ['app/api/_export.ts']), ...ensureKitParts(root)]
+  ensureRussian(root, ['ID', 'CSV', 'Excel', 'Chart', 'Table'])
   const files = {
     [`app/db/${plural}.ts`]: dbFile(e),
     [`app/api/${plural}.ts`]: apiFile(e),
@@ -1725,6 +1807,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   if (fileKit) out.push('app/ui/kit.tsx: added FileLink and FileField (the pages show files with them)')
   if (harness === true) out.push('app/test/harness.ts: request() now sends a FormData as multipart (the file tests use it)')
   if (harness === null) out.push('app/test/harness.ts: make request() send a FormData as multipart (no content-type header, the FormData as body); the file tests need it')
+  if (upgraded.length) out.push(`added for the export links: ${upgraded.join(', ')}`)
   if (snap) out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
   if (migrate) {
@@ -1765,7 +1848,7 @@ function entitySummary(e, written, tabs, activityAdded, kinds = null) {
     : 'owned: managers see their own, admins all' + (O ? `; a new row belongs to its ${words(O.name)}'s owner (--owner-from creator: to whoever adds it)` : '')
   const out = [`added ${e.plural} (${kind}${e.ledger ? '; ledger: rows are only added' : ''}${e.tenants ? '; inside one organization' : ''})`]
   const params = [...(e.fields.some(isSearched) ? ['q'] : []), ...e.links.map((L) => L.key), ...e.fields.filter(isChoice).map((f) => f.key), ...e.fields.filter((f) => f.type === 'date' || f.type === 'datetime').flatMap((f) => [`${f.key}From`, `${f.key}To`]), 'limit', 'offset']
-  out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id; the list takes ${params.map((p) => `?${p}=`).join(' ')} and answers { rows, total }`)
+  out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id; the list takes ${params.map((p) => `?${p}=`).join(' ')} and answers { rows, total }; GET /api/${T}/export?format=csv|xlsx takes the same filters`)
   const body = [...e.fields.filter(isJson).map((f) => (kinds && f.name === 'kind' ? `${jsonOf(f)} (${kinds.plus.join(', ')} add${kinds.plus.length > 1 ? '' : 's'}, ${kinds.minus.join(', ')} subtract${kinds.minus.length > 1 ? '' : 's'})` : jsonOf(f))), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : [])]
   out.push(`  json   ${body.join(', ')}${body.some((b) => /^\w+\*/.test(b)) ? ' (* required)' : ''}${e.tenants ? '; orgId comes from the session' : ''}`)
   const files = e.fields.filter(isFile)
@@ -1783,7 +1866,7 @@ function entitySummary(e, written, tabs, activityAdded, kinds = null) {
 }
 
 /** Texts of the list pages (search, filters, pages) and of the empty-PATCH answer, in template/base/app/locales/ru.ts. */
-const LIST_TEXTS = ['Search', 'All', '{field} from', '{field} to', '{from}–{to} of {total}', 'Previous', 'Next', 'nothing to change: send at least one field']
+const LIST_TEXTS = ['ID', 'CSV', 'Excel', 'Search', 'All', '{field} from', '{field} to', '{from}–{to} of {total}', 'Previous', 'Next', 'nothing to change: send at least one field']
 /** Texts of file fields (kit FileField, the upload routes), in template/base/app/locales/ru.ts. */
 const FILE_TEXTS = ['Remove', 'file', 'file not found', 'send one file in the form field "file"', 'no more than 20 files here']
 

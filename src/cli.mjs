@@ -4,6 +4,8 @@ import { addEntity } from './commands/entity.mjs'
 import { addForm } from './commands/form.mjs'
 import { addTotal } from './commands/total.mjs'
 import { addBooking } from './commands/booking.mjs'
+import { addReport } from './commands/report.mjs'
+import { addPrint } from './commands/print.mjs'
 import { check } from './commands/check.mjs'
 import { tryApp } from './commands/try.mjs'
 import { db } from './commands/db.mjs'
@@ -48,6 +50,11 @@ Usage:
                                      an e-mail through the outbox, once per row and date, sent by the scheduler in the app (APP_TZ)
   crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
                                      recurring work (monthly charges, clean-ups) run once per scheduled moment, with a test
+  crmrails add report <name> --from <table> --group <field>[:day|week|month] (--sum <field> | --count) [--where f=v] [--chart bar|line]
+                                     sums or counts by a field or by period: API (owner filter), page with a period
+                                     filter and an SVG chart, test (crmrails help reports)
+  crmrails add print <table> --template invoice|work-order|receipt|<name> [--lines <child>]
+                                     an HTML page of one record for paper; the browser saves it as PDF
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
   crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
@@ -90,6 +97,10 @@ const commands = {
           ? addTotal(rest.slice(rest.indexOf('total') + 1))
           : args[0] === 'booking'
             ? addBooking(rest.slice(rest.indexOf('booking') + 1))
+            : args[0] === 'report'
+              ? addReport(rest.slice(rest.indexOf('report') + 1))
+              : args[0] === 'print'
+                ? addPrint(rest.slice(rest.indexOf('print') + 1))
             : args[0] === 'external'
               ? addExternal(args.slice(1))
               : args[0] === 'tenants'

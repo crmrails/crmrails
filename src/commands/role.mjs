@@ -80,13 +80,19 @@ const AUTH_ROLES = /export const ROLES = \[([^\]]*)\] as const/
 const VISIBLE = "user.role === 'admin' ? undefined : eq(ownerColumn, user.id)"
 const NAV = '(!p.role || p.role === user.role)'
 
-/** The staff API files a role must pass allow() in: entities, bookings and the access routes of crmrails add accounts. */
+/** The staff API files a role must pass allow() in: entities, bookings, reports, print forms and the access routes of crmrails add accounts. */
 export function tableFiles(config) {
   const out = Object.keys(config.entities ?? {}).map((t) => ({ file: `app/api/${t}.ts`, table: t }))
   for (const b of Object.keys(config.bookings ?? {})) out.push({ file: `app/api/${b}.ts`, table: b })
   for (const [kind, a] of Object.entries(config.accounts ?? {})) out.push({ file: `app/api/${kind}-access.ts`, table: a.record })
+  // A report or a print form reads its table: a role gets it only with a right to read that table.
+  for (const [name, r] of Object.entries(config.reports ?? {})) out.push({ file: `app/api/${name}Report.ts`, table: r.from })
+  for (const p of Object.values(config.prints ?? {})) out.push({ file: printFile(p.table, p.template), table: p.table })
   return out
 }
+
+/** app/api/<table><Template>Print.ts of crmrails add print. */
+export const printFile = (table, template) => `app/api/${table}${template.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase()).replace(/^./, (c) => c.toUpperCase())}Print.ts`
 
 /** Put allow('<table>') after requireUser in one API file; false when the file does not have the generated line. */
 export function addAllow(root, { file, table }) {
