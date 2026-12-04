@@ -11,7 +11,7 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
-import { LIST_MAX, cellOf, findTable, formFields, formParts, isChoice, labelOf, linkQueries, lit, localeKeys, pageImports, sampleOf, tr, used, zodOf } from './entity.mjs'
+import { LIST_MAX, cellOf, fileHref, findTable, formFields, formParts, isChoice, labelOf, linkQueries, lit, localeKeys, pageImports, sampleOf, tr, used, zodOf } from './entity.mjs'
 
 const USAGE = `usage: crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup] [--title <label>]
   <kind>          one word for who they are: resident, dealer, customer, student
@@ -143,7 +143,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
     // What an account sees of a row: its fields, not the link that makes it theirs, nor links to tables they may not read.
     e.shown = e.fields.filter((f) => f.key !== by.key && (f.type !== 'ref' || readNames.has(f.ref)))
     if (e.create) {
-      e.input = e.fields.filter((f) => f.key !== by.key && f.type !== 'status' && (f.type !== 'ref' || readNames.has(f.ref)))
+      e.input = e.fields.filter((f) => f.key !== by.key && f.type !== 'status' && f.type !== 'file' && (f.type !== 'ref' || readNames.has(f.ref)))
       const missing = e.fields.filter((f) => f.required && f.key !== by.key && f.type === 'ref' && !readNames.has(f.ref))
       if (missing.length) throw new Error(`--create ${s.table}: ${missing.map((f) => `${f.name} (a link to ${f.ref})`).join(', ')} is required, and an account cannot pick ${missing.map((f) => f.ref).join(', ')}; make it optional, or add --reads ${missing[0].ref} if that table is --shared`)
     }
@@ -538,6 +538,27 @@ function joinsOf(e, a) {
     .filter(Boolean)
 }
 
+/**
+ * GET /<table>/:id/<field> (/:n for a list of files) for each file field of a table the account sees: the file of a row
+ * the same filter lets them see (`where`: their rows; null: every row of a shared --reads table). Read-only: an account
+ * does not upload or remove files.
+ */
+function downloads(e, where) {
+  const T = e.plural
+  const out = []
+  for (const f of e.fields.filter((x) => x.type === 'file')) {
+    const id = `eq(${T}.id, Number(c.req.param('id')))`
+    out.push(`  // ${pascal(words(f.name))}: sent only when the ${words(e.singular)} is ${where ? 'theirs' : 'readable'}, as on the staff route.`)
+    out.push(`  .get('/${T}/:id/${f.key}${f.many ? '/:n' : ''}', (c) => {`)
+    out.push(`    const row = db.select({ files: ${T}.${f.key} }).from(${T}).where(${where ? `and(${id}, ${where})` : id}).get()`)
+    out.push(f.many ? `    const file = row?.files?.[Number(c.req.param('n'))]` : `    const file = row?.files`)
+    out.push(`    if (!file) notFound('file')`)
+    out.push(`    return sendStored(c, file.path, { name: file.name, mime: file.mime, inline: true })`)
+    out.push(`  })`)
+  }
+  return out
+}
+
 function routesFile(a) {
   const { k, K, rec, sees, reads } = a
   const R = rec.key
@@ -598,6 +619,7 @@ function routesFile(a) {
     B.push(`    if (!row) notFound('${words(e.singular)}')`)
     B.push(`    return c.json(row)`)
     B.push(`  })`)
+    B.push(...downloads(e, `mine(c.get('account'), ${T}.${e.by.key})`))
     if (e.create) {
       const owner = e.shared ? 'createdBy' : 'ownerId'
       B.push(`  // A new ${words(e.singular)} is always linked to the account's own ${words(rec.singular)}, whatever the body says.`)
@@ -626,6 +648,7 @@ function routesFile(a) {
     B.push(`    if (!row) notFound('${words(r.singular)}')`)
     B.push(`    return c.json(row)`)
     B.push(`  })`)
+    B.push(...downloads(r, null))
   }
   const code = B.join('\n')
   const tables = [...new Set([...sees.map((e) => e.plural), ...reads.map((r) => r.plural), ...(sees.some((e) => e.create) ? [rec.plural] : []), ...sees.flatMap((e) => joinsOf(e, a).map((j) => j.table)), ...sees.flatMap((e) => (e.create ? e.input.filter((f) => f.type === 'ref').map((f) => f.ref) : []))])]
@@ -642,6 +665,7 @@ function routesFile(a) {
   H.push(`import { ${[...tables, ...used(code, ['users']), ...[...consts].filter((c) => used(code, [c]).length)].join(', ')} } from '../db/schema'`)
   H.push(`import { ${used(code, ['body', 'query']).join(', ')} } from './_validate'`)
   H.push(`import { notFound } from './_owned'`)
+  if (code.includes('sendStored(')) H.push(`import { sendStored } from './_files'`)
   H.push(`import { ${['mine', 'requireAccount', ...(code.includes('account: Account') ? ['type Account'] : []), 'type AccountEnv'].join(', ')} } from './_${k}'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }
@@ -859,7 +883,9 @@ function cabinetPage(a, e) {
   const labelCell = e.labelField && shown.includes(e.labelField) ? `r.${e.labelField.key} || '#' + r.id` : "'#' + r.id"
   const first = own ? `<a href={link('${url}/:id', { id: r.id })}>{${labelCell}}</a>` : labelCell
   const cols = [`{ key: 'name', title: ${tr(e.labelField && shown.includes(e.labelField) ? labelOf(e.labelField) : e.singularTitle)}, render: (r) => ${first} }`]
-  for (const f of shown.filter((f) => f !== e.labelField)) cols.push(`{ key: '${f.key}', title: ${tr(labelOf(f))}, render: (r) => ${cellOf(f, 'r')} }`)
+  // File links go to the account's own download route (/api/<kind>/<table>/:id/<field>), which checks the row is theirs.
+  const at = { url: `${k}/${e.plural}` }
+  for (const f of shown.filter((f) => f !== e.labelField)) cols.push(`{ key: '${f.key}', title: ${tr(labelOf(f))}, render: (r) => ${cellOf(f, 'r', at)} }`)
   cols.push(`{ key: 'createdAt', title: t('Added'), render: (r) => date(r.createdAt) }`)
   const L = []
   L.push(`const PAGE = 50`)
@@ -913,7 +939,8 @@ function cabinetPage(a, e) {
   L.push(`  )`)
   L.push(`}`)
   if (own) {
-    const items = shown.map((f) => `{ label: ${tr(labelOf(f))}, value: ${cellOf(f, 'r')} }`)
+    const fileValue = (f) => `<FileField files={${f.many ? `r.${f.key} ?? []` : `r.${f.key} ? [r.${f.key}] : []`}} href={${f.many ? `(n) => ${fileHref(at, f, 'r', 'n')}` : `() => ${fileHref(at, f, 'r')}`}} />`
+    const items = shown.map((f) => `{ label: ${tr(labelOf(f))}, value: ${f.type === 'file' ? fileValue(f) : cellOf(f, 'r', at)} }`)
     items.push(`{ label: t('Added'), value: date(r.createdAt) }`)
     const S = tr(e.singularTitle)
     L.push('')
@@ -983,6 +1010,27 @@ function testFile(a) {
     T.push(`})`)
     T.push('')
   }
+  const F = sees.map((e) => ({ e, f: e.fields.find((x) => x.type === 'file') })).find((x) => x.f)
+  if (F) {
+    const P = F.e.plural
+    const f = F.f
+    T.push(`test('a ${words(k)} downloads the ${words(f.name)} of a ${words(F.e.singular)} of their own ${words(rec.singular)}, never another one\\'s', async () => {`)
+    T.push(`  const mine = seed(${rec.plural})`)
+    T.push(`  const theirs = seed(${rec.plural})`)
+    T.push(`  // A file as the staff upload route stores it: the bytes under UPLOADS_DIR, { path, name, mime, size } in the column.`)
+    T.push(`  const file = { path: \`test/\${crypto.randomUUID()}.pdf\`, name: 'test.pdf', mime: 'application/pdf', size: 27 }`)
+    T.push(`  mkdirSync(join(UPLOADS_DIR, 'test'), { recursive: true })`)
+    T.push(`  writeFileSync(join(UPLOADS_DIR, file.path), '%PDF-1.4 crmrails test file')`)
+    const value = f.many ? '[file]' : 'file'
+    T.push(`  const own = seed(${P}, { ${F.e.by.key}: mine.id, ${f.key}: ${value} })`)
+    T.push(`  const other = seed(${P}, { ${F.e.by.key}: theirs.id, ${f.key}: ${value} })`)
+    T.push(`  const a = ${k}(mine.id)`)
+    const at = (id) => `\`/${k}/${P}/\${${id}}/${f.key}${f.many ? '/0' : ''}\``
+    T.push(`  expect((await a.request('GET', ${at('own.id')})).status).toBe(200)`)
+    T.push(`  expect((await a.request('GET', ${at('other.id')})).status).toBe(404)`)
+    T.push(`})`)
+    T.push('')
+  }
   if (S?.create) {
     const P = S.plural
     const refs = S.input.filter((f) => f.type === 'ref' && f.required)
@@ -1029,7 +1077,8 @@ function testFile(a) {
   H.push(`// route as another ${words(k)} and as staff. Add the rules of what ${words(k)}s may do here.`)
   H.push(`import { expect, test } from 'bun:test'`)
   H.push(`import { db } from '../db/client'`)
-  const tables = [...new Set([rec.plural, ...(S ? [S.plural] : []), ...(S?.create ? S.input.filter((f) => f.type === 'ref' && f.required).map((f) => f.ref) : []), `${k}Accounts`, `${k}Sessions`])]
+  if (F) H.push(`import { mkdirSync, writeFileSync } from 'node:fs'`, `import { join } from 'node:path'`, `import { UPLOADS_DIR } from '../api/_files'`)
+  const tables = [...new Set([rec.plural, ...(S ? [S.plural] : []), ...(F ? [F.e.plural] : []), ...(S?.create ? S.input.filter((f) => f.type === 'ref' && f.required).map((f) => f.ref) : []), `${k}Accounts`, `${k}Sessions`])]
   H.push(`import { ${tables.join(', ')} } from '../db/schema'`)
   H.push(`import { api } from '../api'`)
   H.push(`import { COOKIE } from '../api/_${k}'`)

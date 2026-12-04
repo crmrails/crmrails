@@ -13,4 +13,4 @@
 
 What it writes: `ROLES` in `app/db/auth.ts`; `RIGHTS` in `app/db/roles.ts`, where rights change later; `app/api/_roles.ts` with `allow('<table>')` and `rowsOf`; `app/test/role-<name>.test.ts`. Every generated router starts `.use('*', requireUser, allow('<table>'))`, and `visibleTo` asks `rowsOf` which rows a role sees. A hand-written router of a table does the same.
 
-`crmrails check` calls every staff route as each role: the router of a table the role has no right to (or a write where it may only read) answers 401/403, and no route returns or changes a row outside the role's rows. `crmrails try` signs in as each role. In an app with organizations the rights apply inside the organization.
+`crmrails check` calls every staff route as each role: the router of a table the role has no right to (or a write where it may only read) answers 401/403, and no route returns or changes a row outside the role's rows. A file field's routes follow the row: the role downloads a file exactly when it sees the row. `crmrails try` signs in as each role. In an app with organizations the rights apply inside the organization.

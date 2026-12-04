@@ -4,13 +4,14 @@
 // reads, updates and deletes a row, and an empty PATCH answers 400; the admin reads it, and a row the admin links to
 // A's record (--parent or a required link) is A's; B is refused it (404 on owned rows, 403 on edits of shared ones)
 // and cannot link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor; every
-// booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel.
+// booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel. File fields: A uploads
+// and downloads a file, B and the visitor are refused it, and the file goes from the disk with its row.
 // In an app with organizations (crmrails.json "tenants") the admin signs up a first organization and the admin of
 // a second one sees, edits and links to none of its rows; forms are sent to the first organization's slug.
 // Staff roles (crmrails add role): a person of each role gets 403 on tables it has no right to and on writes where it
 // may only read, and sees only its rows (own, all, or assigned to it). Accounts (crmrails add accounts): staff invite two
 // accounts of each kind to two records; each sees and adds only rows of its own record, never opens staff routes, and
-// staff never open theirs.
+// staff never open theirs. File fields follow the row: a role or an account downloads a file exactly when it sees the row.
 // The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
 // "all passed" or "N failed"; exit code 1 on a failure.
 import { spawn, spawnSync } from 'node:child_process'
@@ -21,9 +22,19 @@ import { join } from 'node:path'
 import { findRoot, loadConfig } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
-import { sample, singularOf } from './entity.mjs'
+import { sample, sampleFile, singularOf } from './entity.mjs'
 
 const PASSWORD = 'try-password-1'
+
+/** A multipart form with a small file this field accepts. */
+function fileFormOf(f) {
+  const s = sampleFile(f.types?.[0] ?? 'pdf')
+  const form = new FormData()
+  form.append('file', new Blob([Uint8Array.from(s.bytes)]), s.name)
+  return form
+}
+/** The download route of file field f of a row: /<table>/<id>/<field> (file 0 of a list). */
+const fileUrl = (base, id, f) => `${base}/${id}/${f.key}${f.many ? '/0' : ''}`
 const SKIP_KEYS = new Set(['id', 'ownerId', 'createdBy', 'orgId', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
 
 /** A TCP port nobody listens on. */
@@ -118,10 +129,12 @@ export async function tryApp({ root = findRoot() } = {}) {
       return async (method, path, json) => {
         let res
         try {
+          // A FormData is a file upload (multipart); anything else goes as JSON.
+          const form = json instanceof FormData
           res = await fetch(`${base}/api${path}`, {
             method,
-            headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
-            body: json === undefined ? undefined : JSON.stringify(json),
+            headers: { ...(form ? {} : { 'content-type': 'application/json' }), ...(cookie ? { cookie } : {}) },
+            body: json === undefined ? undefined : form ? json : JSON.stringify(json),
             signal: AbortSignal.timeout(15_000),
           })
         } catch (e) {
@@ -354,14 +367,42 @@ export async function tryApp({ root = findRoot() } = {}) {
       want(problems, await anon('GET', `${url}/${id}`), 401)
       want(problems, await anon('POST', url, made.body), 401)
 
+      // File fields: A uploads one and gets it back; B (on owned rows), the visitor and another organization do not.
+      const fileFields = ent.ledger ? [] : fields.filter((f) => f.type === 'file')
+      const fileForm = fileFormOf
+      const fileFix = owned ? ` (${file}: read the row with visibleTo(user, ${plural}.ownerId) before sendStored)` : ''
+      for (const f of fileFields) {
+        const one = `${url}/${id}/${f.key}${f.many ? '/0' : ''}`
+        if (!want(problems, await A('POST', `${url}/${id}/${f.key}`, fileForm(f)), 200)) continue
+        const got = await A('GET', one)
+        if (want(problems, got, 200) && !String(got.body).includes('crmrails test file')) problems.push(`${shown(got)}: did not send back the file A uploaded`)
+        for (const [who, code] of [
+          [B, owned ? 404 : 200],
+          [anon, 401],
+          ...(X ? [[X, 404]] : []),
+        ]) {
+          const r = await who('GET', one)
+          if (r.status === 200 && code !== 200) problems.push(`${shown(r)}: sent manager A's file; expected ${code}${fileFix}`)
+          else want(problems, r, code)
+        }
+      }
+
       // Delete a fresh row (the first one may now be linked from other entities' rows).
       if (!ent.ledger) {
         const spare = await A('POST', url, bodyFor(plural, fields).body)
         // A second row may be one more than a --max of crmrails add total allows: that 409 is the rule working.
         const refused = spare.status === 409 && boundMessages(plural).includes(spare.error)
         if (!refused && want(problems, spare, 200) && spare.body?.id) {
+          // A file of the row must leave the disk with it.
+          const stored = []
+          for (const f of fileFields) {
+            const up = await A('POST', `${url}/${spare.body.id}/${f.key}`, fileForm(f))
+            if (want(problems, up, 200) && up.body?.path) stored.push(up.body.path)
+          }
           want(problems, await A('DELETE', `${url}/${spare.body.id}`), 200)
           want(problems, await A('GET', `${url}/${spare.body.id}`), 404)
+          const left = stored.filter((p) => existsSync(join(tmp, 'uploads', p)))
+          if (left.length) problems.push(`DELETE /api${url}/${spare.body.id}: its file stayed in UPLOADS_DIR (${left.join(', ')}); ${file}: removeStored(...) after the row is deleted`)
         }
       }
       const bDid = owned ? 'B gets 404' : ent.ledger ? 'B reads' : 'B reads, B edits get 403'
@@ -369,7 +410,8 @@ export async function tryApp({ root = findRoot() } = {}) {
       const lists = paged ? `lists (a page${searchedBy ? `, a search by ${searchedBy}` : ''})` : 'lists'
       const inherits = owned && ent.ownerFrom ? `; a row the admin links to A's ${columns[plural].find((c) => c.key === ent.ownerFrom)?.ref ?? ent.ownerFrom} is A's` : ''
       const xDid = X ? "; another organization's admin gets 404 and orgId in the body is ignored" : ''
-      const did = `${ent.ledger ? `A adds, ${lists}, reads (PATCH and DELETE refused)` : `A creates, ${lists}, reads, updates (empty PATCH 400), deletes`}; the admin reads${inherits}; ${bDid}${bLink}${xDid}; signed-out 401`
+      const filesDid = fileFields.length ? `; files (${fileFields.map((f) => f.key).join(', ')}): A uploads and downloads, ${owned ? 'B gets 404, ' : ''}signed-out 401, removed with the row` : ''
+      const did = `${ent.ledger ? `A adds, ${lists}, reads (PATCH and DELETE refused)` : `A creates, ${lists}, reads, updates (empty PATCH 400), deletes`}; the admin reads${inherits}; ${bDid}${bLink}${xDid}; signed-out 401${filesDid}`
       report(plural, problems, did)
     }
     if (Object.keys(entities).length && existsSync(join(root, 'app', 'api', 'activity.ts'))) {
@@ -397,6 +439,7 @@ export async function tryApp({ root = findRoot() } = {}) {
       }
       const closed = []
       const assigned = []
+      const filed = []
       for (const [plural, ent] of Object.entries(entities)) {
         const g = given[plural]
         const url = `/${plural}`
@@ -422,11 +465,25 @@ export async function tryApp({ root = findRoot() } = {}) {
           else want(problems, d, 403)
         }
         if (!columns[plural]?.some((c) => c.key === 'ownerId') || !row) continue
-        if (g.rows === 'all') want(problems, await R('GET', `${url}/${row.id}`), 200)
-        else if (g.rows === 'own') {
+        // A file of a row goes to the role exactly when the row does.
+        const roleFiles = ent.ledger ? [] : (ent.fields ?? []).filter((f) => f.type === 'file')
+        const filesOf = async (id, code) => {
+          for (const f of roleFiles) {
+            if (!want(problems, await A('POST', `${url}/${id}/${f.key}`, fileFormOf(f)), 200)) continue
+            const r = await R('GET', fileUrl(url, id, f))
+            if (r.status === 200 && code !== 200) problems.push(`${shown(r)}: sent the file of a row the ${role} may not see; expected ${code}${fix}`)
+            else want(problems, r, code)
+          }
+        }
+        if (roleFiles.length) filed.push(plural)
+        if (g.rows === 'all') {
+          want(problems, await R('GET', `${url}/${row.id}`), 200)
+          await filesOf(row.id, 200)
+        } else if (g.rows === 'own') {
           const r = await R('GET', `${url}/${row.id}`)
           if (r.status === 200) problems.push(`${shown(r)}: answered manager A's row; the ${role} sees only its own${fix}`)
           else want(problems, r, 404)
+          await filesOf(row.id, 404)
         } else {
           const mine = await A('POST', url, { ...bodyFor(plural, ent.fields ?? []).body, [g.rows]: me.id })
           const other = await A('POST', url, bodyFor(plural, ent.fields ?? []).body)
@@ -440,11 +497,13 @@ export async function tryApp({ root = findRoot() } = {}) {
           const seen = await R('GET', `${url}/${other.body.id}`)
           if (seen.status === 200) problems.push(`${shown(seen)}: answered a row not assigned to the ${role}${fix}`)
           else want(problems, seen, 404)
+          await filesOf(mine.body.id, 200)
+          await filesOf(other.body.id, 404)
           assigned.push(`${plural} by ${g.rows}`)
         }
       }
       const readOnly = Object.entries(given).filter(([, g]) => g.can === 'read').map(([t]) => t)
-      const did = [`signs in`, ...(closed.length ? [`403 on ${closed.join(', ')}`] : []), ...(assigned.length ? [`sees only the rows assigned to it (${assigned.join(', ')})`] : []), ...(readOnly.length ? [`reads ${readOnly.join(', ')} but its writes there get 403`] : [])]
+      const did = [`signs in`, ...(closed.length ? [`403 on ${closed.join(', ')}`] : []), ...(assigned.length ? [`sees only the rows assigned to it (${assigned.join(', ')})`] : []), ...(readOnly.length ? [`reads ${readOnly.join(', ')} but its writes there get 403`] : []), ...(filed.length ? [`downloads files of ${filed.join(', ')} only where it sees the row`] : [])]
       report(`role ${role}`, problems, did.join('; '))
     }
 
@@ -483,6 +542,7 @@ export async function tryApp({ root = findRoot() } = {}) {
       if (want(problems, me, 200) && !me.body?.account) problems.push(`${shown(me)}: no account after joining by the invite link`)
       const recName = recEnt?.singular ?? singularOf(acc.record)
       const leakFix = (s) => ` (app/api/${kind}.ts: mine(c.get('account'), ${s.table}.${s.by}))`
+      const filesSeen = []
       for (const s of acc.sees) {
         const url = `/${kind}/${s.table}`
         const fields = entities[s.table]?.fields ?? []
@@ -508,6 +568,16 @@ export async function tryApp({ root = findRoot() } = {}) {
         const g2 = await two('GET', `${url}/${id}`)
         if (g2.status === 200) problems.push(`${shown(g2)}: answered a row of another ${kind}; expected 404${leakFix(s)}`)
         else want(problems, g2, 404)
+        // Files of the row: staff upload one; the account of the record downloads it, the other account gets 404.
+        for (const f of entities[s.table]?.ledger ? [] : fields.filter((x) => x.type === 'file')) {
+          if (!want(problems, await A('POST', `/${s.table}/${id}/${f.key}`, fileFormOf(f)), 200)) continue
+          const mineFile = await one('GET', fileUrl(url, id, f))
+          if (want(problems, mineFile, 200) && !String(mineFile.body).includes('crmrails test file')) problems.push(`${shown(mineFile)}: did not send the file of their own ${singularOf(s.table)}`)
+          const theirs = await two('GET', fileUrl(url, id, f))
+          if (theirs.status === 200) problems.push(`${shown(theirs)}: sent the file of another ${kind}'s row; expected 404${leakFix(s)}`)
+          else want(problems, theirs, 404)
+          filesSeen.push(`${s.table}.${f.key}`)
+        }
         want(problems, await one('GET', `/${s.table}`), 401)
         want(problems, await A('GET', url), 401)
         want(problems, await anon('GET', url), 401)
@@ -533,7 +603,7 @@ export async function tryApp({ root = findRoot() } = {}) {
       const after = await one('GET', `/${kind}-auth/me`)
       if (after.body?.account) problems.push(`${shown(after)}: still signed in after logout`)
       const sees = acc.sees.map((s) => `${s.table}${s.create ? ' (adds them)' : ''}`).concat((acc.reads ?? []).map((r) => `${r} (shared, read)`))
-      report(name, problems, `staff invite two to two ${acc.record}; each joins by its link and sees only its own ${sees.join(', ')}; neither opens staff routes nor staff theirs${acc.signup ? '; sign-up works' : ''}; logout ends it`)
+      report(name, problems, `staff invite two to two ${acc.record}; each joins by its link and sees only its own ${sees.join(', ')}; neither opens staff routes nor staff theirs${acc.signup ? '; sign-up works' : ''}${filesSeen.length ? `; downloads files of its own rows only (${filesSeen.join(', ')})` : ''}; logout ends it`)
     }
 
     if (accountSessions.length > 1) {

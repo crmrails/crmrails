@@ -14,6 +14,7 @@
 //     expect((await anon().request('GET', '/invoices')).status).toBe(401)
 //   })
 //
+// request(method, path, form) with a FormData sends a file upload (multipart).
 // seed(table, values) inserts a row with every required column filled, for rows a test needs but
 // does not create through the API: const contact = seed(contacts, { ownerId: a.user.id }) (orgId follows the owner).
 import { eq, getTableColumns } from 'drizzle-orm'
@@ -30,9 +31,11 @@ export type TestResponse = { status: number; body: Json }
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
 
 async function send(cookie: string, ip: string, method: Method, path: string, json?: unknown): Promise<TestResponse> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  // A FormData (a file upload) goes as multipart; anything else as JSON.
+  const form = json instanceof FormData
+  const headers: Record<string, string> = form ? {} : { 'content-type': 'application/json' }
   if (cookie) headers.cookie = cookie
-  const res = await api.request(`/api${path}`, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) }, { ip })
+  const res = await api.request(`/api${path}`, { method, headers, body: json === undefined ? undefined : form ? json : JSON.stringify(json) }, { ip })
   const text = await res.text()
   let body: Json = text
   try {

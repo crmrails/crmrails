@@ -500,7 +500,8 @@ async function main() {
     const norm = (s: string) => s.toLowerCase().replace(/[\s_-]/g, '')
     const byName = new Map<string, string>()
     for (const [key, col] of Object.entries<Json>(cols)) {
-      if (SKIP.has(key) || /Id$/.test(key)) continue
+      // File fields (JSON columns) are uploaded on the record page, never filled from a column of a file.
+      if (SKIP.has(key) || /Id$/.test(key) || col.dataType === 'json') continue
       byName.set(norm(key), key)
       byName.set(norm(col.name), key)
       if (key.endsWith('Cents')) byName.set(norm(key.slice(0, -5)), key)

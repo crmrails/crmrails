@@ -235,3 +235,49 @@ export function toLocalInput(d: string | number | Date | null | undefined) {
 export function fromLocalInput(value: string) {
   return new Date(value).toISOString()
 }
+
+/** A stored file: an image shows as a small preview, anything else as a link with its name. href is the API route that checks access. */
+export function FileLink({ href, file, more = 0 }: { href: string; file: { name: string; mime: string }; more?: number }) {
+  return (
+    <span className="row">
+      {file.mime.startsWith('image/') ? (
+        <a href={href} target="_blank" rel="noreferrer">
+          <img src={href} alt={file.name} style={{ maxWidth: 160, maxHeight: 120, display: 'block' }} />
+        </a>
+      ) : (
+        <a href={href}>{file.name}</a>
+      )}
+      {more > 0 && <span className="muted">+{more}</span>}
+    </span>
+  )
+}
+
+/** The files of one field on a record page: each file (images as a preview) with Remove, and a picker that uploads at once. */
+export function FileField({ files, href, accept, onUpload, onRemove, error }: { files: { name: string; mime: string }[]; href: (n: number) => string; accept?: string; onUpload?: (file: File) => void; onRemove?: (n: number) => void; error?: string | null }) {
+  return (
+    <div className="stack">
+      {files.map((file, n) => (
+        <div key={n} className="row">
+          <FileLink href={href(n)} file={file} />
+          {onRemove && (
+            <Button type="button" variant="ghost" onClick={() => onRemove(n)}>
+              {t('Remove')}
+            </Button>
+          )}
+        </div>
+      ))}
+      {onUpload && (
+        <input
+          type="file"
+          accept={accept}
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            e.target.value = ''
+            if (file) onUpload(file)
+          }}
+        />
+      )}
+      <ErrorText error={error} />
+    </div>
+  )
+}

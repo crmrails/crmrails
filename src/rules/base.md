@@ -32,9 +32,9 @@ Each `add` prints what it wrote (routes, JSON fields, pages, files) and where bu
 
 Bookings (hours, free slots, no double booking, a public page): `add booking <plural> --resource <table> [--service <table>]`; recipe: `crmrails help booking`.
 
-A warehouse, stock, debts, sums, counts: `crmrails help totals`.
+A warehouse, stock, debts, sums, counts: `crmrails help totals`. Files (`contract:file`), e-mail reminders and jobs (`add reminder`, `add job`): `crmrails help files|jobs`.
 
-Roles beyond admin and manager (a technician sees only requests assigned to them): `crmrails help roles`. Sign-in for people outside the company (residents, dealers), each seeing only their own rows: `crmrails help accounts`.
+Staff roles (a technician sees only requests assigned to them): `crmrails help roles`. Sign-in for outsiders (residents, dealers) seeing only their rows: `crmrails help accounts`.
 
 ## Where things go
 

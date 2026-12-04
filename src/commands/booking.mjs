@@ -223,11 +223,11 @@ function makeNames({ B, b, R, S, path, slot }) {
 
 // ---------------------------------------------------------------------------- app/api/_zone.ts (once per app)
 
-const ZONE = `// The business's time zone: APP_TZ in .env (an IANA name such as Europe/Moscow; UTC when unset).
+export const ZONE = `// The business's time zone: APP_TZ in .env (an IANA name such as Europe/Moscow; UTC when unset).
 // Moments are stored as UTC instants; opening hours and the dates people pick are local to APP_TZ.
 //   zonedTime('2026-06-01', 9 * 60)  → the instant of 09:00 on 1 June in APP_TZ (minutes past 1440 are the next day)
 //   localDate(at) → '2026-06-01', localTime(at) → '09:00', weekday('2026-06-01') → 1 (Monday) … 7 (Sunday)
-// APP_TZ is read on every call, so a test can set process.env.APP_TZ. Written by \`crmrails add booking\`.
+// APP_TZ is read on every call, so a test can set process.env.APP_TZ. Written by \`crmrails add booking\` (or add reminder / add job).
 const formats = new Map<string, Intl.DateTimeFormat>()
 
 /** APP_TZ, checked: an unknown name is an error, never a silent UTC. */

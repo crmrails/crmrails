@@ -13,7 +13,9 @@ import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mj
 
 const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--kind in,out] [--signed a,b]] [--external]
                                     [--kanban] [--flow a:b,c/b:c] [--owner-from <field>|creator] [--singular <name>] [--title <label>] [--singular-title <label>]
-  types: text email int money date datetime bool enum:a,b status:a,b,c ref:<table>
+  types: text email int money date datetime bool enum:a,b status:a,b,c ref:<table> file
+  file          = contract:file (one file) or photos:file:many; :types=pdf,jpg,png,webp,gif,txt,csv (or images), :max=10mb;
+                  uploaded and downloaded on the record page through routes that check the row's access (crmrails help files)
   status:a,b,c  = starts at a, changed by PATCH; --flow lists the allowed moves (a:b,c = from a to b or c); --kanban shows the list as lanes
   --external    = externalSource/externalId columns for crmrails import (updates rows it imported before)
   --kind in,out = (with --ledger) a required kind column; in crmrails add total the first kind adds, the others subtract
@@ -38,8 +40,39 @@ export function singularOf(plural) {
   return plural
 }
 
-const TYPES = ['text', 'email', 'int', 'money', 'datetime', 'date', 'bool', 'enum', 'status', 'ref']
-const FIELD_HELP = 'write name:type[:required][:unique[:global]][:label=Text], e.g. make:text:required:label=Марка price:money stage:status:new,won,lost company:ref:companies:required'
+const TYPES = ['text', 'email', 'int', 'money', 'datetime', 'date', 'bool', 'enum', 'status', 'ref', 'file']
+const FIELD_HELP = 'write name:type[:required][:unique[:global]][:label=Text], e.g. make:text:required:label=Марка price:money stage:status:new,won,lost company:ref:companies:required contract:file:types=pdf'
+
+/**
+ * File kinds a file field may accept (types=…): the MIME type saveUpload recognises by the first bytes, or, for text
+ * files that have no signature, the extension (app/api/_files.ts serves those as a download only).
+ */
+export const FILE_KINDS = { pdf: 'application/pdf', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', txt: '.txt', csv: '.csv' }
+const FILE_DEFAULT_TYPES = ['pdf', 'jpg', 'png', 'webp', 'gif']
+const FILE_DEFAULT_MAX = 10 * 1024 * 1024
+const FILE_MAX_MAX = 100 * 1024 * 1024
+
+/** 'pdf,images' → ['pdf', 'jpg', 'png', 'webp', 'gif']; jpeg is jpg. */
+function parseFileTypes(text, spec) {
+  const out = []
+  for (const raw of text.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)) {
+    const kinds = raw === 'images' ? ['jpg', 'png', 'webp', 'gif'] : [raw === 'jpeg' ? 'jpg' : raw]
+    for (const k of kinds) {
+      if (!FILE_KINDS[k]) throw new Error(`"${spec}": "${raw}" is not a file type here; use ${Object.keys(FILE_KINDS).join(', ')} or images`)
+      if (!out.includes(k)) out.push(k)
+    }
+  }
+  if (!out.length) throw new Error(`"${spec}": list the types after types=, e.g. types=pdf,jpg`)
+  return out
+}
+
+/** '10mb', '500kb' → bytes. */
+function parseFileMax(text, spec) {
+  const m = String(text).toLowerCase().match(/^(\d+)(kb|mb)$/)
+  const bytes = m ? Number(m[1]) * (m[2] === 'kb' ? 1024 : 1024 * 1024) : NaN
+  if (!m || bytes < 1 || bytes > FILE_MAX_MAX) throw new Error(`"${spec}": max=${text}: write a size like max=10mb or max=500kb (at most 100mb)`)
+  return bytes
+}
 
 /**
  * The shell-safe form (no quoting needed in bash or zsh), the one the docs use:
@@ -57,7 +90,7 @@ function readFieldSpec(spec) {
   const parts = spec.split(':')
   const [name, type] = parts
   if (!/^[a-z][a-zA-Z0-9]*$/.test(name ?? '') || !TYPES.includes(type)) throw new Error(`cannot read field "${spec}"; ${FIELD_HELP}`)
-  const out = { name, type, list: [], refTable: null, required: false, unique: false, global: false, label: undefined }
+  const out = { name, type, list: [], refTable: null, required: false, unique: false, global: false, label: undefined, many: false, fileTypes: null, maxBytes: null }
   let i = 2
   if (type === 'enum' || type === 'status') {
     if (!parts[i]) throw new Error(`"${spec}": list the values after ${type}:, separated by commas, e.g. ${name}:${type}:new,won,lost`)
@@ -68,14 +101,18 @@ function readFieldSpec(spec) {
   }
   for (; i < parts.length; i++) {
     const p = parts[i]
-    if (p === 'required') out.required = true
+    if (type === 'file' && p === 'many') out.many = true
+    else if (type === 'file' && p.startsWith('types=')) out.fileTypes = parseFileTypes(p.slice(6), spec)
+    else if (type === 'file' && p.startsWith('max=')) out.maxBytes = parseFileMax(p.slice(4), spec)
+    else if (type === 'file' && (p === 'required' || p === 'unique')) throw new Error(`"${spec}": a file field cannot be ${p}; files are added on the record page once the row exists`)
+    else if (p === 'required') out.required = true
     else if (p === 'unique') out.unique = true
     else if (p === 'global' && parts[i - 1] === 'unique') out.global = true
     else if (p.startsWith('label=')) {
       // The label is the rest of the spec, colons included.
       out.label = [p.slice(6), ...parts.slice(i + 1)].join(':')
       break
-    } else throw new Error(`"${spec}": unknown "${p}"; after the type come required, unique (or unique:global) or label=Text`)
+    } else throw new Error(`"${spec}": unknown "${p}"; after the type come ${type === 'file' ? 'many, types=pdf,jpg, max=10mb' : 'required, unique (or unique:global)'} or label=Text`)
   }
   return out
 }
@@ -85,7 +122,7 @@ function readFieldSpec(spec) {
  * ":unique" on an owned table means unique among one owner's rows; ":unique:global" means unique in the whole table (global: true).
  */
 export function parseField(spec) {
-  const { name, type, list, refTable, required, unique: uniq, global, label } = readFieldSpec(spec)
+  const { name, type, list, refTable, required, unique: uniq, global, label, many, fileTypes, maxBytes } = readFieldSpec(spec)
   const values = list
   if ((type === 'enum' || type === 'status') && (values.length === 0 || values.some((v) => !/^[A-Za-z0-9_ -]+$/.test(v.trim())))) {
     throw new Error(`${type} values for "${name}" must be letters, digits, space, _ or -`)
@@ -106,6 +143,7 @@ export function parseField(spec) {
     key,
     column: snake(key),
     refTable: refTable ?? null,
+    ...(type === 'file' ? { many: !!many, fileTypes: fileTypes ?? FILE_DEFAULT_TYPES, maxBytes: maxBytes ?? FILE_DEFAULT_MAX } : {}),
   }
 }
 
@@ -226,6 +264,15 @@ const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^
 export const used = (code, candidates) => candidates.filter((n) => new RegExp(`(^|[^\\w.$']|\\.\\.\\.)${n.replace('$', '\\$')}\\b`).test(code))
 
 export const isChoice = (f) => f.type === 'enum' || f.type === 'status'
+const isFile = (f) => f.type === 'file'
+/** Fields sent as JSON (files go through their own upload routes). */
+const isJson = (f) => f.type !== 'file'
+/** What the file field accepts, for saveUpload: { types: MIME types, extensions, accept: the <input accept> list }. */
+export function fileRules(f) {
+  const kinds = f.fileTypes.map((k) => FILE_KINDS[k])
+  return { types: [...new Set(kinds.filter((k) => !k.startsWith('.')))], extensions: kinds.filter((k) => k.startsWith('.')), accept: f.fileTypes.map((k) => `.${k}`).join(',') }
+}
+const sizeText = (bytes) => (bytes % (1024 * 1024) === 0 ? `${bytes / 1024 / 1024} MB` : `${Math.round(bytes / 1024)} KB`)
 /** Fields the list endpoint filters by: ?stage=won, ?clientId=5, ?boughtOnFrom=…&boughtOnTo=… */
 const isFilter = (f) => isChoice(f) || f.type === 'ref' || f.type === 'date' || f.type === 'datetime'
 /** Fields ?q= searches. */
@@ -266,6 +313,11 @@ function dbFile(e) {
       enum: `text('${f.column}', { enum: ${f.constName} })${nn}`,
       status: `text('${f.column}', { enum: ${f.constName} }).notNull().default(${lit(f.values[0])})`,
     }[f.type]
+    if (f.type === 'file') {
+      lines.push(`    // ${f.many ? 'Files' : 'A file'} ({ path, name, mime, size }); the bytes are in UPLOADS_DIR, sent only by GET /api/${e.url}/:id/${f.key}${f.many ? '/:n' : ''}.`)
+      lines.push(`    ${f.key}: text('${f.column}', { mode: 'json' }).$type<${f.many ? 'Stored[]' : 'Stored'}>(),`)
+      continue
+    }
     if (f.type === 'datetime') lines.push(`    // A moment (day and time), stored as a timestamp; the pages show it in the viewer's time zone.`)
     lines.push(`    ${f.key}: ${col},`)
   }
@@ -317,7 +369,11 @@ function dbFile(e) {
   if (e.tenants) head.push(`// Every row belongs to an organization (orgId); nobody sees another organization's rows.`)
   head.push(e.shared ? `// Shared data: every signed-in user${e.tenants ? ' of the organization' : ''} sees all rows; only the creator or an admin may change them.` : `// Every row has an owner: managers see only their own rows, admins see all${e.tenants ? ' of their organization' : ''}.`)
   if (e.ledger) head.push(`// A ledger: rows are only ever added (no edit, no delete); corrections are new rows.`)
+  const files = e.fields.filter(isFile)
+  // crmrails check plants a file in these columns and fails if another manager or a visitor can download it.
+  if (files.length) head.push(`// crmrails:files: ${files.map((f) => `${e.plural}.${f.key}${f.many ? '[]' : ''}`).join(', ')}`)
   head.push(`import { ${used(body, ['sqliteTable', 'text', 'integer', 'index', 'uniqueIndex']).join(', ')} } from 'drizzle-orm/sqlite-core'`)
+  if (files.length) head.push(`import type { Stored } from '../api/_files'`)
   head.push(`import { ${e.tenants ? 'organizations, users' : 'users'} } from './auth'`)
   const byFile = new Map()
   // users (a link to a person on the team) comes from ./auth, imported above.
@@ -369,7 +425,7 @@ function apiFile(e) {
   const dates = e.fields.filter((f) => f.type === 'date' || f.type === 'datetime')
   const L_ = []
   L_.push(`const input = z.object({`)
-  for (const f of e.fields.filter((f) => f.type !== 'status')) L_.push(`  ${f.key}: ${zodOf(f)},`)
+  for (const f of e.fields.filter((f) => f.type !== 'status' && isJson(f))) L_.push(`  ${f.key}: ${zodOf(f)},`)
   if (e.parent) L_.push(`  ${e.parent.key}: z.number().int(),`)
   L_.push(`})`)
   if (St) L_.push(`// The ${words(St.name)} is not set on create (it starts at '${St.values[0]}'); it changes by PATCH.`)
@@ -397,6 +453,20 @@ function apiFile(e) {
   L_.push(`  offset: z.coerce.number().int().min(0).default(0),`)
   L_.push(`})`)
   L_.push('')
+  const files = e.fields.filter(isFile)
+  if (files.length) {
+    L_.push(`// What each file field accepts. saveUpload (app/api/_files.ts) decides the type by the file's first bytes, never by its name.`)
+    for (const f of files) {
+      const r = fileRules(f)
+      L_.push(`const ${f.uploadConst} = { area: '${e.sql.replace(/_/g, '-')}', maxBytes: ${f.maxBytes % (1024 * 1024) === 0 ? `${f.maxBytes / 1024 / 1024} * 1024 * 1024` : `${f.maxBytes / 1024} * 1024`}, types: [${r.types.map(lit).join(', ')}], extensions: [${r.extensions.map(lit).join(', ')}] }`)
+    }
+    if (files.some((f) => f.many)) L_.push(`/** The most files one ${words(S)} keeps in a field that takes several. */`, `const MAX_FILES = 20`)
+    L_.push(`/** A multipart form with one file in the field "file" (the record page sends it so). */`)
+    L_.push(`const oneFile = zValidator('form', z.object({ file: z.file() }), (r) => {`)
+    L_.push(`  if (!r.success) throw new HTTPException(400, { message: 'send one file in the form field "file"' })`)
+    L_.push(`})`)
+    L_.push('')
+  }
   if (!owned && !e.ledger) {
     L_.push(`/** The row, if it exists and this user may change it (its creator or an admin). */`)
     L_.push(`function editable(user: SessionUser, id: number) {`)
@@ -548,8 +618,13 @@ function apiFile(e) {
       L_.push(`    const row = db.delete(${T}).where(${byId('user', 'id')}).returning().get()`)
     }
     L_.push(`    if (!row) notFound('${words(S)}')${log('deleted')}`)
+    for (const f of files) {
+      if (f.many) L_.push(`    for (const file of row.${f.key} ?? []) removeStored(file.path)`)
+      else L_.push(`    if (row.${f.key}) removeStored(row.${f.key}.path)`)
+    }
     L_.push(`    return c.json({ ok: true })`)
     L_.push(`  })`)
+    L_.push(...fileRoutes(e, { owned, byId, label }))
   }
   const code = L_.join('\n')
   const bare = stripComments(code)
@@ -565,6 +640,7 @@ function apiFile(e) {
   H.push(`import { Hono } from 'hono'`)
   if (code.includes('HTTPException')) H.push(`import { HTTPException } from 'hono/http-exception'`)
   H.push(`import { z } from 'zod'`)
+  if (files.length) H.push(`import { zValidator } from '@hono/zod-validator'`)
   H.push(`import { ${['and', 'count', 'desc', 'eq', 'getTableColumns', 'gte', 'like', 'lte', 'or'].filter((n) => new RegExp(`(^|[^\\w.$]|\\.\\.\\.)${n}\\(`).test(bare)).join(', ')} } from 'drizzle-orm'`)
   H.push(`import { db } from '../db/client'`)
   H.push(`import { ${schemaImports.join(', ')} } from '../db/schema'`)
@@ -572,8 +648,78 @@ function apiFile(e) {
   H.push(`import { ${used(bare, ['body', 'query']).join(', ')} } from './_validate'`)
   H.push(`import { ${used(bare, ['assertVisible', 'inOrg', 'notFound', 'visibleTo']).join(', ')} } from './_owned'`)
   if (e.roles) H.push(`import { allow } from './_roles'`)
+  if (files.length) H.push(`import { ${used(bare, ['removeStored', 'saveUpload', 'sendStored']).join(', ')} } from './_files'`)
   H.push(`import { logActivity } from '${e.logFrom}'`)
   return H.join('\n') + '\n\n' + code + '\n'
+}
+
+/**
+ * Routes of the file fields: GET sends a file to whoever may see the row (the same filter as GET /:id), POST (multipart, field
+ * "file") stores one (a single file replaces the old one, a many field appends), DELETE removes one. Edits need the same
+ * right as PATCH. The row is read again after the upload: it may have changed or gone while the file was being written.
+ */
+function fileRoutes(e, { owned, byId, label }) {
+  const T = e.plural
+  const S = words(e.singular)
+  const out = []
+  const read = (user) => (owned ? `visibleRow(${user}, id)` : byId(user, 'id'))
+  // Shared rows: everyone signed in reads; editable() returns the row only to its creator or an admin (403 otherwise).
+  const editRow = (name) => (owned ? [`    const ${name} = db.select().from(${T}).where(visibleRow(user, id)).get()`, `    if (!${name}) notFound('${S}')`] : [`    const ${name} = editable(user, id)`])
+  const mayEdit = owned ? [`    if (!db.select({ id: ${T}.id }).from(${T}).where(visibleRow(user, id)).get()) notFound('${S}')`] : [`    editable(user, id)`]
+  const log = (summary) => `    logActivity(user, '${e.singular}', id, 'updated', ${label} + ${summary})`
+  const head = [`    const user = c.get('user')`, `    const id = Number(c.req.param('id'))`]
+  // A shared table outside an app with organizations reads a row by id alone: no user needed.
+  const readHead = /\buser\b/.test(read('user')) ? head : head.slice(1)
+  for (const f of e.fields.filter(isFile)) {
+    const base = `/:id/${f.key}`
+    const one = f.many ? `${base}/:n` : base
+    out.push(`  // ${pascal(words(f.name))}: sent only to whoever may see the ${S}.`)
+    out.push(`  .get('${one}', (c) => {`)
+    out.push(...readHead)
+    out.push(`    const row = db.select({ files: ${T}.${f.key} }).from(${T}).where(${read('user')}).get()`)
+    out.push(f.many ? `    const file = row?.files?.[Number(c.req.param('n'))]` : `    const file = row?.files`)
+    out.push(`    if (!file) notFound('file')`)
+    out.push(`    return sendStored(c, file.path, { name: file.name, mime: file.mime, inline: true })`)
+    out.push(`  })`)
+    out.push(`  .post('${base}', oneFile, async (c) => {`)
+    out.push(...head)
+    if (f.many) {
+      out.push(...editRow('before'))
+      out.push(`    if ((before.${f.key} ?? []).length >= MAX_FILES) throw new HTTPException(409, { message: \`no more than \${MAX_FILES} files here\` })`)
+    } else out.push(...mayEdit)
+    out.push(`    const stored = await saveUpload(c.req.valid('form').file, ${f.uploadConst})`)
+    out.push(`    const row = db.select().from(${T}).where(${read('user')}).get()`)
+    out.push(`    if (!row) {`)
+    out.push(`      removeStored(stored.path)`)
+    out.push(`      notFound('${S}')`)
+    out.push(`    }`)
+    if (f.many) {
+      out.push(`    db.update(${T}).set({ ${f.key}: [...(row.${f.key} ?? []), stored] }).where(eq(${T}.id, id)).run()`)
+    } else {
+      out.push(`    db.update(${T}).set({ ${f.key}: stored }).where(eq(${T}.id, id)).run()`)
+      out.push(`    if (row.${f.key}) removeStored(row.${f.key}.path)`)
+    }
+    out.push(log(`' · + ' + stored.name`))
+    out.push(`    return c.json(stored)`)
+    out.push(`  })`)
+    out.push(`  .delete('${one}', (c) => {`)
+    out.push(...head, ...editRow('row'))
+    if (f.many) {
+      out.push(`    const n = Number(c.req.param('n'))`)
+      out.push(`    const file = row.${f.key}?.[n]`)
+      out.push(`    if (!file) notFound('file')`)
+      out.push(`    db.update(${T}).set({ ${f.key}: (row.${f.key} ?? []).filter((_, i) => i !== n) }).where(eq(${T}.id, id)).run()`)
+    } else {
+      out.push(`    const file = row.${f.key}`)
+      out.push(`    if (!file) notFound('file')`)
+      out.push(`    db.update(${T}).set({ ${f.key}: null }).where(eq(${T}.id, id)).run()`)
+    }
+    out.push(`    removeStored(file.path)`)
+    out.push(log(`' · − ' + file.name`))
+    out.push(`    return c.json({ ok: true })`)
+    out.push(`  })`)
+  }
+  return out
 }
 
 /** Form state keys and how each becomes JSON. withStatus: the record page also edits the status. */
@@ -582,7 +728,7 @@ export function formParts(e, { withStatus = false } = {}) {
   const toJson = []
   const fromRow = []
   for (const f of e.fields) {
-    if (f.type === 'status' && !withStatus) continue
+    if ((f.type === 'status' && !withStatus) || isFile(f)) continue
     const k = f.name
     if (f.type === 'bool') {
       init.push(`${k}: false`)
@@ -638,7 +784,7 @@ export function formFields(e, indent, { withStatus = false, statusFrom = null } 
   const select = (L, key, required) =>
     `<Select value={form.${key}} onChange={set('${key}')}${required ? ' required' : ''} options={[{ value: '', label: '—' }, ...(${L.items} ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`
   for (const f of e.fields) {
-    if (f.type === 'status' && !withStatus) continue
+    if ((f.type === 'status' && !withStatus) || isFile(f)) continue
     const req = f.required ? ' required' : ''
     let input
     if (f.type === 'bool') input = `<input type="checkbox" checked={form.${f.name}} onChange={(e) => setForm({ ...form, ${f.name}: e.target.checked })} />`
@@ -662,8 +808,16 @@ const linkCell = (L, row) => {
   return L.hasCard ? `${row}.${L.key} == null ? '' : <a href={link('/${L.url}/:id', { id: ${row}.${L.key} })}>{${text}}</a>` : `${row}.${L.key} == null ? '' : ${text}`
 }
 
-export function cellOf(f, row) {
+/** The API route that sends file n of field f of the row (it checks the row's access). */
+export const fileHref = (e, f, row, n = null) => `\`/api/${e.url}/\${${row}.id}/${f.key}${f.many ? (n === null ? '/0' : `/\${${n}}`) : ''}\``
+
+export function cellOf(f, row, e) {
   if (f.type === 'ref') return linkCell(f.link, row)
+  if (f.type === 'file') {
+    return f.many
+      ? `${row}.${f.key}?.length ? <FileLink href={${fileHref(e, f, row)}} file={${row}.${f.key}[0]} more={${row}.${f.key}.length - 1} /> : ''`
+      : `${row}.${f.key} ? <FileLink href={${fileHref(e, f, row)}} file={${row}.${f.key}} /> : ''`
+  }
   return {
     text: `${row}.${f.key}`,
     email: `${row}.${f.key}`,
@@ -677,7 +831,7 @@ export function cellOf(f, row) {
   }[f.type]
 }
 
-const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'Input', 'Pager', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
+const KIT = ['Badge', 'Button', 'Card', 'DetailList', 'ErrorText', 'Field', 'FileField', 'FileLink', 'Input', 'Pager', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'toLocalInput', 'useAction', 'useQuery']
 /** The import lines of a page, from what its code uses. */
 export function pageImports(e, code, { params = false } = {}) {
   const consts = [...e.fields.filter(isChoice).map((f) => f.constName), ...(e.flow ? [`${e.status.constName}_FLOW`] : [])]
@@ -793,7 +947,7 @@ function listPage(e) {
   const { init, toJson } = formParts(e)
   const labelCell = e.labelField ? `r.${e.labelField.key} || '#' + r.id` : "'#' + r.id"
   const cols = [`{ key: 'name', title: ${tr(e.labelField ? labelOf(e.labelField) : e.singularTitle)}, render: (r) => <a href={link('/${e.url}/:id', { id: r.id })}>{${labelCell}}</a> }`]
-  for (const f of e.fields.filter((f) => f !== e.labelField)) cols.push(`{ key: '${f.key}', title: ${tr(labelOf(f))}, render: (r) => ${cellOf(f, 'r')} }`)
+  for (const f of e.fields.filter((f) => f !== e.labelField)) cols.push(`{ key: '${f.key}', title: ${tr(labelOf(f))}, render: (r) => ${cellOf(f, 'r', e)} }`)
   if (e.parent) cols.push(`{ key: '${e.parent.key}', title: ${tr(e.parent.title)}, render: (r) => ${linkCell(e.parent, 'r')} }`)
   const filters = listFilters(e)
   const L = []
@@ -909,10 +1063,19 @@ function cardPage(e) {
   const { toJson, fromRow } = formParts(e, { withStatus: true })
   const S = tr(e.singularTitle)
   const title = e.labelField ? `String(r.${e.labelField.key} || ${S} + ' #' + r.id)` : `${S} + ' #' + r.id`
-  const items = e.fields.map((f) => `{ label: ${tr(labelOf(f))}, value: ${cellOf(f, 'r')} }`)
+  const edit = !e.ledger
+  const files = e.fields.filter(isFile)
+  /** A file field on the record page: its files (images as a preview), Remove, and a picker that uploads at once. */
+  const fileValue = (f) => {
+    const P = pascal(f.name)
+    const list = f.many ? `r.${f.key} ?? []` : `r.${f.key} ? [r.${f.key}] : []`
+    const href = f.many ? `(n) => ${fileHref(e, f, 'r', 'n')}` : `() => ${fileHref(e, f, 'r')}`
+    const acts = edit ? ` accept="${fileRules(f).accept}" onUpload={(file) => upload${P}.run(file)} onRemove={(${f.many ? 'n' : ''}) => remove${P}.run(${f.many ? 'n' : ''})} error={upload${P}.error ?? remove${P}.error}` : ''
+    return `<FileField files={${list}} href={${href}}${acts} />`
+  }
+  const items = e.fields.map((f) => `{ label: ${tr(labelOf(f))}, value: ${isFile(f) ? fileValue(f) : cellOf(f, 'r', e)} }`)
   if (e.parent) items.push(`{ label: ${tr(e.parent.title)}, value: ${linkCell(e.parent, 'r')} }`)
   items.push(`{ label: t('Added'), value: date(r.createdAt) }`)
-  const edit = !e.ledger
   const L = []
   L.push(`export function ${e.Singular}Card() {`)
   L.push(`  const { id } = useParams<{ id: string }>()`)
@@ -934,6 +1097,20 @@ function cardPage(e) {
     L.push(`    await call(client.api.${e.url}[':id'].$delete({ param: { id } }))`)
     L.push(`    window.location.hash = '/${e.url}'`)
     L.push(`  })`)
+    for (const f of files) {
+      const P = pascal(f.name)
+      const at = `client.api.${e.url}[':id'].${f.key}`
+      L.push(`  const upload${P} = useAction(async (file: File) => {`)
+      L.push(`    await call(${at}.$post({ param: { id }, form: { file } }))`)
+      L.push(`    row.reload()`)
+      L.push(`    history.reload()`)
+      L.push(`  })`)
+      L.push(`  const remove${P} = useAction(async (${f.many ? 'n: number' : ''}) => {`)
+      L.push(f.many ? `    await call(${at}[':n'].$delete({ param: { id, n: String(n) } }))` : `    await call(${at}.$delete({ param: { id } }))`)
+      L.push(`    row.reload()`)
+      L.push(`    history.reload()`)
+      L.push(`  })`)
+    }
     L.push(`  const submit = (e: FormEvent) => {`)
     L.push(`    e.preventDefault()`)
     L.push(`    save.run()`)
@@ -1208,6 +1385,28 @@ function testFile(e) {
     T.push(`  expect((await a.request('PATCH', \`${url}/\${created.id}\`, {})).status).toBe(400)`)
     T.push(`})`)
   }
+  for (const f of e.ledger ? [] : e.fields.filter(isFile)) {
+    const at = (id) => `\`${url}/\${${id}}/${f.key}\``
+    const one = (id) => `\`${url}/\${${id}}/${f.key}${f.many ? '/0' : ''}\``
+    const good = sampleFile(f.fileTypes[0])
+    T.push('')
+    T.push(`test('${words(f.name)}: manager A uploads and downloads ${f.many ? 'a file' : 'the file'}; ${owned ? 'manager B gets 404' : 'manager B reads it but cannot change it'}, a visitor 401; it is deleted with the row', async () => {`)
+    T.push(`  const a = as('manager')`)
+    T.push(`  const b = as('manager')`)
+    T.push(linkLines('a') + `  const row = (await a.request('POST', '${url}', ${bodyOf(9)})).body`)
+    T.push(`  const up = await a.request('POST', ${at('row.id')}, fileForm(${good.parts}, '${good.name}'))`)
+    T.push(`  expect(up.status).toBe(200)`)
+    T.push(`  expect((await a.request('GET', ${one('row.id')})).body).toContain('crmrails test file')`)
+    T.push(`  expect((await b.request('GET', ${one('row.id')})).status).toBe(${owned ? 404 : 200})`)
+    T.push(`  expect((await b.request('POST', ${at('row.id')}, fileForm(${good.parts}, '${good.name}'))).status).toBe(${owned ? 404 : 403})`)
+    T.push(`  expect((await anon().request('GET', ${one('row.id')})).status).toBe(401)`)
+    T.push(`  // The type is read from the first bytes: a program renamed to .${f.fileTypes[0]} is refused too.`)
+    T.push(`  expect((await a.request('POST', ${at('row.id')}, fileForm(['MZ crmrails test file'], 'test.${f.fileTypes[0]}'))).status).toBe(415)`)
+    T.push(`  expect(existsSync(join(UPLOADS_DIR, up.body.path))).toBe(true)`)
+    T.push(`  expect((await a.request('DELETE', \`${url}/\${row.id}\`)).status).toBe(200)`)
+    T.push(`  expect(existsSync(join(UPLOADS_DIR, up.body.path))).toBe(false)`)
+    T.push(`})`)
+  }
   if (e.tenants) {
     // Numbers 31-33: values no other test here uses, so a unique field never collides.
     // A field and value for a PATCH that the route accepts (an empty body would not reach the organization filter).
@@ -1233,15 +1432,38 @@ function testFile(e) {
     T.push(`  expect(created.body.orgId).toBe(a.user.orgId)`)
     T.push(`})`)
   }
+  const fileTests = !e.ledger && e.fields.some(isFile)
+  if (fileTests) {
+    T.push('')
+    T.push(`/** A multipart form with one file, as the record page sends it. */`)
+    T.push(`function fileForm(parts: BlobPart[], name: string) {`)
+    T.push(`  const form = new FormData()`)
+    T.push(`  form.append('file', new File(parts, name))`)
+    T.push(`  return form`)
+    T.push(`}`)
+  }
   const code = T.join('\n')
   const H = []
   H.push(`// ${pascal(words(e.plural))}: tests written by \`crmrails add entity\`. crmrails check runs them.`)
   H.push(`// Add the business rules of ${words(e.plural)} here: what must be refused, what must add up.`)
   H.push(`import { expect, test } from 'bun:test'`)
+  if (fileTests) H.push(`import { existsSync } from 'node:fs'`, `import { join } from 'node:path'`, `import { UPLOADS_DIR } from '../api/_files'`)
   const tables = [...new Set([...required, ...(foreign ? [foreign] : [])].map((L) => L.table).filter((t) => t !== 'users'))]
   if (tables.length) H.push(`import { ${tables.join(', ')} } from '../db/schema'`)
   H.push(`import { ${used(code, ['anon', 'as', 'newOrg', 'seed']).join(', ')} } from './harness'`)
   return H.join('\n') + '\n\n' + code + '\n'
+}
+
+/** A small file of this kind that saveUpload accepts (the right first bytes), with the text 'crmrails test file' in it. */
+export function sampleFile(kind) {
+  const text = 'crmrails test file'
+  const bytes = { jpg: [0xff, 0xd8, 0xff, 0xe0], png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] }[kind]
+  const head = { pdf: '%PDF-1.4 ', gif: 'GIF89a ', webp: 'RIFF0000WEBP ' }[kind] ?? ''
+  return {
+    parts: bytes ? `[new Uint8Array([${bytes.map((b) => `0x${b.toString(16).padStart(2, '0')}`).join(', ')}]), ${lit(text)}]` : `[${lit(head + text)}]`,
+    bytes: bytes ? [...bytes, ...Buffer.from(text)] : [...Buffer.from(head + text)],
+    name: `test.${kind}`,
+  }
 }
 
 // ---------------------------------------------------------------------------- command
@@ -1270,14 +1492,37 @@ export function ensureActivity(root) {
   return { from: './_activity', installed: true }
 }
 
-/** The Pager block of app/ui/kit.tsx, for apps made before it existed. Returns true when it was added. */
-function ensurePager(root) {
+/** A block of app/ui/kit.tsx (Pager, FileLink, FileField), for apps made before it existed. Returns true when it was added. */
+function ensureKitBlock(root, name, start) {
   const kit = join(root, 'app', 'ui', 'kit.tsx')
   const text = readFileSync(kit, 'utf8')
-  if (/export function Pager\b/.test(text)) return false
-  const block = readFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'kit.tsx'), 'utf8').match(/\n\/\*\* Page through a list[\s\S]*?\n}\n/)
-  if (!block) throw new Error('the Pager block is missing from the crmrails template')
+  if (new RegExp(`export function ${name}\\b`).test(text)) return false
+  const block = readFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'kit.tsx'), 'utf8').match(new RegExp(`\\n\\/\\*\\* ${start}[\\s\\S]*?\\n}\\n`))
+  if (!block) throw new Error(`the ${name} block is missing from the crmrails template`)
   writeFileSync(kit, text.trimEnd() + '\n' + block[0])
+  return true
+}
+const ensurePager = (root) => ensureKitBlock(root, 'Pager', 'Page through a list')
+
+/**
+ * The generated file tests send a FormData through as(...).request; app/test/harness.ts of apps made before that
+ * sent JSON only. Returns true when the harness was changed, null when it was edited too much to change.
+ */
+function ensureHarnessForms(root) {
+  const path = join(root, 'app', 'test', 'harness.ts')
+  if (!existsSync(path)) return null
+  const text = readFileSync(path, 'utf8')
+  if (text.includes('instanceof FormData')) return false
+  const old = ["  const headers: Record<string, string> = { 'content-type': 'application/json' }", '  if (cookie) headers.cookie = cookie', '  const res = await api.request(`/api${path}`, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) }, { ip })'].join('\n')
+  if (!text.includes(old)) return null
+  const now = [
+    '  // A FormData (a file upload) goes as multipart; anything else as JSON.',
+    '  const form = json instanceof FormData',
+    "  const headers: Record<string, string> = form ? {} : { 'content-type': 'application/json' }",
+    '  if (cookie) headers.cookie = cookie',
+    '  const res = await api.request(`/api${path}`, { method, headers, body: json === undefined ? undefined : form ? json : JSON.stringify(json) }, { ip })',
+  ].join('\n')
+  writeFileSync(path, text.replace(old, now))
   return true
 }
 
@@ -1374,11 +1619,13 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
       ...f,
       positive: opts.ledger && (f.type === 'int' || f.type === 'money') && !opts.signed.includes(f.name),
       constName: `${snake(singular).toUpperCase()}_${snake(f.name).toUpperCase()}`,
+      uploadConst: `${snake(f.name).toUpperCase()}_UPLOAD`,
     })),
     parent: null,
     links: [],
   }
   e.status = status ? e.fields.find((f) => f.name === status.name) : null
+  if (e.ledger && e.fields.some(isFile)) throw new Error('a --ledger row never changes, so files cannot be added to it later; keep the file field on the parent (e.g. the contract) or drop --ledger')
   const seen = new Set()
   for (const f of e.fields) {
     if (e.tenants && f.key === 'orgId') throw new Error(`"${f.name}": orgId is added automatically in an app with organizations; pick another field name`)
@@ -1420,6 +1667,9 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   const activity = ensureActivity(root)
   e.logFrom = activity.from
   const pagerAdded = ensurePager(root)
+  const hasFiles = e.fields.some(isFile)
+  const fileKit = hasFiles ? [ensureKitBlock(root, 'FileLink', 'A stored file'), ensureKitBlock(root, 'FileField', 'The files of one field')].some(Boolean) : false
+  const harness = hasFiles && !e.ledger ? ensureHarnessForms(root) : false
   const files = {
     [`app/db/${plural}.ts`]: dbFile(e),
     [`app/api/${plural}.ts`]: apiFile(e),
@@ -1463,7 +1713,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
       parent: e.parent?.table ?? null,
       // crmrails try checks that a row the admin links to manager A's record is A's.
       ownerFrom: e.ownerLink?.key ?? null,
-      fields: e.fields.map((f) => ({ name: f.name, type: f.type, key: f.key, required: f.required, ...(f.unique ? { unique: true } : {}), ...(f.global ? { global: true } : {}), ...(f.label ? { label: f.label } : {}), ...(f.refTable ? { ref: f.refTable } : {}), ...(f.values.length ? { values: f.values } : {}) })),
+      fields: e.fields.map((f) => ({ name: f.name, type: f.type, key: f.key, required: f.required, ...(f.unique ? { unique: true } : {}), ...(f.global ? { global: true } : {}), ...(f.label ? { label: f.label } : {}), ...(f.refTable ? { ref: f.refTable } : {}), ...(f.values.length ? { values: f.values } : {}), ...(isFile(f) ? { many: f.many, types: f.fileTypes, maxBytes: f.maxBytes } : {}) })),
     },
   }
   saveConfig(root, fresh)
@@ -1472,6 +1722,9 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   const roles = Object.keys(loadConfig(root).roles ?? {})
   if (e.roles && roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/${plural} until app/db/roles.ts gives it to them (crmrails help roles)`)
   if (pagerAdded) out.push('app/ui/kit.tsx: added Pager (the list pages use it)')
+  if (fileKit) out.push('app/ui/kit.tsx: added FileLink and FileField (the pages show files with them)')
+  if (harness === true) out.push('app/test/harness.ts: request() now sends a FormData as multipart (the file tests use it)')
+  if (harness === null) out.push('app/test/harness.ts: make request() send a FormData as multipart (no content-type header, the FormData as body); the file tests need it')
   if (snap) out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
   if (migrate) {
@@ -1504,7 +1757,7 @@ function jsonOf(f) {
  * What `add entity` made, in a few lines, so an agent need not open the files to learn it:
  * routes with methods, the JSON body, pages, files, and where business rules go.
  */
-function entitySummary(e, files, tabs, activityAdded, kinds = null) {
+function entitySummary(e, written, tabs, activityAdded, kinds = null) {
   const T = e.url
   const O = e.ownerLink
   const kind = e.shared
@@ -1513,12 +1766,17 @@ function entitySummary(e, files, tabs, activityAdded, kinds = null) {
   const out = [`added ${e.plural} (${kind}${e.ledger ? '; ledger: rows are only added' : ''}${e.tenants ? '; inside one organization' : ''})`]
   const params = [...(e.fields.some(isSearched) ? ['q'] : []), ...e.links.map((L) => L.key), ...e.fields.filter(isChoice).map((f) => f.key), ...e.fields.filter((f) => f.type === 'date' || f.type === 'datetime').flatMap((f) => [`${f.key}From`, `${f.key}To`]), 'limit', 'offset']
   out.push(`  api    GET POST /api/${T} · ${e.ledger ? 'GET' : 'GET PATCH DELETE'} /api/${T}/:id; the list takes ${params.map((p) => `?${p}=`).join(' ')} and answers { rows, total }`)
-  const body = [...e.fields.map((f) => (kinds && f.name === 'kind' ? `${jsonOf(f)} (${kinds.plus.join(', ')} add${kinds.plus.length > 1 ? '' : 's'}, ${kinds.minus.join(', ')} subtract${kinds.minus.length > 1 ? '' : 's'})` : jsonOf(f))), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : [])]
+  const body = [...e.fields.filter(isJson).map((f) => (kinds && f.name === 'kind' ? `${jsonOf(f)} (${kinds.plus.join(', ')} add${kinds.plus.length > 1 ? '' : 's'}, ${kinds.minus.join(', ')} subtract${kinds.minus.length > 1 ? '' : 's'})` : jsonOf(f))), ...(e.parent ? [`${e.parent.key}* id of ${e.parent.table}`] : [])]
   out.push(`  json   ${body.join(', ')}${body.some((b) => /^\w+\*/.test(b)) ? ' (* required)' : ''}${e.tenants ? '; orgId comes from the session' : ''}`)
+  const files = e.fields.filter(isFile)
+  if (files.length) {
+    const what = files.map((f) => `${f.key}${f.many ? ` (many, up to 20): GET DELETE /api/${T}/:id/${f.key}/:n, POST /api/${T}/:id/${f.key} adds` : `: GET POST DELETE /api/${T}/:id/${f.key}`} [${f.fileTypes.join(' ')} ≤ ${sizeText(f.maxBytes)}]`)
+    out.push(`  upload ${what.join('; ')}; POST is multipart with the field "file"; only who may see the row downloads; deleted with the row`)
+  }
   const pages = [`/#/${T} (list${e.kanban ? ', lanes' : ''})`, `/#/${T}/:id (record)`, ...tabs.map((t) => `tab on ${t}`)]
   if (activityAdded) pages.push('/#/activity (activity log, new)')
   out.push(`  pages  ${pages.join(', ')}`)
-  out.push(`  files  ${files.join(' ')}`)
+  out.push(`  files  ${written.join(' ')}`)
   const flow = e.flow ? `; allowed ${words(e.status.name)} moves: ${e.status.constName}_FLOW in app/db/${T}.ts` : ''
   out.push(`  rules  business rules go in app/api/${T}.ts (${e.ledger ? '.post' : '.post / .patch'}, before the db call)${flow}; a test for each in app/test/${T}.test.ts, whose bodies come from valid${e.Singular}() at its top: after a format rule, change the values there`)
   return out
@@ -1526,6 +1784,8 @@ function entitySummary(e, files, tabs, activityAdded, kinds = null) {
 
 /** Texts of the list pages (search, filters, pages) and of the empty-PATCH answer, in template/base/app/locales/ru.ts. */
 const LIST_TEXTS = ['Search', 'All', '{field} from', '{field} to', '{from}–{to} of {total}', 'Previous', 'Next', 'nothing to change: send at least one field']
+/** Texts of file fields (kit FileField, the upload routes), in template/base/app/locales/ru.ts. */
+const FILE_TEXTS = ['Remove', 'file', 'file not found', 'send one file in the form field "file"', 'no more than 20 files here']
 
 /** Keys of every app/locales/ru*.ts dictionary. */
 export function localeKeys(root) {
@@ -1550,6 +1810,7 @@ export function addTranslationStubs(root, e) {
   if (e.parent && ascii(e.parent.title)) english.push(e.parent.title)
   // The list page and its server messages; apps made before they existed have no entry yet.
   english.push(...LIST_TEXTS)
+  if (e.fields.some(isFile)) english.push(...FILE_TEXTS)
   const have = localeKeys(root)
   const added = []
   // Server messages name the record in English ("car not found"); the browser translates the name.
