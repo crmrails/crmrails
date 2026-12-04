@@ -40,7 +40,7 @@ Staff: clients, projects with a status, documents with a file, requests; each ma
 ## What check and try proved
 
 ```json
-{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":12,"routes":63,"seeded":["clients","documents","projects","requests"],…,"accounts":["client"],"uploads":["documents.file"],…},"tests":{"ran":true,"files":6,"passed":45,"failed":0}}
+{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":12,"routes":64,"seeded":["clients","documents","projects","requests"],…,"accounts":["client"],"uploads":["documents.file"],…},"tests":{"ran":true,"files":6,"passed":46,"failed":0}}
 ```
 
 ```text
@@ -54,7 +54,7 @@ all passed
 
 ## Not generated
 
-Outside accounts see rows linked **directly** to their record (not the lines of an order, two links away: a route by hand), may add rows, and never edit or delete. No messaging thread or e-mail per request (comments per record exist for staff: `add comments`), no payments or invoices to pay, no self sign-up unless you add `--signup`. Not available in `--tenants` apps.
+Outside accounts see rows linked **directly** to their record (not the lines of an order, two links away: a route by hand), may add rows, and never edit or delete. No messaging thread or e-mail per request (comments per record exist for staff: `add comments`), no self sign-up unless you add `--signup`. Invoices clients pay themselves are one more generator: an `invoices` entity with `amount:money`, the accounts made with `--sees invoices`, then `bunx crmrails add payments invoices --amount amount --for client` (Stripe or manual; we ran it on a separate app: `check` green, 60 routes, 28 tests; pattern in [Monthly fees per family](https://crmrails.com/use-cases/memberships-and-fees)). Not available in `--tenants` apps.
 
 ## Variants
 

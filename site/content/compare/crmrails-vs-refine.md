@@ -15,7 +15,8 @@ This page compares crmrails {{version}} with [Refine](https://refine.dev), a Rea
 | Admin UI | Generated pages with one UI kit | Hooks and components with integrations for several UI libraries; more freedom in look and layout |
 | Access rules | Enforced on the server and probed by `crmrails check` calling every route as other users | An access-control provider and `useCan` / `<CanAccess>` in the UI; the backend you choose must enforce the rules on the server |
 | Backend | Generated with the app: tables, API, migrations, tests | Yours to bring or build |
-| Booking | `add booking` generator | Not built in |
+| Booking and classes | `add booking` and `add classes` generators | Not built in |
+| Payments | `add payments`: Stripe Checkout or manual, pay links, class packs, monthly charges; paid only by a verified webhook, probed by `check` | Not built in: Refine is the front end; payments live in your back end |
 | Deploy and rollback | `crmrails ship` to your own server, automatic rollback of code and database | The front end deploys as a web app anywhere; the backend has its own deploy |
 | Database | SQLite only, one server | Whatever the backend uses |
 | Maturity | Version {{version}}, one maintainer, no production deployments reported | Open source since 2021, widely used, active community |

@@ -1,6 +1,6 @@
 ---
 title: What you can build with crmrails: use cases
-description: Clinic and salon booking, a CRM moved off HubSpot, client portals, inventory, internal tools with roles and lead capture: exact commands and real output.
+description: Booking, group classes, monthly fees, a tool library, a CRM moved off HubSpot, portals, inventory, internal tools, leads: exact commands and real output.
 h1: Use cases
 type: WebPage
 order: 0
@@ -15,7 +15,7 @@ Each page below is a complete build with crmrails {{version}}: the request in pl
 
 {{readme: More requests in a few lines}}
 
-We ran the dealer portal and the rentals commands on {{released}}: the dealer portal's `check` probed 51 routes and passed 32 tests, and `try` printed `✓ dealer accounts: staff invite two to two dealers; each joins by its link and sees only its own orders (adds them), items (shared, read); neither opens staff routes nor staff theirs; logout ends it` and `all passed`. The rentals app's `try` printed `✓ renter accounts: … each joins by its link and sees only its own entries` and `all passed`.
+We ran the dealer portal, rentals and dance school commands on {{released}}: the dealer portal's `check` probed 52 routes and passed 33 tests, and `try` printed `✓ dealer accounts: staff invite two to two dealers; each joins by its link and sees only its own orders (adds them), items (shared, read); neither opens staff routes nor staff theirs; logout ends it` and `all passed`. The rentals app's `try` printed `✓ renter accounts: … each joins by its link and sees only its own entries` and `all passed`. The dance school's `check` probed 82 routes, including the payment routes of both tables, and passed 66 tests; its `try` printed `all passed`.
 
 ## Not on this list?
 

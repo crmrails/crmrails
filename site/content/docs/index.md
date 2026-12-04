@@ -1,6 +1,6 @@
 ---
 title: crmrails docs: start, guides, reference and recipes
-description: Documentation for crmrails, the web-app framework built for AI coding agents: quick start, guides, CLI and generator reference, and 17 recipes.
+description: Documentation for crmrails, the web-app framework built for AI coding agents: quick start, guides, CLI and generator reference, and 19 recipes.
 h1: crmrails documentation
 type: WebPage
 order: 1

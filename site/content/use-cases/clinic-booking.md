@@ -44,7 +44,7 @@ How the pieces map to the request:
 ## What check and try proved
 
 ```json
-{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":11,"routes":62,"seeded":["patients","notes"],…,"roles":["frontDesk"],…},"tests":{"ran":true,"files":8,"passed":48,"failed":0}}
+{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":11,"routes":62,"seeded":["patients","notes"],…,"roles":["frontDesk"],…},"tests":{"ran":true,"files":8,"passed":49,"failed":0}}
 ```
 
 ```text
@@ -227,7 +227,7 @@ test('the front desk registers and edits patients for a therapist, books them, a
 5. `bunx crmrails check`, then `bunx crmrails try`. With the code above `check` answered:
 
 ```json
-{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":11,"routes":62,"seeded":["patients","notes"],…,"roles":["frontDesk"],…},"tests":{"ran":true,"files":9,"passed":53,"failed":0}}
+{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":11,"routes":62,"seeded":["patients","notes"],…,"roles":["frontDesk"],…},"tests":{"ran":true,"files":9,"passed":54,"failed":0}}
 ```
 
 and `try` printed the same lines as above, ending in `all passed`.
@@ -260,7 +260,7 @@ rm .crmrails/backups/db-2026-12-04.db .crmrails/backups/uploads-2026-12-04.tgz  
 
 ## Not generated
 
-A cancellation cut-off (only a booking that has already started is refused), an e-mail to the therapist about a new booking, buffers between sessions, prepayment, SMS reminders, video calls, insurance billing. For a ready product instead, look at clinic and physio practice-management software such as **Cliniko** or **Jane**, which come with online booking, reminders, clinical notes and the compliance terms of a vendor that stores health records; generic scheduling tools (Acuity Scheduling, Calendly) cover booking only.
+A cancellation cut-off (only a booking that has already started is refused), an e-mail to the therapist about a new booking, buffers between sessions, prepayment on the booking page, SMS reminders, video calls, insurance billing. Payment for sessions: `add payments` works on tables made by `add entity` (it refuses the bookings table), so an `invoices` entity linked to the patient can be paid by a pay link or marked paid at the desk ([payments recipe](https://crmrails.com/docs/recipes/payments)); a package of 10 sessions is `add payments … --kind package --uses <table>`, as in the [yoga studio](https://crmrails.com/use-cases/yoga-studio-classes). For a ready product instead, look at clinic and physio practice-management software such as **Cliniko** or **Jane**, which come with online booking, reminders, clinical notes and the compliance terms of a vendor that stores health records; generic scheduling tools (Acuity Scheduling, Calendly) cover booking only.
 
 ## Recipes used
 

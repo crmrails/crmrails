@@ -14,7 +14,8 @@ This page compares crmrails {{version}} with [Next.js](https://nextjs.org) on [S
 | Stack | TypeScript: Bun, Hono, Drizzle, React 19, Zod; one process | TypeScript: Next.js (React) front end and server; Supabase for Postgres, auth, storage and functions |
 | Admin UI | Generated list and record pages, kanban, calendars, reports, team page | You build the staff UI yourself; Supabase Studio is a database dashboard for developers, not an admin panel for staff |
 | Access rules | Owner filter, roles and outside accounts generated; `crmrails check` calls every route as other users and fails on a leak | Postgres Row Level Security policies, enforced by the database; Supabase's docs recommend enabling RLS on every exposed table; you test the policies |
-| Booking | `add booking` generator | Not built in; build it or use a booking SaaS |
+| Booking and classes | `add booking` (slots, seats, a public page) and `add classes` (a timetable with places and a waitlist) | Not built in; build it or use a booking SaaS |
+| Payments | `add payments`: Stripe Checkout or manual, pay links, class packs, monthly charges, accounts pay their own; paid only by a verified webhook; `check` tries forged, unsigned and repeated webhooks and amounts from the request. No carts or taxes | You integrate Stripe (or another provider) yourself; starter templates for subscriptions exist; verifying webhooks, applying each event once and taking the price from the server are your code and your tests |
 | Deploy and rollback | `crmrails ship` to your own server; automatic rollback of code and database on a failed health check | Vercel, Netlify or any Node host for Next.js (Vercel can roll back to an earlier deployment); Supabase hosted or self-hosted; database migrations are not rolled back with the code |
 | Database | SQLite only, one server | Postgres, managed, with extensions and replication options |
 | Maturity | Version {{version}}, one maintainer, no production deployments reported | Both widely used in production, large communities |
@@ -34,6 +35,6 @@ This page compares crmrails {{version}} with [Next.js](https://nextjs.org) on [S
 - you want access rules probed by calling every route as other users, not only declared as policies;
 - you want deploys to your own server with an automatic rollback of code and data.
 
-In the final blind measurement on {{version}}, AI judges sent SaaS products and marketplaces to Next.js + Supabase rather than crmrails, rightly: see [Evidence](https://crmrails.com/evidence).
+In the blind measurement on 0.3.0, AI judges sent SaaS products and marketplaces to Next.js + Supabase rather than crmrails, rightly: see [Evidence](https://crmrails.com/evidence).
 
 More: [When to use crmrails](https://crmrails.com/docs/when-to-use) · [All comparisons](https://crmrails.com/compare)

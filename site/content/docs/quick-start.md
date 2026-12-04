@@ -1,6 +1,6 @@
 ---
 title: crmrails quick start: a working app in five minutes
-description: Create a crmrails app, add a table, and get a green crmrails check and try in under five minutes. Real commands and output for version 0.3.0.
+description: Create a crmrails app, add a table, and get a green crmrails check and try in under five minutes. Real commands and output for version 0.4.0.
 h1: Quick start
 order: 1
 llms: first app, one table, a green check and try, with real output
@@ -28,7 +28,7 @@ npx crmrails create my-app
 ```
 
 ```text
-created my-app (crmrails 0.3.0): sign-in, roles, team; no business tables yet
+created my-app (crmrails 0.4.0): sign-in, roles, team; no business tables yet
 next: cd my-app && bun run dev (http://localhost:3000, the first account is admin). Agents: read AGENTS.md
 ```
 
@@ -50,8 +50,8 @@ added clients (owned: managers see their own, admins all)
   pages  /#/clients (list), /#/clients/:id (record), /#/activity (activity log, new)
   files  app/db/clients.ts app/api/clients.ts app/ui/pages/Clients.tsx app/ui/pages/ClientCard.tsx app/test/clients.test.ts
   rules  business rules go in app/api/clients.ts (.post / .patch, before the db call); a test for each in app/test/clients.test.ts …
-snapshot: 2026-12-04T05-43-29-134Z
-migration: created 0001_known_major_mapleleaf.sql; applied automatically on next start
+snapshot: 2026-12-04T06-36-01-157Z
+migration: created 0001_noisy_prism.sql; applied automatically on next start
 next: bunx crmrails check, then bunx crmrails try
 ```
 
@@ -74,7 +74,7 @@ bunx crmrails try
 ```
 
 ```text
-crmrails try: the app on port 60244 with a temporary database; an admin, managers A and B, a signed-out visitor
+crmrails try: the app on port 52382 with a temporary database; an admin, managers A and B, a signed-out visitor
 ✓ team: the first account is admin; the admin invites managers, who set their passwords from the link once; only the admin manages the team
 ✓ clients: A creates, lists (a page, a search by name), reads, updates (empty PATCH 400), deletes; the admin reads; B gets 404; signed-out 401
 ✓ activity: A's changes are in the log
@@ -93,7 +93,7 @@ bun run dev      # http://localhost:3000 — the first account you create is the
 
 ## Next
 
-- Build something real: the [use cases](https://crmrails.com/use-cases) have the exact commands for booking, a CRM, portals, inventory, internal tools and leads.
+- Build something real: the [use cases](https://crmrails.com/use-cases) have the exact commands for booking, group classes, monthly fees, a tool library, a CRM, portals, inventory, internal tools and leads.
 - Let an agent build it: [Building with an AI agent](https://crmrails.com/docs/agents).
 - Put it online: [Deploy](https://crmrails.com/docs/deploy).
 - Is it the right tool? [When to use crmrails](https://crmrails.com/docs/when-to-use).

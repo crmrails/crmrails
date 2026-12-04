@@ -14,7 +14,8 @@ This page compares crmrails {{version}} with [Django](https://www.djangoproject.
 | Stack | TypeScript: Bun, Hono, Drizzle, React 19, Zod | Python: Django; the admin is generated from your models |
 | Admin UI | Generated list and record pages, kanban, calendars, reports, public pages and a booking page | A mature staff UI for every model: lists, filters, search, inline editing, actions; meant for trusted staff, not customers |
 | Access rules | Owner filter per row, roles, outside accounts; `crmrails check` calls every route as other users | Per-model permissions (add, change, delete, view) and groups; row-level rules by overriding `ModelAdmin` methods or with packages; you write the tests |
-| Booking | `add booking` generator | Not built in |
+| Booking and classes | `add booking` and `add classes` generators | Not built in |
+| Payments | `add payments`: Stripe Checkout or manual, pay links, class packs, monthly charges; paid only by a verified webhook, probed by `check` | Not built in; third-party packages (dj-stripe, for one) or your own Stripe integration |
 | Customer-facing pages | Public forms, booking page, outside accounts with their own sign-in | You build them with Django views and templates |
 | Deploy and rollback | `crmrails ship` to your own server, automatic rollback of code and database | Any WSGI/ASGI host; deploy and rollback are your setup; migrations can be reversed by hand |
 | Database | SQLite only, one server | PostgreSQL, MariaDB, MySQL, Oracle, SQLite |

@@ -294,25 +294,25 @@ const shortCrumb = (h1) => (h1.length > 48 ? h1.split(/[:—(]/)[0].trim() : h1)
 
 // Recipes ↔ use cases: one table drives both directions of the links.
 const RECIPE_USE_CASES = {
-  accounts: ['client-portal'],
+  accounts: ['client-portal', 'memberships-and-fees', 'yoga-studio-classes'],
   booking: ['clinic-booking', 'salon-booking'],
-  classes: [],
+  classes: ['yoga-studio-classes'],
   crm: ['crm-from-hubspot'],
-  deploy: ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website'],
+  deploy: ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'],
   files: ['client-portal'],
   import: ['crm-from-hubspot', 'inventory'],
-  jobs: ['clinic-booking', 'salon-booking'],
+  jobs: ['clinic-booking', 'salon-booking', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'],
   leads: ['leads-from-website', 'crm-from-hubspot'],
-  lists: ['crm-from-hubspot', 'inventory', 'internal-tool-with-roles'],
+  lists: ['crm-from-hubspot', 'inventory', 'internal-tool-with-roles', 'tool-library'],
   owners: ['clinic-booking', 'crm-from-hubspot', 'client-portal'],
-  payments: [],
-  public: ['leads-from-website', 'client-portal'],
+  payments: ['yoga-studio-classes', 'memberships-and-fees'],
+  public: ['leads-from-website', 'client-portal', 'tool-library', 'yoga-studio-classes'],
   reports: ['inventory', 'crm-from-hubspot'],
   roles: ['internal-tool-with-roles', 'inventory', 'clinic-booking'],
   signin: ['internal-tool-with-roles', 'client-portal'],
   tenants: [],
   tests: ['clinic-booking', 'internal-tool-with-roles'],
-  totals: ['inventory'],
+  totals: ['inventory', 'tool-library'],
 }
 for (const t of TOPICS) if (!(t in RECIPE_USE_CASES)) fail(`topic ${t} is missing from RECIPE_USE_CASES`)
 
@@ -354,7 +354,7 @@ const generated = {
   cliHelp: () => '```text\n' + cliHelp() + '\n```',
   topicCommands: () => TOPICS.map((t) => `\`crmrails help ${t}\``).join(', '),
   ...Object.fromEntries(
-    ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website'].map((u) => [
+    ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'].map((u) => [
       'recipesFor_' + u.replace(/-/g, '_'),
       () => {
         const ts = TOPICS.filter((t) => RECIPE_USE_CASES[t].includes(u))
@@ -440,7 +440,7 @@ page({
   url: '/changelog',
   order: 90,
   title: `crmrails changelog: what changed in each version`,
-  description: `Every crmrails version up to ${VERSION}, the first public release, with the changes that need action in existing apps marked Changed.`,
+  description: `Every crmrails version up to ${VERSION} (0.3.0 was the first public release), with the changes that need action in existing apps marked Changed.`,
   h1: 'Changelog',
   crumbs: [['Home', '/'], ['Changelog', '/changelog']],
   source: 'CHANGELOG.md',
@@ -457,7 +457,7 @@ page({
   url: '/roadmap',
   order: 91,
   title: 'crmrails roadmap: what is missing and what comes next',
-  description: 'What AI judges named as missing from crmrails, what is done, and the order of the work: data modeling, totals, payments, deploy for beginners, Postgres.',
+  description: 'What AI judges named as missing from crmrails, what is done, and the order of the work: PostgreSQL, deploy for beginners, data modeling.',
   h1: 'Roadmap',
   crumbs: [['Home', '/'], ['Roadmap', '/roadmap']],
   source: 'BACKLOG.md',
@@ -775,6 +775,11 @@ const SKILL_ROWS = [
   ['move off HubSpot or Pipedrive', '/use-cases/crm-from-hubspot'],
   ['take leads from a website or a form builder', '/use-cases/leads-from-website'],
   ['stock, ledgers, totals that must not go negative', '/use-cases/inventory'],
+  ['take payments (Stripe or manual): invoices, class packs, monthly fees', '/docs/recipes/payments'],
+  ['monthly fees per family, parents pay from their cabinet', '/use-cases/memberships-and-fees'],
+  ['group classes with places, a waitlist, a public schedule', '/use-cases/yoga-studio-classes'],
+  ['an overdue or expiring list (add view, date filters)', '/docs/recipes/lists#saved-views-overdue-expiring-due-this-week'],
+  ['a public catalog with availability (add catalog)', '/use-cases/tool-library'],
   ['put the app online, back it up, roll back', '/docs/deploy'],
   ['what does hosting cost', '/docs/deploy#cost'],
   ['upgrade crmrails in an existing app', '/docs/upgrading'],
@@ -801,7 +806,7 @@ ${SKILL_ROWS.map(([t, u]) => `| ${t} | ${skillUrl(u)} |`).join('\n')}
 - Before finishing: \`bunx crmrails try\`; fix every \`✗\` until it prints \`all passed\`. Do not start the server and curl it by hand.
 - Version: this file describes ${VERSION}. Compare with \`npx crmrails --version\` (or \`npm view crmrails version\`); in an app, the installed version's \`AGENTS.md\` and \`bunx crmrails help <topic>\` win.
 - Ask the user first before \`crmrails db --allow-data-loss\`, \`ship rollback --data\`, \`import --save-tokens\`, or making customer data visible to the team or to visitors.
-- If something is not built (payments, SMS, Postgres: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
+- If something is not built (carts and line-item invoices, SMS, Postgres: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
 `)
 
 // IndexNow: a key file only when INDEXNOW_KEY is set (a 32-hex value, or "generate" for a random one). Never committed.
