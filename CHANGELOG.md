@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 — unreleased
+## 0.6.0 — 2026-12-04
 
 ### Deploy for beginners (backlog item 22)
 

@@ -354,6 +354,8 @@ Generated code is copied into the app and belongs to it; upgrading the `crmrails
 
 **How 0.5.0 was accepted (internal, not the measurement above).** The Postgres option and the default theme were each built as a challenger on 0.4.0 and judged blind against 0.4.0 by three AI judges on the mixed request set. Postgres: preferred on 15 requests, 0 against, the other 90 judged the same (the gain is on SaaS, marketplace and "move our data" requests). Theme: preferred on 100, 0 against, 5 the same. Claude Haiku then built apps on 0.4.0 and on each challenger, 6 of 6 working on every side, with 0 security holes found by the verifier. After the merge the self-test prints 852 checks on SQLite and 842 with `SMOKE_DB=postgres`. The pick rates above have **not** been re-measured on 0.5.0.
 
+**How 0.6.0 was accepted (internal, not the measurement above).** Deploy for beginners (a Dockerfile in every app, `ship fly`, servers made from a Hetzner or DigitalOcean token, off-server S3-compatible backups) was built as a challenger on 0.5.0 and judged blind by three AI judges on 35 niche small-business requests: preferred on 75 judgments, 0 against, 30 the same. Claude Haiku built apps on 0.5.0 and on the challenger, 6 of 6 working on each side, with 0 security holes found. The deploy paths were tested against fakes of flyctl, the cloud APIs and S3, **not yet against real Fly, Hetzner, DigitalOcean or S3 accounts**. After the merge the self-test prints 913 checks on SQLite and 904 with `SMOKE_DB=postgres`.
+
 ---
 
 ## App layout
