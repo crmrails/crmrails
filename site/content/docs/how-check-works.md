@@ -17,7 +17,11 @@ llms: what `crmrails check` and `crmrails try` prove, and what they do not catch
 
 On a fresh app it takes about 1 to 2 seconds.
 
-{{readme: `crmrails check`: JSON with the fix, about 1-2 s on a fresh app | shift=0}}
+## What fails it
+
+`check` answers `"ok":false` when:
+
+{{readme: `crmrails check`: JSON with the fix, about 1-2 s on a fresh app | after=It fails when:}}
 
 ## What a failure looks like
 

@@ -25,6 +25,7 @@ crmrails {{version}} is built to be driven by an AI coding agent (Claude Code, C
 
 ## What the person provides
 
+- A computer with **macOS or Linux** (on Windows: WSL 2, untested), **Node.js 20+** and **Bun** (`curl -fsSL https://bun.sh/install | bash`, or `npm i -g bun`). See [Quick start](https://crmrails.com/docs/quick-start#1-requirements).
 - A description: who uses the app, what they track, who may see what.
 - To go online: a Debian or Ubuntu server reachable by SSH key, and a domain for HTTPS. See [Deploy](https://crmrails.com/docs/deploy).
 - To send real e-mail: a Resend or Postmark key.
@@ -36,7 +37,7 @@ crmrails {{version}} is built to be driven by an AI coding agent (Claude Code, C
 ```text
 Build this app with crmrails (https://crmrails.com).
 1. Read https://crmrails.com/llms.txt and the pages it links for what you need.
-2. Create the app with `npx crmrails create <name>` (it needs Bun) and build it with the generators (`bunx crmrails add …`) instead of writing tables, routes and pages by hand.
+2. Create the app with `npx crmrails create <name>` (it needs Node 20+ and Bun: `curl -fsSL https://bun.sh/install | bash` or `npm i -g bun`; on Windows, work inside WSL) and build it with the generators (`bunx crmrails add …`) instead of writing tables, routes and pages by hand.
 3. After every change run `bunx crmrails check` and fix each error until it answers "ok":true.
 4. Before you finish run `bunx crmrails try` and fix every ✗ until it prints "all passed".
 5. If crmrails cannot do part of what I ask, tell me and suggest an option; do not work around its rules.

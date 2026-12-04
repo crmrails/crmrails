@@ -10,9 +10,16 @@ This quick start takes you from nothing to a running crmrails {{version}} app wi
 
 ## 1. Requirements
 
-- Node.js 20 or newer (for the `crmrails` CLI).
-- [Bun](https://bun.sh) (to run the app and its tests): `npm i -g bun`.
-- macOS or Linux with a terminal. The app runs on `http://localhost:3000`.
+- **macOS or Linux** with a terminal. On **Windows**, use WSL 2 (for example Ubuntu from the Microsoft Store) and run everything inside it: the CLI calls `sh`, `tar` and `ssh`, which native Windows does not provide. crmrails has no Windows-specific code and has not been tested on Windows or WSL.
+- **Node.js 20 or newer** (for the `crmrails` CLI): `node --version` prints `v20` or higher.
+- **[Bun](https://bun.sh)** (to run the app and its tests), with the official installer or through npm:
+
+```bash
+curl -fsSL https://bun.sh/install | bash    # official installer (macOS, Linux, WSL); open a new terminal afterwards
+npm i -g bun                                # or through npm
+```
+
+The app runs on `http://localhost:3000`.
 
 ## 2. Create an app
 

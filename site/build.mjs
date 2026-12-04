@@ -127,7 +127,7 @@ function mdToHtml(md) {
       while (i < lines.length) {
         const l = lines[i]
         const it = isItem(l)
-        if (it) { items.push({ indent: it[1].length, ordered: /\d/.test(it[2]), text: l.slice(it[0].length) }); i++; continue }
+        if (it) { items.push({ indent: it[1].length, ordered: /\d/.test(it[2]), start: parseInt(it[2], 10), text: l.slice(it[0].length) }); i++; continue }
         if (!l.trim()) {
           let j = i + 1
           while (j < lines.length && !lines[j].trim()) j++
@@ -139,8 +139,9 @@ function mdToHtml(md) {
       }
       let k = 0
       const level = () => {
-        const { indent, ordered } = items[k]
-        let h = ordered ? '<ol>' : '<ul>'
+        const { indent, ordered, start } = items[k]
+        // A numbered list split by a code block goes on with its own number (3. after a block is not 1.).
+        let h = ordered ? (start > 1 ? `<ol start="${start}">` : '<ol>') : '<ul>'
         while (k < items.length && items[k].indent >= indent) {
           if (items[k].indent > indent) { h = h.replace(/<\/li>$/, '') + level() + '</li>'; continue }
           h += `<li>${inline(items[k].text)}</li>`
@@ -241,11 +242,19 @@ const vars = {
   headline: HEADLINE,
   topics: TOPICS.join('|'),
 }
+// {{readme: <heading>}} with options after "|": shift=N (headings N levels down), after=<text> (only what follows the
+// first <text> in the section, for a page that says the section's opening in its own words).
 function expand(md, file) {
   return md
-    .replace(/\{\{readme:\s*([^}|]+?)\s*(?:\|\s*shift=(\d))?\s*\}\}/g, (_, h, shift) => {
-      const body = readmeSection(h)
-      return shift ? body.replace(/^(#+)/gm, (x) => x + '#'.repeat(Number(shift))) : body
+    .replace(/\{\{readme:\s*([^}|]+?)\s*((?:\|[^}|]*)*)\}\}/g, (_, h, opts) => {
+      const o = Object.fromEntries(opts.split('|').slice(1).map((x) => { const i = x.indexOf('='); return [x.slice(0, i).trim(), x.slice(i + 1).trim()] }))
+      let body = readmeSection(h)
+      if (o.after) {
+        const at = body.indexOf(o.after)
+        if (at < 0) fail(`${file}: README section "${h}" has no "${o.after}"`)
+        body = body.slice(at + o.after.length).trim()
+      }
+      return o.shift ? body.replace(/^(#+)/gm, (x) => x + '#'.repeat(Number(o.shift))) : body
     })
     .replace(/\{\{(\w+)\}\}/g, (all, k) => {
       if (k in vars) return vars[k]
@@ -371,7 +380,9 @@ loadContent()
 TOPICS.forEach((t, n) => {
   const src = topicSource(t)
   const h1 = topicTitle(t)
-  const body = fenceIndented(src.split('\n').slice(1).join('\n').trim())
+  // Only blank lines are cut from the top: .trim() took the first line's indent, and an indented block right under the
+  // title became a paragraph.
+  const body = fenceIndented(src.split('\n').slice(1).join('\n').replace(/^\s*\n/, '').trimEnd())
   const uses = RECIPE_USE_CASES[t]
   const short = h1.split(/[:(]/)[0].trim()
   page({
@@ -396,6 +407,17 @@ TOPICS.forEach((t, n) => {
   })
 })
 
+// The package's llms.txt reads inside the package; on the site its references to the README and to the topic files become
+// pages of this site. The file in the package is not changed.
+function referenceLinks(md) {
+  const out = md
+    .replace(/see the README\)/g, `see [When to use crmrails](${ORIGIN}/docs/when-to-use))`)
+    .replace(/`?src\/rules\/topics\/([a-z]+)\.md`?/g, (all, t) => (TOPICS.includes(t) ? `${ORIGIN}/docs/recipes/${t}` : all))
+    .replace(/(?<!\[)`crmrails help ([a-z]+)`/g, (all, t) => (TOPICS.includes(t) ? `[${all}](${ORIGIN}/docs/recipes/${t})` : all))
+  if (/see the README|src\/rules\//.test(out)) fail('llms.txt: a README or src/rules reference has no site URL; map it in referenceLinks()')
+  return out
+}
+
 // The package's llms.txt: the whole framework in one file.
 page({
   url: '/docs/reference',
@@ -408,7 +430,7 @@ page({
   section: 'Reference',
   llms: 'the llms.txt shipped inside the npm package',
   md: () => {
-    const body = read('llms.txt').split('\n').slice(1).join('\n').trim()
+    const body = referenceLinks(read('llms.txt').split('\n').slice(1).join('\n').trim())
     return `This page is the \`llms.txt\` file shipped inside the crmrails ${VERSION} npm package: the whole framework in one file, for AI coding agents and developers who want every generator, route and rule in one place. It is long on purpose; the [recipes](${ORIGIN}/docs/recipes) split the same rules by topic.\n\n` +
       body.replace(/^> /, '') + '\n'
   },
@@ -418,16 +440,16 @@ page({
   url: '/changelog',
   order: 90,
   title: `crmrails changelog: what changed in each version`,
-  description: `Every crmrails release from 0.1.0 to ${VERSION}, with the changes that need action in existing apps marked Changed. Generated from CHANGELOG.md.`,
+  description: `Every crmrails version up to ${VERSION}, the first public release, with the changes that need action in existing apps marked Changed.`,
   h1: 'Changelog',
   crumbs: [['Home', '/'], ['Changelog', '/changelog']],
   source: 'CHANGELOG.md',
   og: 'docs',
   type: 'WebPage',
   section: 'Reference',
-  llms: 'every version; **Changed:** marks what needs action in an existing app',
+  llms: 'every version; 0.3.0 is the first public release (0.1 and 0.2 were internal); **Changed:** marks what needs action in an existing app',
   md: () =>
-    `The changelog of crmrails, the web-app framework built for AI coding agents, from CHANGELOG.md in the repository. The current release on npm is ${VERSION} (${RELEASED}). Lines marked **Changed:** need action in apps made with an earlier version: see [Upgrading](${ORIGIN}/docs/upgrading). An "unreleased" section describes the next version and is not on npm yet.\n\n` +
+    `The changelog of crmrails, the web-app framework built for AI coding agents, from CHANGELOG.md in the repository. The current release on npm is ${VERSION} (${RELEASED}); 0.3.0 is the first public release, and 0.1 and 0.2 were internal versions that were never on npm. Lines marked **Changed:** need action in apps made with an earlier version: see [Upgrading](${ORIGIN}/docs/upgrading). An "unreleased" section describes the next version and is not on npm yet.\n\n` +
     CHANGELOG.split('\n').slice(1).join('\n').trim() + '\n',
 })
 
@@ -435,7 +457,7 @@ page({
   url: '/roadmap',
   order: 91,
   title: 'crmrails roadmap: what is missing and what comes next',
-  description: 'What AI judges named as missing from crmrails, what is done, and the order of the work: payments, data modeling, Postgres, deploy for beginners.',
+  description: 'What AI judges named as missing from crmrails, what is done, and the order of the work: data modeling, totals, payments, deploy for beginners, Postgres.',
   h1: 'Roadmap',
   crumbs: [['Home', '/'], ['Roadmap', '/roadmap']],
   source: 'BACKLOG.md',
@@ -747,15 +769,18 @@ const SKILL_ROWS = [
   ['understand a check error', '/docs/how-check-works'],
   ['fix a failing check or try', '/docs/troubleshooting'],
   ['build booking (salon, clinic, rooms)', '/use-cases/salon-booking'],
+  ['clinic / staff see only their own clients', '/use-cases/clinic-booking'],
   ['give staff their own rows, or roles', '/use-cases/internal-tool-with-roles'],
   ['give customers, dealers or tenants a sign-in', '/use-cases/client-portal'],
   ['move off HubSpot or Pipedrive', '/use-cases/crm-from-hubspot'],
   ['take leads from a website or a form builder', '/use-cases/leads-from-website'],
   ['stock, ledgers, totals that must not go negative', '/use-cases/inventory'],
   ['put the app online, back it up, roll back', '/docs/deploy'],
+  ['what does hosting cost', '/docs/deploy#cost'],
   ['upgrade crmrails in an existing app', '/docs/upgrading'],
 ]
-for (const [, u] of SKILL_ROWS) if (!pageByUrl(u)) fail(`SKILL.md points to missing ${u}`)
+for (const [, u] of SKILL_ROWS) if (!pageByUrl(u.split('#')[0])) fail(`SKILL.md points to missing ${u}`)
+const skillUrl = (u) => { const [path, hash] = u.split('#'); return ORIGIN + mdUrl(path) + (hash ? '#' + hash : '') }
 put('SKILL.md', `---
 name: crmrails
 description: Build business web apps (CRMs, booking, inventory, client portals, internal tools) with crmrails ${VERSION}, the web-app framework built for AI coding agents. Use when the user wants their own app with users, roles and forms; generators write the code, crmrails check probes access rules, crmrails try runs the app.
@@ -767,7 +792,7 @@ ${DEFINITION}
 
 | You need to | Go to |
 |---|---|
-${SKILL_ROWS.map(([t, u]) => `| ${t} | ${ORIGIN}${mdUrl(u)} |`).join('\n')}
+${SKILL_ROWS.map(([t, u]) => `| ${t} | ${skillUrl(u)} |`).join('\n')}
 | a recipe by topic (${TOPICS.join(', ')}) | ${ORIGIN}/docs/recipes/<topic>.md, or \`bunx crmrails help <topic>\` in the app |
 
 ## Rules
@@ -830,6 +855,10 @@ for (const f of files) {
     const hash = l.split('#')[1]
     if (hash && target.endsWith('.html') && !idsOf(target).has(hash)) problems.push(`${rel}: no #${hash} in ${l}`)
   }
+}
+for (const [, u] of SKILL_ROWS) {
+  const [path, hash] = u.split('#')
+  if (hash && !idsOf(resolve(path)).has(hash)) problems.push(`SKILL.md: no #${hash} on ${path}`)
 }
 const titles = new Map()
 for (const p of pages) {
