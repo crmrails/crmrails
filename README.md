@@ -280,7 +280,7 @@ Every generator and every real import snapshots code and the local database firs
 
 ### `crmrails ship`: deploy, with or without a server
 
-No server of your own: Fly.io (new, not released yet; the steps below were run against a fake `flyctl`, not a Fly account):
+No server of your own: Fly.io (new in 0.6.0; the steps below were run against a fake `flyctl`, not a Fly account):
 
 ```bash
 fly auth login                                                 # once, by the person: a browser opens
@@ -375,7 +375,7 @@ The browser calls the API through Hono's typed client, and `check` runs the Type
 
 ## Roadmap
 
-From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). Done for 0.6.0 (unreleased): deploy for beginners (a Dockerfile in every app, `ship fly`, backups to S3-compatible storage, servers from a Hetzner or DigitalOcean token; item 22; not yet run against the real services). Next: notifications beyond e-mail (Telegram, SMS; item 25), then personal data tools (GDPR export and erase, encrypted backups; item 26), then data modeling (item 11).
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). Done in 0.6.0: deploy for beginners (a Dockerfile in every app, `ship fly`, backups to S3-compatible storage, servers from a Hetzner or DigitalOcean token; item 22; not yet run against the real services). Next: notifications beyond e-mail (Telegram, SMS; item 25), then personal data tools (GDPR export and erase, encrypted backups; item 26), then data modeling (item 11).
 
 ## License
 
