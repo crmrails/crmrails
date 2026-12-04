@@ -24,7 +24,8 @@ export async function create(dir, { install = true, lang = 'en', example = null,
   const pkg = readJSON(pkgPath)
   pkg.name = basename(root).toLowerCase().replace(/[^a-z0-9-]+/g, '-')
   // From a source checkout, link the local framework so "crmrails check" works before it is published.
-  pkg.devDependencies.crmrails = RUNNING_FROM_SOURCE ? `file:${FRAMEWORK_ROOT}` : `^${VERSION}`
+  // CRMRAILS_DEP overrides it (scripts/pack-test.mjs points the app at a packed tarball before a release is on npm).
+  pkg.devDependencies.crmrails = process.env.CRMRAILS_DEP || (RUNNING_FROM_SOURCE ? `file:${FRAMEWORK_ROOT}` : `^${VERSION}`)
   writeJSON(pkgPath, pkg)
 
   if (lang !== 'en') setLanguage(root, lang)

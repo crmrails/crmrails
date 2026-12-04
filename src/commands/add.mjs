@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { applyPack, availablePacks } from '../lib/packs.mjs'
 import { findRoot, loadConfig } from '../lib/project.mjs'
 import { hasBun, run } from '../lib/run.mjs'
@@ -21,6 +23,9 @@ export async function add(name, { frozen = false } = {}) {
   if (!frozen) throw new Error(`"${name}" is not a generator. Generators: add entity, add form, add total, add booking, add role, add accounts, add reminder, add job, add report, add print, add tasks, add calendar, add views, add bulk, add comments. Frozen packs (old hand-written code) install only with --frozen`)
   const root = findRoot()
   if (loadConfig(root).tenants) throw new Error('frozen packs have no organizations (orgId); they cannot be added to an app made with --tenants')
+  // Frozen packs bring their own activity log; it clashes with the one the generators wrote (two exports named activities).
+  if (existsSync(join(root, 'app', 'db', 'activity.ts')) && !loadConfig(root).packs.length)
+    throw new Error('frozen packs go only into an app with no generated tables (they bring their own activity log, which clashes with the generated one). Build the same thing with generators instead: crmrails help')
   if (loadConfig(root).packs.includes(name)) {
     console.log(`${name} is already installed`)
     return 0

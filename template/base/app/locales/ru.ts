@@ -98,6 +98,7 @@ export default {
   'Day': 'День',
   'Week': 'Неделя',
   'Month': 'Месяц',
+  'Amount': 'Сумма',
   'This month': 'Этот месяц',
   'Last month': 'Прошлый месяц',
   'This year': 'Этот год',
