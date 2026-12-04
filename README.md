@@ -353,7 +353,7 @@ The browser calls the API through Hono's typed client, and `check` runs the Type
 
 ## Roadmap
 
-From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Next: PostgreSQL as an option (item 21), deploy for beginners (a Dockerfile and a ready host, item 22), then data modeling (many-to-many links, `add field`, record labels; item 11).
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Next: PostgreSQL as an option (item 21), a modern default theme and `crmrails theme` (item 23), deploy for beginners (a Dockerfile and a ready host, item 22), then data modeling (many-to-many links, `add field`, record labels; item 11).
 
 ## License
 

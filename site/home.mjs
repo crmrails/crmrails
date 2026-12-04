@@ -208,7 +208,7 @@ The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated o
 
 ## Not built yet, and next
 
-Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, deploy for beginners, data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
+Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, a modern default theme with theming, deploy for beginners, data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
 
 ## FAQ
 
@@ -325,7 +325,7 @@ ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</s
 
 <section class="s" id="not-built-yet-and-next"><div class="wrap">
 <h2>Not built yet, and next</h2>
-<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, deploy for beginners, data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
+<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, a modern default theme with theming, deploy for beginners, data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
 </div></section>
 
 <section class="s band faq" id="faq"><div class="wrap narrow">
