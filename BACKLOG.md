@@ -46,6 +46,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 38 | **SaaS on organizations**: booking, payments, embeds and outside accounts working in `--tenants` apps, plans, trials and billing per organization, a super-admin view and an organization switcher. The one gap that opens a whole category (SaaS: 0 of 15 votes), the largest piece of work, realistic gain about two requests | choice measurement on 0.6.0, 35 fresh requests, 3 judges, 2026-12-04 | founders selling a niche tool to many businesses | later; large |
 | 39 | **Inspector mode (click to point)**: in development, generated components carry their source (file, line, component, table); a "Point at an element" button highlights what is under the cursor and, on click, hands the agent the exact place (copied to the clipboard and written to `.crmrails/selection.json`, later exposed over MCP), so "make this column wider and green" needs no guessing which screen is meant. Off in production builds | owner's suggestions, 2026-12-04 | every vibe coder who edits by eye | next to `crmrails status` (31), right after invoices (32) |
 | 40 | **Install without pain and an owner console**: one install command that brings Bun and the app (and a devcontainer / Codespaces setup with nothing to install); a local owner console in development built on `crmrails status`: what is in the app, where it is deployed, the last backup, "undo the last change" and "deploy" buttons that run the same CLI commands. Not a project-creation wizard with checkboxes: the agent already creates projects from plain words | owner's suggestions, 2026-12-04 | beginners afraid of the terminal; owners between agent sessions | after status (31) and the "what changed" summary |
+| 41 | **check 2.0: access control that survives many changes**: a test where Claude Haiku made 100 successive owner changes to a 0.6.0 CRM (check green after every one) left 15 access leaks that check reported none of (report: 2026-12-04). Probe what it misses: (a) default deny: `visibleTo` and the generated rights give a new role nothing until it is granted, instead of all rows; (b) a role matrix from the declared rights, every role against every route, including roles beyond admin and manager; (c) owner changes: run every handover, transfer and bulk reassignment on planted data and require the old owner to lose and the new owner to gain access on every table with an owner (quotes, invoices, recurring plans, contracts…), plus a static check that each mover touches every owned table; (d) marker strings planted in forbidden fields and rows, searched for in every response body per actor, PDFs, ZIPs, CSVs, timelines and activity included; aggregates checked by changing forbidden data and requiring the actor's numbers not to move; (e) scheduled jobs run against planted data, every e-mail recipient checked for the right to every row in the message, deactivated users and portal scopes included; (f) public endpoints fed one actor's identifier must not return another's rows; (g) a row check could not plant is an error, not a warning. Measured by rerunning the 100-changes test: check must report every leak the auditors find | the 100-changes test on 0.6.0, 2026-12-04 | every app maintained by an agent over months; the framework's main promise | next after notifications (25), before invoices (32) |
 
 ## Road to 1.0
 
@@ -54,11 +55,12 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | Release | Contents | Items |
 |---|---|---|
 | 0.7 | Telegram and SMS notifications with a channel choice per person | 25 |
-| 0.8 | Invoices and quotes with lines and tax, monthly runs; inspector mode | 32, 39 |
-| 0.9 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; interface languages es, de, pt, fr | 31, 40, 33 |
-| 0.10 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
-| 0.11 | Data modeling (`add field`, many-to-many, record labels) and safe renames; errors visible in production | 11, 27, 29 |
-| 0.12 | Owner settings in the UI (picklists, simple fields, templates); booking with deposits and buffers; e-signature and checklists | 28, 36, 37 |
+| 0.8 | check 2.0: access control that survives many agent changes | 41 |
+| 0.9 | Invoices and quotes with lines and tax, monthly runs; inspector mode | 32, 39 |
+| 0.10 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; interface languages es, de, pt, fr | 31, 40, 33 |
+| 0.11 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
+| 0.12 | Data modeling (`add field`, many-to-many, record labels) and safe renames; errors visible in production | 11, 27, 29 |
+| 0.13 | Owner settings in the UI (picklists, simple fields, templates); booking with deposits and buffers; e-signature and checklists | 28, 36, 37 |
 | 1.0 | Release criteria below, no new features | |
 
 **1.0 release criteria**, each checked and written down before the version is cut:
@@ -66,7 +68,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 1. **Upgrades**: `crmrails upgrade` moves an app made with any 0.x from 0.5 on to the current version, generated files updated and hand edits kept; tested on a customized app per minor version.
 2. **Stable contracts**: the layout of a generated app, the helpers agents call (`visibleTo`, `sendMail`/`notify`, `logActivity`, the test harness), `check` and `status --json` output shapes and the CLI flags are documented and covered by tests; breaking any of them needs a major version.
 3. **Real services**: every deploy path (`ship` to a VPS, `ship fly`, `--provider hetzner|digitalocean`), off-server backups to R2 or S3 with a restore, Stripe payments and the Telegram and SMS channels have each been run against a real account at least once, with the run written up.
-4. **Security**: an outside review of `check`'s probe and the generated auth, rights and payment code; no open finding of high severity.
+4. **Security**: check 2.0 reports every leak found by independent auditors on a rerun of the 100-changes test; an outside review of `check`'s probe and the generated auth, rights and payment code; no open finding of high severity.
 5. **Production use**: at least three apps used by real businesses for a month or more, with what broke written up.
 6. **Evidence**: on a fresh blind set of back-office, portal and internal-tool requests, judges pick crmrails in at least 70% of votes (54% on 0.6.0); Claude Haiku builds working apps in 6 of 6 runs with 0 security holes.
 7. **Docs**: every generator and command has a help topic, the site matches the released version, and the agent instructions fit the AGENTS.md budget.
@@ -81,23 +83,24 @@ Done and no longer in the queue: custom roles and outside accounts (1), e-mail r
 2. Look and feel (23): done in 0.5.0 (the modern default theme, dark mode, `crmrails theme`, the UI kit page on the site).
 3. Deploy for beginners (22): done in 0.6.0: a `Dockerfile` in every app, `ship fly`, `ship init --provider hetzner|digitalocean`, off-server S3 backups and `ship restore`; not yet run against real Fly, Hetzner, DigitalOcean or S3 accounts, and backups are not encrypted until item 26.
 4. Notifications beyond e-mail (25): Telegram and SMS with a channel choice per person; browser push and incoming replies later.
-5. Invoices with lines and tax (32): the top cause of lost votes inside crmrails' area.
-6. Inspector mode (39): click an element in development, the agent gets the exact place in the code.
-7. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
-8. Install without pain and an owner console on top of status (40).
-9. Interface languages es, de, pt, fr (33).
-10. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
-11. Outside accounts that upload, edit their own rows and approve (34).
-12. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
-13. Data modeling (11): many-to-many links, `add field`, record labels.
-14. Renames and safer migrations (27), together with data modeling.
-15. Errors visible in production (29), after deploy.
-16. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
-17. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
-18. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
-19. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
-20. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
-21. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
+5. check 2.0 (41): default deny for new roles, a role matrix, owner-change probes, marker search in every response (PDF, ZIP, CSV, timelines, aggregates), scheduled jobs and public endpoints probed; proven by rerunning the 100-changes test.
+6. Invoices with lines and tax (32): the top cause of lost votes inside crmrails' area.
+7. Inspector mode (39): click an element in development, the agent gets the exact place in the code.
+8. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
+9. Install without pain and an owner console on top of status (40).
+10. Interface languages es, de, pt, fr (33).
+11. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
+12. Outside accounts that upload, edit their own rows and approve (34).
+13. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
+14. Data modeling (11): many-to-many links, `add field`, record labels.
+15. Renames and safer migrations (27), together with data modeling.
+16. Errors visible in production (29), after deploy.
+17. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
+18. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
+19. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
+20. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
+21. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
+22. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
 
 ## Where other tools stay the better choice
 
