@@ -18,7 +18,7 @@ export function listPacks() {
 
 export async function add(name, { frozen = false } = {}) {
   if (!name) throw new Error('usage: crmrails add entity|form|booking ...   (see crmrails help)')
-  if (!frozen) throw new Error(`"${name}" is not a generator. Generators: add entity, add form, add booking. Frozen packs (old hand-written code) install only with --frozen`)
+  if (!frozen) throw new Error(`"${name}" is not a generator. Generators: add entity, add form, add total, add booking, add role, add accounts. Frozen packs (old hand-written code) install only with --frozen`)
   const root = findRoot()
   if (loadConfig(root).tenants) throw new Error('frozen packs have no organizations (orgId); they cannot be added to an app made with --tenants')
   if (loadConfig(root).packs.includes(name)) {

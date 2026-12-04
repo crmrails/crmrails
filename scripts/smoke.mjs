@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -118,6 +118,7 @@ try {
   if (runs('totals')) await totalsSection()
   if (runs('booking')) await bookingSection()
   if (runs('tenants')) await tenantsSection()
+  if (runs('accounts')) await accountsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -1657,4 +1658,194 @@ async function tenantsSection() {
   ok(crmCheck.ok && crmCheck.tests.failed === 0 && ['companies', 'contacts', 'deals'].every((t) => crmCheck.probe.orgSeeded?.includes(t)) && !crmCheck.warnings.some((w) => w.check === 'i18n'), `create --tenants --example crm --lang ru passes check (${JSON.stringify({ errors: crmCheck.errors, warnings: crmCheck.warnings?.slice(0, 3) })})`)
   const crmTry = spawnSync('node', [CLI, 'try'], { cwd: join(base, 'crm'), encoding: 'utf8' })
   ok(crmTry.status === 0 && crmTry.stdout.trim().endsWith('all passed'), `try passes on the tenant crm example (${crmTry.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+}
+
+// ---- staff roles (add role) and accounts for people outside the company (add accounts) ----
+async function accountsSection() {
+  const base = join(work, 'acc')
+  mkdirSync(base, { recursive: true })
+  const aapp = join(base, 'app')
+  const acli = (...args) => spawnSync('node', [CLI, ...args], { cwd: aapp, encoding: 'utf8' })
+  const checkOf = (r = acli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`))
+  /** Break a file on purpose, run check, put the file back; returns the check. */
+  const broken = (rel, from, to) => {
+    const path = join(aapp, rel)
+    const original = edit(path, from, to)
+    try {
+      return checkOf()
+    } finally {
+      writeFileSync(path, original)
+    }
+  }
+
+  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for roles and accounts')
+  const agents = readFileSync(join(aapp, 'AGENTS.md'), 'utf8')
+  const helpRoles = acli('help', 'roles')
+  const helpAccounts = acli('help', 'accounts')
+  ok(
+    helpRoles.status === 0 && helpRoles.stdout.includes('--sees requests --by assignee') && helpAccounts.status === 0 && helpAccounts.stdout.includes('add accounts dealer --record dealers') && agents.includes('crmrails help roles') && agents.includes('crmrails help accounts') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES,
+    `crmrails help roles|accounts print the recipes; AGENTS.md points to them in ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES})`,
+  )
+  const adds = [
+    acli('add', 'entity', 'flats', 'number:text:required'),
+    acli('add', 'entity', 'requests', 'title:text:required', 'flat:ref:flats:required', 'assignee:ref:users', 'status:status:new,done'),
+    acli('add', 'entity', 'dealers', 'name:text:required'),
+    acli('add', 'entity', 'items', 'name:text:required', 'qty:int', '--shared'),
+    acli('add', 'entity', 'orders', 'qty:int:required', 'dealer:ref:dealers:required', 'item:ref:items:required'),
+  ]
+  const requestsApi = readFileSync(join(aapp, 'app', 'api', 'requests.ts'), 'utf8')
+  ok(adds.every((r) => r.status === 0) && requestsApi.includes('assigneeName: users.name') && requestsApi.includes("assertVisible(user, users, data.assigneeId, 'user')") && readFileSync(join(aapp, 'app', 'ui', 'pages', 'Requests.tsx'), 'utf8').includes('client.api.users.names.$get()'), `entities, with a link to a person on the team (assignee:ref:users) picked from /api/users/names (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+
+  // What the generators refuse, before writing anything.
+  const refusals = [
+    [acli('add', 'role', 'admin', '--can', 'flats:read'), 'built-in role'],
+    [acli('add', 'role', 'auditor', '--sees', 'items', '--by', 'name'), 'items is shared'],
+    [acli('add', 'role', 'auditor', '--can', 'nope:read'), 'no entity nope'],
+    [acli('add', 'accounts', 'resident', '--record', 'flats', '--reads', 'requests'), 'owned by managers'],
+    [acli('add', 'accounts', 'resident', '--record', 'flats', '--sees', 'items'), 'has no link to flats'],
+    [acli('add', 'accounts', 'customer', '--record', 'orders', '--sees', 'requests', '--signup'), 'has no link to orders'],
+    [acli('add', 'accounts', 'dealer', '--record', 'requests', '--reads', 'items', '--signup'), '--signup makes a request from the sign-up form'],
+  ]
+  ok(refusals.every(([r, text]) => r.status !== 0 && r.stderr.includes(text)) && !existsSync(join(aapp, 'app', 'db', 'roles.ts')) && !existsSync(join(aapp, 'app', 'api', 'resident.ts')), `add role / add accounts refuse what cannot work, and say why (${refusals.map(([r]) => r.stderr.trim()).join(' | ')})`)
+
+  const role = acli('add', 'role', 'technician', '--sees', 'requests', '--by', 'assignee', '--can', 'requests:write', '--can', 'flats:read:all')
+  const resident = acli('add', 'accounts', 'resident', '--record', 'flats', '--sees', 'requests', '--create', 'requests')
+  const dealer = acli('add', 'accounts', 'dealer', '--record', 'dealers', '--sees', 'orders', '--create', 'orders', '--reads', 'items')
+  ok(role.status === 0 && role.stdout.includes('403 on dealers, items, orders') && readFileSync(join(aapp, 'app', 'db', 'auth.ts'), 'utf8').includes("'admin', 'manager', 'technician'") && readFileSync(join(aapp, 'app', 'api', 'flats.ts'), 'utf8').includes("allow('flats')"), `add role technician: ROLES, RIGHTS, allow() in every router (${(role.stderr || role.stdout).trim().split('\n')[0]})`)
+  ok(resident.status === 0 && dealer.status === 0 && dealer.stdout.includes('every items row, read-only') && readFileSync(join(aapp, 'app', 'ui', 'pages', 'FlatCard.tsx'), 'utf8').includes('<ResidentAccess flatId={r.id} />'), `add accounts resident / dealer: their own sign-in, routes and cabinet; staff invite from the record page (${(resident.stderr + dealer.stderr).trim()})`)
+  const after = acli('add', 'entity', 'notes', 'body:text:required')
+  ok(after.status === 0 && readFileSync(join(aapp, 'app', 'api', 'notes.ts'), 'utf8').includes("requireUser, allow('notes')") && after.stdout.includes('technician: 403 on /api/notes'), `an entity added after the role has allow() and says the role gets 403 (${after.stdout.split('\n').find((l) => l.includes('roles')) ?? after.stderr})`)
+
+  const green = checkOf()
+  ok(green.ok && green.probe.roles?.includes('technician') && ['resident', 'dealer'].every((k) => green.probe.accounts?.includes(k)) && green.tests.failed === 0, `check is green; the probe called every route as the technician and as two accounts of each kind (${JSON.stringify({ errors: green.errors, probe: green.probe, tests: green.tests })})`)
+  const tried = acli('try')
+  ok(
+    tried.status === 0 && ['role technician', 'resident accounts', 'dealer accounts', 'accounts apart'].every((n) => tried.stdout.includes(`✓ ${n}: `)) && tried.stdout.trim().endsWith('all passed'),
+    `try signs in as the technician and two accounts of each kind (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓') || /role|accounts/.test(l)).join(' | ')})`,
+  )
+
+  // Over HTTP: a resident files a request and sees only theirs; a technician sees only assigned ones; a dealer sees the shared stock and only its orders.
+  const APORT = await freePort()
+  await startServer({}, { cwd: aapp, port: APORT })
+  try {
+    const admin = session(APORT)
+    const m = session(APORT)
+    const tech = session(APORT)
+    const r1 = session(APORT)
+    const r2 = session(APORT)
+    const d1 = session(APORT)
+    await admin('POST', '/auth/setup', { email: 'boss@acc.test', password: 'secret123', name: 'Boss' })
+    for (const [who, email, roleName] of [
+      [m, 'max@acc.test', 'manager'],
+      [tech, 'tom@acc.test', 'technician'],
+    ]) {
+      await admin('POST', '/users', { email, password: 'secret123', name: email.split('@')[0], role: roleName })
+      await who('POST', '/auth/login', { email, password: 'secret123' })
+    }
+    const techId = (await tech('GET', '/auth/me')).body.user.id
+    const flat1 = (await m('POST', '/flats', { number: '12' })).body
+    const flat2 = (await m('POST', '/flats', { number: '14' })).body
+    const assigned = (await m('POST', '/requests', { title: 'Boiler', flatId: flat1.id, assigneeId: techId })).body
+    const other = (await m('POST', '/requests', { title: 'Door', flatId: flat2.id })).body
+    const join = async (who, flatId, email) => {
+      const sent = await m('POST', '/resident-access', { flatId, email, name: email.split('@')[0] })
+      return who('POST', '/resident-auth/join', { token: sent.body.link.split('/').pop(), password: 'secret123' })
+    }
+    ok((await join(r1, flat1.id, 'ann@flat.test')).status === 200 && (await join(r2, flat2.id, 'bob@flat.test')).status === 200, 'staff invite two residents to two flats; each joins by the link')
+    const filed = await r1('POST', '/resident/requests', { title: 'Leak in the kitchen', flatId: flat2.id })
+    const staffView = (await m('GET', `/requests/${filed.body.id}`)).body
+    ok(filed.status === 200 && staffView.flatId === flat1.id && staffView.ownerId !== undefined, `a resident files a request; it is of their flat even with another flat in the body, and the flat's manager sees it (${JSON.stringify(staffView)})`)
+    const mine = (await r1('GET', '/resident/requests')).body.rows.map((r) => r.id).sort()
+    const theirs = (await r2('GET', '/resident/requests')).body.rows.map((r) => r.id)
+    ok(JSON.stringify(mine) === JSON.stringify([assigned.id, filed.body.id].sort()) && JSON.stringify(theirs) === JSON.stringify([other.id]) && (await r2('GET', `/resident/requests/${filed.body.id}`)).status === 404, `each resident sees only the requests of their own flat (${JSON.stringify({ mine, theirs })})`)
+    ok((await r1('GET', '/requests')).status === 401 && (await m('GET', '/resident/requests')).status === 401 && (await r1('GET', '/users/names')).status === 401, 'a resident never opens staff routes, and staff never open resident ones')
+    const techList = (await tech('GET', '/requests')).body.rows.map((r) => r.id)
+    ok(JSON.stringify(techList) === JSON.stringify([assigned.id]) && (await tech('GET', `/requests/${other.id}`)).status === 404, `the technician sees only the request assigned to them (${JSON.stringify(techList)})`)
+    ok((await tech('PATCH', `/requests/${assigned.id}`, { status: 'done' })).body.status === 'done' && (await tech('GET', '/flats')).body.total === 2 && (await tech('POST', '/flats', { number: '99' })).status === 403 && (await tech('GET', '/dealers')).status === 403, 'the technician updates their request, reads every flat, cannot add one, and gets 403 on dealers')
+
+    const dealerA = (await m('POST', '/dealers', { name: 'North' })).body
+    const dealerB = (await m('POST', '/dealers', { name: 'South' })).body
+    const pump = (await m('POST', '/items', { name: 'Pump', qty: 5 })).body
+    const theirOrder = (await m('POST', '/orders', { qty: 1, dealerId: dealerB.id, itemId: pump.id })).body
+    const sent = await m('POST', '/dealer-access', { dealerId: dealerA.id, email: 'dina@north.test', name: 'Dina' })
+    ok((await d1('POST', '/dealer-auth/join', { token: sent.body.link.split('/').pop(), password: 'secret123' })).status === 200, 'a dealer joins by the invite link')
+    const stock = (await d1('GET', '/dealer/items')).body.rows
+    const ordered = await d1('POST', '/dealer/orders', { qty: 2, itemId: pump.id, dealerId: dealerB.id })
+    const orders = (await d1('GET', '/dealer/orders')).body.rows
+    ok(stock.some((i) => i.name === 'Pump' && !('createdBy' in i)) && (await d1('POST', '/dealer/items', { name: 'Mine', qty: 1 })).status === 404, 'the dealer sees the shared stock, read-only')
+    ok(ordered.status === 200 && ordered.body.itemName === 'Pump' && orders.length === 1 && orders[0].id === ordered.body.id && (await m('GET', `/orders/${ordered.body.id}`)).body.dealerId === dealerA.id && (await d1('GET', `/dealer/orders/${theirOrder.id}`)).status === 404, `the dealer orders from the stock and sees only its own orders (${JSON.stringify(orders)})`)
+    ok((await d1('GET', '/resident/requests')).status === 401 && (await r1('GET', '/dealer/orders')).status === 401, 'a dealer never opens resident routes, nor a resident dealer ones')
+  } finally {
+    await stopServer()
+  }
+
+  // Each leak broken on purpose and caught by check.
+  const residentLeak = broken('app/api/resident.ts', "const where = mine(c.get('account'), requests.flatId)", 'const where = undefined')
+  ok(residentLeak.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/resident.ts' && e.message.includes('GET /resident/requests returned a row of another resident') && e.fix.includes('mine(c.get(\'account\'), requests.flatId)')), `a resident list without mine() is flagged (${brief(residentLeak)})`)
+  const forged = broken('app/api/resident.ts', 'values({ ...data, flatId: account.flatId,', 'values({ ...data, flatId: data.flatId ?? account.flatId,')
+  ok(forged.errors.some((e) => e.check === 'types'), 'a create that reads the link from the body does not even type-check while the input leaves it out')
+  const residentApi = join(aapp, 'app', 'api', 'resident.ts')
+  const residentOriginal = readFileSync(residentApi, 'utf8')
+  writeFileSync(residentApi, residentOriginal.replace('  title: z.string().trim().min(1),\n', '  title: z.string().trim().min(1),\n  flatId: z.number().int().optional(),\n').replace('values({ ...data, flatId: account.flatId,', 'values({ ...data, flatId: data.flatId ?? account.flatId,'))
+  const forgedLink = checkOf()
+  writeFileSync(residentApi, residentOriginal)
+  ok(forgedLink.errors.some((e) => e.check === 'accounts' && e.message.includes('POST /resident/requests let resident B add a row of another resident') && e.fix.includes("c.get('account').flatId")), `a create that takes flatId from the body is flagged (${brief(forgedLink)})`)
+  const dealerLeak = broken('app/api/dealer.ts', "and(eq(orders.id, Number(c.req.param('id'))), mine(c.get('account'), orders.dealerId))", "eq(orders.id, Number(c.req.param('id')))")
+  ok(dealerLeak.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/dealer.ts' && e.message.includes('GET /dealer/orders/:id returned a row of another dealer')), `a dealer's order page without mine() is flagged (${brief(dealerLeak)})`)
+  const staffOpen = (() => {
+    const original = edit(residentApi, ".use('*', requireAccount)", ".use('*', requireUser)")
+    writeFileSync(residentApi, readFileSync(residentApi, 'utf8').replace('import { mine, requireAccount,', "import { requireUser } from './_guard'\nimport { mine,"))
+    try {
+      return checkOf()
+    } finally {
+      writeFileSync(residentApi, original)
+    }
+  })()
+  ok(staffOpen.errors.some((e) => e.check === 'auth' && e.file === 'app/api/resident.ts' && e.message.includes('requireAccount')) && staffOpen.errors.some((e) => e.check === 'access' && e.file === 'app/api/resident.ts' && e.message.includes('to a staff session')), `resident routes guarded by requireUser are flagged (${brief(staffOpen)})`)
+  const crossKind = broken('app/api/dealer.ts', "from './_dealer'", "from './_resident'")
+  ok(crossKind.errors.some((e) => e.check === 'access' && e.file === 'app/api/dealer.ts' && e.message.includes('to a resident account')), `dealer routes that let a resident in are flagged (${brief(crossKind)})`)
+  const lookupFile = join(aapp, 'app', 'api', 'lookup.ts')
+  writeFileSync(lookupFile, "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { flats } from '../db/schema'\nimport { requireAccount, type AccountEnv } from './_resident'\n\nexport const lookupRoutes = new Hono<AccountEnv>().use('*', requireAccount).get('/', (c) => c.json(db.select().from(flats).all()))\n")
+  const indexFile = join(aapp, 'app', 'api', 'index.ts')
+  const indexOriginal = readFileSync(indexFile, 'utf8')
+  writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { lookupRoutes } from './lookup'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/lookup', lookupRoutes)\n  // crmrails:routes"))
+  const staffToAccount = checkOf()
+  writeFileSync(indexFile, indexOriginal)
+  rmSync(lookupFile)
+  ok(staffToAccount.errors.some((e) => e.check === 'access' && e.file === 'app/api/lookup.ts' && e.message.includes('to a resident account')), `a staff file that a resident's cookie opens is flagged (${brief(staffToAccount)})`)
+  const invite = broken('app/api/resident-access.ts', "    assertVisible(c.get('user'), flats, flatId, 'flat')\n    const token", '    const token')
+  ok(invite.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/resident-access.ts' && e.message.includes("invite a resident to manager A's flats row")), `inviting to another manager's flat is flagged (${brief(invite)})`)
+  const assignedLeak = broken('app/api/_roles.ts', 'return eq(assigned, user.id)', 'return undefined')
+  ok(assignedLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/requests.ts' && e.message.includes('GET /requests returned a row of requests to the technician role') && e.message.includes('rows whose assigneeId is them')), `the technician seeing requests not assigned to them is flagged (${brief(assignedLeak)})`)
+  const writeLeak = broken('app/api/flats.ts', "requireUser, allow('flats'))", 'requireUser)')
+  ok(writeLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/flats.ts' && e.message.startsWith('POST /flats answers') && e.message.includes('read only on flats') && e.fix.includes("allow('flats')")), `a router without allow() answers the technician's writes, and is flagged (${brief(writeLeak)})`)
+  const closedLeak = broken('app/api/dealers.ts', "requireUser, allow('dealers'))", 'requireUser)')
+  ok(closedLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/dealers.ts' && e.message.includes('nothing on dealers')), `a table the technician has no right to, opened to them, is flagged (${brief(closedLeak)})`)
+  const triedLeak = (() => {
+    const original = edit(residentApi, "const where = mine(c.get('account'), requests.flatId)", 'const where = undefined')
+    try {
+      return acli('try')
+    } finally {
+      writeFileSync(residentApi, original)
+    }
+  })()
+  ok(triedLeak.status === 1 && triedLeak.stdout.includes('✗ resident accounts:') && triedLeak.stdout.includes('lists a row of another resident'), `try fails on a resident list without mine(), and says where (${triedLeak.stdout.split('\n').filter((l) => l.startsWith('✗') || l.startsWith('    ')).join(' | ')})`)
+  const back = checkOf()
+  ok(back.ok, `putting everything back makes check green (${brief(back)})`)
+
+  // Organizations: roles work there; accounts are refused clearly.
+  ok(spawnSync('node', [CLI, 'create', 'org', '--tenants'], { cwd: base, encoding: 'utf8' }).status === 0, 'create a tenant app for roles')
+  const ocli = (...args) => spawnSync('node', [CLI, ...args], { cwd: join(base, 'org'), encoding: 'utf8' })
+  const orgAdds = [ocli('add', 'entity', 'clients', 'name:text:required'), ocli('add', 'entity', 'jobs', 'title:text:required', 'client:ref:clients:required', 'worker:ref:users'), ocli('add', 'role', 'worker', '--sees', 'jobs', '--by', 'worker', '--can', 'jobs:write')]
+  const orgAccounts = ocli('add', 'accounts', 'customer', '--record', 'clients', '--sees', 'jobs')
+  const orgCheck = checkOf(ocli('check'))
+  ok(orgAdds.every((r) => r.status === 0) && orgCheck.ok && orgCheck.probe.roles?.includes('worker') && orgCheck.probe.orgSeeded?.includes('jobs'), `a role in an app with organizations passes check (${brief(orgCheck)})`)
+  ok(orgAccounts.status !== 0 && orgAccounts.stderr.includes('does not support apps with organizations') && !existsSync(join(base, 'org', 'app', 'api', 'customer.ts')), `add accounts refuses an app with organizations clearly and writes nothing (${orgAccounts.stderr.trim()})`)
 }

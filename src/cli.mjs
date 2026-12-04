@@ -12,6 +12,8 @@ import { ship } from './commands/ship.mjs'
 import { importData } from './commands/import.mjs'
 import { addExternal } from './commands/external.mjs'
 import { addTenants } from './commands/tenants.mjs'
+import { addRole } from './commands/role.mjs'
+import { addAccounts } from './commands/accounts.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -34,13 +36,20 @@ Usage:
                                      pages; --min/--max: a child write that crosses it answers 409 (crmrails help totals)
   crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]
                                      working hours, free slots, no double booking (409), APP_TZ; staff schedule + public booking page
+  crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]...
+                                     a staff role beyond admin and manager (technician, doctor): rights per table (403),
+                                     rows it owns, all, or assigned to it through a ref:users field (crmrails help roles)
+  crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup]
+                                     sign-in for people outside the company (residents, dealers): each account belongs to one
+                                     <table> row and sees only rows linked to it; own cookie, invite links, a small cabinet (crmrails help accounts)
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
   crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
   crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
   crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's
-                                     endpoints, public forms, pages (--tenants apps: and a second organization's admin);
+                                     endpoints, public forms, pages (--tenants apps: and a second organization's admin;
+                                     with roles or accounts: a person of each role and two accounts of each kind);
                                      stops it and prints pass/fail
   crmrails snapshot | undo [--code]  save / restore code and the local database
   crmrails ship init <user@host|local:/abs/path> [--domain d] [--port n] [--name prod]
@@ -79,7 +88,11 @@ const commands = {
               ? addExternal(args.slice(1))
               : args[0] === 'tenants'
                 ? addTenants()
-                : add(args[0], { frozen: flags.has('--frozen') }),
+                : args[0] === 'role'
+                  ? addRole(rest.slice(rest.indexOf('role') + 1))
+                  : args[0] === 'accounts'
+                    ? addAccounts(rest.slice(rest.indexOf('accounts') + 1))
+                    : add(args[0], { frozen: flags.has('--frozen') }),
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),

@@ -73,7 +73,7 @@ function importConfigs(root) {
   return errors
 }
 
-/** "public", "portal" or "staff", from the comment lines at the top of an API file. */
+/** "public", "portal", "account" (// crmrails:account <kind>) or "staff", from the comment lines at the top of an API file. */
 export function headerKind(text) {
   const head = []
   for (const line of text.split('\n')) {
@@ -85,6 +85,7 @@ export function headerKind(text) {
   const h = head.join('\n')
   if (/\/\/\s*crmrails:public\b/.test(h)) return 'public'
   if (/\/\/\s*crmrails:portal\b/.test(h)) return 'portal'
+  if (/\/\/\s*crmrails:account\s+\w+/.test(h)) return 'account'
   return 'staff'
 }
 
@@ -101,6 +102,13 @@ function apiGuards(root, { probed }) {
     if (kind === 'portal') {
       if (!/import\s*\{[^}]*\brequirePortal\b[^}]*\}\s*from\s*['"]\.\/_portal['"]/.test(text)) {
         errors.push({ check: 'auth', file: `app/api/${f}`, line: 1, message: 'portal file does not use requirePortal', fix: "import { requirePortal, mine } from './_portal' and start the router with .use('*', requirePortal)" })
+      }
+      continue
+    }
+    if (kind === 'account') {
+      const of = text.match(/\/\/\s*crmrails:account\s+(\w+)/)[1]
+      if (!new RegExp(`import\\s*\\{[^}]*\\brequireAccount\\b[^}]*\\}\\s*from\\s*['"]\\./_${of}['"]`).test(text)) {
+        errors.push({ check: 'auth', file: `app/api/${f}`, line: 1, message: `${of} accounts file does not use requireAccount from ./_${of}`, fix: `import { requireAccount, mine } from './_${of}' and start the router with .use('*', requireAccount)` })
       }
       continue
     }
@@ -428,6 +436,8 @@ export async function check({ pretty = false } = {}) {
       const parts = [`${p.routes} routes in ${p.files} files called`]
       parts.push(p.seeded.length ? `managers kept apart on ${p.seeded.join(', ')}` : 'no tables with an owner, so no manager-vs-manager read test')
       if (p.creatorEdit?.length) parts.push(`only the creator edits ${p.creatorEdit.join(', ')}`)
+      if (p.roles?.length) parts.push(`roles ${p.roles.join(', ')} held to app/db/roles.ts`)
+      if (p.accounts?.length) parts.push(`${p.accounts.join(', ')} accounts kept apart from each other and from staff`)
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
       console.log(`  probe: ${parts.join('; ')}`)
     }

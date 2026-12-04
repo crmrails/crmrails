@@ -10,6 +10,7 @@ import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { ensureActivity, findTable, lit, localeKeys, singularOf, tr } from './entity.mjs'
+import { addAllow } from './role.mjs'
 
 const USAGE = `usage: crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book] [--title <label>]
   --resource  what is booked: a --shared entity (masters, tables, rooms); its names are shown to visitors
@@ -142,6 +143,8 @@ export async function addBooking(argv, { root = findRoot(), snapshot = true, mig
   const zone = join(root, 'app', 'api', '_zone.ts')
   if (!existsSync(zone)) writeFileSync(zone, ZONE)
   for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text)
+  // With staff roles (crmrails add role) the staff routes answer 403 to a role that app/db/roles.ts does not give this table.
+  if (existsSync(join(root, 'app', 'api', '_roles.ts'))) addAllow(root, { file: `app/api/${B}.ts`, table: B })
   for (const ins of [
     { file: 'app/db/schema.ts', marker: 'schema', line: `export * from './${B}'` },
     { file: 'app/api/index.ts', marker: 'imports', line: `import { ${N.routes} } from './${B}'` },
