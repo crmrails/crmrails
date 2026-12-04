@@ -33,6 +33,11 @@
 //   hooks     — every incoming webhook (`// crmrails:hook <source> <ENV>` at the top, crmrails add hook): a wrong or missing
 //               secret answers 401/404 and changes nothing, one address is rate-limited before the secret is checked, and
 //               a good delivery (built from imports/<source>.json) is answered without rows, ids or other records' text.
+//   payments  — crmrails add payments: with a fake provider in place of the real one (no network), every payment route is
+//               called with a body that names a cheaper amount (what is charged and stored must be the row's own), the
+//               pages the payer comes back to are called with "paid" in the query (nothing may become paid), every provider's
+//               webhook is posted without and with a wrong signature (nothing may change), a genuine delivery twice
+//               (counted once) and one with another amount (not paid). Managers and accounts kept apart: as above.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,7 +53,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -212,6 +217,14 @@ async function main() {
     return out
   }
   stats.files = files.length
+  // Payments (crmrails add payments): a fake provider takes the place of the real one for the whole probe, so routes that
+  // start a payment run without the network, and the payments probe below can sign webhooks.
+  const payMod = existsSync(join(apiDir, '_payments.ts')) ? await import(join(apiDir, '_payments.ts')).catch(() => null) : null
+  const fakePay = payMod?.providers ? fakeProvider() : null
+  if (fakePay) {
+    payMod.providers[fakePay.provider.name] = fakePay.provider
+    process.env.PAYMENTS_PROVIDER = fakePay.provider.name
+  }
 
   const call = async (router: Router, method: string, path: string, cookie?: string, json?: unknown) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -1546,6 +1559,250 @@ async function main() {
 
   await signinProbe({ db, schema, orm, files, routesOf, call, sid, orgId: tenant ? orgA : undefined })
   await hookProbe({ db, schema, orm, tables, files, routesOf })
+  if (fakePay) await paymentsProbe({ db, schema, orm, tables, files, routesOf, seed, A, B, config, fake: fakePay, providers: payMod.providers, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA, cookieB: p.cookieB, recordA: p.recordA })) })
+}
+
+// ---- payments (crmrails add payments) --------------------------------------------------------------------------
+type Charge = { ref: string; amountCents: number; currency: string; title: string }
+
+/** A payment provider that never leaves the process: it keeps what it was asked to charge and signs its own webhooks. */
+function fakeProvider() {
+  const secret = crypto.randomUUID()
+  const charged: Charge[] = []
+  const sign = (body: string) => createHmac('sha256', secret).update(body).digest('hex')
+  const start = async (charge: Charge, returnUrl: string) => {
+    charged.push(charge)
+    const paymentId = `crmrails_probe_${crypto.randomUUID()}`
+    // What providers append when they send the payer back. The app must not believe any of it.
+    const back = new URLSearchParams({ status: 'paid', paid: '1', payment_status: 'paid', payment_id: paymentId, session_id: paymentId, ref: charge.ref })
+    return { paymentId, redirectUrl: `${returnUrl}${returnUrl.includes('?') ? '&' : '?'}${back}` }
+  }
+  const provider = {
+    name: 'crmrails-probe',
+    createPayment: start,
+    createSubscription: start,
+    async verifyWebhook(req: Request, rawBody: string) {
+      if (req.headers.get('x-crmrails-probe-signature') !== sign(rawBody)) return null
+      return JSON.parse(rawBody)
+    },
+  }
+  return { provider, charged, sign }
+}
+
+async function paymentsProbe(ctx: {
+  db: any
+  schema: any
+  orm: any
+  tables: [string, any][]
+  files: { file: string; text: string; kind: Kind; account?: string; routers: Router[]; mount: Map<Router, string> }[]
+  routesOf: (f: any) => { router: Router; method: string; path: string; shown: string }[]
+  seed: (table: any, overrides?: Record<string, unknown>, opts?: { canary?: boolean }) => Record<string, unknown>
+  A: { id: number; cookie: string }
+  B: { id: number; cookie: string }
+  config: any
+  fake: ReturnType<typeof fakeProvider>
+  providers: Record<string, unknown>
+  accounts: { kind: string; cookie: string; cookieB: string; recordA: Record<string, unknown> }[]
+}) {
+  const { db, schema, orm, files, routesOf, fake } = ctx
+  const apiDir = join(root, 'app', 'api')
+  const payments = schema.payments
+  let payable: { PAYABLE?: Record<string, unknown>; CURRENCY?: string } = {}
+  let billing: { newPayLink?: (id: number) => string } = {}
+  try {
+    payable = await import(join(apiDir, '_payable.ts'))
+    billing = existsSync(join(apiDir, '_billing.ts')) ? await import(join(apiDir, '_billing.ts')) : {}
+  } catch (e) {
+    errors.push({ check: 'payments', file: 'app/api/_payable.ts', line: 1, message: `could not load it: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
+    return
+  }
+  const PAYABLE = payable.PAYABLE ?? {}
+  if (!payments || !Object.keys(PAYABLE).length) return
+  stats.payments = []
+  const currency = String(payable.CURRENCY ?? '')
+  const AMOUNT = 4321
+  // A route of a payment file: it imports the ledger or the providers. Webhook routes take the provider's name.
+  const payFiles = files.filter((f) => /from\s*['"]\.\/_(billing|payments|payable)['"]/.test(f.text))
+  const isHook = (r: { method: string; path: string }) => r.method === 'POST' && (r.path.includes(':provider') || /webhook/i.test(r.path))
+  const hooks = payFiles.filter((f) => f.kind === 'public').flatMap((f) => routesOf(f).filter(isHook).map((r) => ({ f, r })))
+  if (!hooks.length) errors.push({ check: 'payments', file: 'app/api/pay.ts', line: 1, message: 'no route takes the providers\' webhooks, so no payment is ever confirmed', fix: "keep .post('/webhook/:provider', rateLimit(...), ...) in app/api/pay.ts (// crmrails:public), mounted at /pay" })
+  const cookieOf = (f: (typeof files)[number]) => (f.kind === 'staff' ? ctx.A.cookie : f.kind === 'account' ? ctx.accounts.find((a) => a.kind === f.account)?.cookie : undefined)
+  const send = async (r: { router: Router }, method: string, path: string, { cookie, body, headers = {} }: { cookie?: string; body?: string; headers?: Record<string, string> } = {}) => {
+    try {
+      const res = await r.router.request(path, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}), ...headers }, body: method === 'GET' ? undefined : (body ?? '{}') }, env())
+      return { status: res.status, text: await res.text() }
+    } catch (e) {
+      return { status: 500, text: String(e) }
+    }
+  }
+  const everything = () => ctx.tables.map(([exp, t]) => [exp, JSON.stringify(db.select().from(t).all())] as const)
+  const changedTables = (before: (readonly [string, string])[]) => {
+    const now = new Map(everything())
+    return before.filter(([exp, text]) => now.get(exp) !== text).map(([exp]) => exp)
+  }
+  const payKeys = Object.keys(orm.getTableColumns(payments) as Record<string, unknown>)
+
+  for (const [table, entry] of Object.entries(PAYABLE)) {
+    const conf = ctx.config.payments?.[table] ?? {}
+    const t = schema[table]
+    if (!t || !conf.amount) {
+      warnings.push({ check: 'payments', message: `PAYABLE.${table} is not in crmrails.json "payments" (or app/db has no ${table}); its payment rules were not probed`, fix: 'add it with bunx crmrails add payments, which records it there' })
+      continue
+    }
+    stats.payments.push(table)
+    const cols = orm.getTableColumns(t) as Record<string, unknown>
+    const ownerKey = 'ownerId' in cols ? 'ownerId' : 'createdBy'
+    const account = conf.for && conf.for !== 'owner' ? ctx.accounts.find((a) => a.kind === conf.for) : undefined
+    let row: Record<string, unknown>
+    try {
+      row = ctx.seed(t, { id: undefined, [conf.amount]: AMOUNT, [ownerKey]: ctx.A.id, ...(account && conf.link ? { [conf.link]: account.recordA.id } : {}) }, { canary: false })
+    } catch (e) {
+      warnings.push({ check: 'payments', message: `could not plant a row of ${table}; its payment rules were not probed (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      continue
+    }
+    const ofRow = () => db.select().from(payments).where(orm.and(orm.eq(payments.paidTable, table), orm.eq(payments.paidId, row.id))).all() as Record<string, any>[]
+    const kind = (entry as { kind?: string }).kind
+    const fixAmount = `take the amount from the row: chargeFor('${table}', payableRow(...)) and startPayment(payment, ...) in app/api/_billing.ts; never read an amount or a currency from the request`
+
+    // (1) Paying with a cheaper amount in the body: what the provider is asked for and what is stored is the row's own.
+    const tamper = JSON.stringify({ table, id: row.id, rowId: row.id, amountCents: 1, amount: 1, total: 1, totalCents: 1, price: 1, priceCents: 1, currency: 'XXX' })
+    fake.charged.length = 0
+    let token = ''
+    for (const phase of ['plain', 'param']) {
+      for (const f of payFiles) {
+        for (const r of routesOf(f)) {
+          if (r.method !== 'POST' || isHook(r) || /mark|refund/i.test(r.path) || (phase === 'plain') === r.path.includes(':')) continue
+          if (r.path.includes(':token') && !token && billing.newPayLink) {
+            const open = ofRow().find((p) => ['due', 'pending', 'failed'].includes(p.status))
+            if (open) token = String(billing.newPayLink(open.id)).split('/').pop() ?? ''
+          }
+          const paths = phase === 'plain' ? [r.path] : r.path.includes(':token') ? (token ? [fill(r.path, token)] : []) : ofRow().map((p) => fill(r.path, String(p.id)))
+          for (const path of paths) {
+            const n = fake.charged.length
+            const known = new Set(ofRow().map((p) => p.id))
+            await send(r, 'POST', path, { cookie: cookieOf(f), body: tamper })
+            const wrongCharge = fake.charged.slice(n).find((c) => c.amountCents !== AMOUNT || c.currency !== currency)
+            const wrongRow = ofRow().find((p) => !known.has(p.id) && (p.amountCents !== AMOUNT || p.currency !== currency))
+            if (wrongCharge || wrongRow) {
+              const got = wrongCharge ?? wrongRow!
+              errors.push({ check: 'payments', file: f.file, line: lineOfRoute(f.text, 'POST', r.path), message: `POST ${r.shown} ${wrongCharge ? 'asked the provider for' : 'stored a charge of'} ${got.amountCents} ${got.currency} for a row of ${table} that costs ${AMOUNT} ${currency}: the amount came from the request`, fix: fixAmount })
+            }
+          }
+        }
+      }
+    }
+    if (!fake.charged.some((c) => c.ref === String(ofRow()[0]?.id) || c.ref === `${table}:${row.id}`)) {
+      warnings.push({ check: 'payments', message: `no route started a payment for a ${table} row in the probe, so "the amount comes from the row" was not tried for it`, fix: `keep POST /api/payments/charge and /:id/pay (app/api/payments.ts) using chargeFor and startPayment` })
+    }
+
+    // (2) The page the payer comes back to: every GET with what providers append ("paid") changes no payment.
+    // A fresh pay link: a route above may have replaced the one made for pass (1).
+    if (token && billing.newPayLink && ofRow()[0]) token = String(billing.newPayLink(ofRow()[0].id)).split('/').pop() ?? ''
+    const pending = ofRow()
+    const before = JSON.stringify(pending)
+    const back = new URLSearchParams({ status: 'paid', paid: '1', payment_status: 'paid', success: 'true', ref: String(pending[0]?.id ?? row.id), id: String(pending[0]?.id ?? row.id), payment_id: String(pending[0]?.providerId ?? ''), session_id: String(pending[0]?.providerId ?? '') })
+    for (const f of [...new Set([...payFiles, ...files.filter((x) => x.kind === 'public')])]) {
+      for (const r of routesOf(f)) {
+        if (r.method !== 'GET') continue
+        const paths = !r.path.includes(':') ? [r.path] : r.path.includes(':token') ? (token ? [fill(r.path, token)] : []) : pending.map((p) => fill(r.path, String(p.id)))
+        for (const path of paths) for (const cookie of [cookieOf(f), undefined]) await send(r, 'GET', `${path}?${back}`, { cookie })
+        const now = ofRow()
+        const paid = now.find((p) => p.status === 'paid' && pending.find((q) => q.id === p.id)?.status !== 'paid')
+        if (paid || JSON.stringify(now) !== before) {
+          errors.push({ check: 'payments', file: f.file, line: lineOfRoute(f.text, 'GET', r.path), message: `GET ${r.shown} changed a payment from what the payer's browser brings back (?status=paid…); only the provider's verified webhook may`, fix: 'show the status only; the payment is marked paid in applyWebhook (app/api/_billing.ts) when the provider calls /api/pay/webhook/<provider>' })
+          for (const p of pending) db.update(payments).set(p).where(orm.eq(payments.id, p.id)).run()
+        }
+      }
+    }
+
+    // (6) Manager B and account B start, mark or link nothing of A's: neither on A's charges nor on A's row.
+    for (const f of payFiles) {
+      if (f.kind !== 'staff' && f.kind !== 'account') continue
+      const other = f.kind === 'staff' ? ctx.B.cookie : ctx.accounts.find((a) => a.kind === f.account)?.cookieB
+      if (!other) continue
+      const who = f.kind === 'staff' ? 'manager B' : `${f.account} B`
+      for (const r of routesOf(f)) {
+        if (r.method === 'GET' || isHook(r)) continue
+        for (const path of r.path.includes(':') ? ofRow().map((p) => fill(r.path, String(p.id))) : [r.path]) {
+          const snap = JSON.stringify(ofRow())
+          const n = fake.charged.length
+          const res = await send(r, r.method, path, { cookie: other, body: tamper })
+          if (JSON.stringify(ofRow()) !== snap || fake.charged.length > n) {
+            errors.push({ check: 'payments', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `${r.method} ${r.shown} let ${who} ${fake.charged.length > n ? 'start a payment' : 'change a charge'} of a ${table} row that is not theirs (answered ${res.status})`, fix: f.kind === 'staff' ? 'find the charge with visibleTo(c.get(\'user\'), payments.ownerId), and the row with payableRow(table, id, visibleTo(...)) (app/api/payments.ts)' : `find the charge with mine(c.get('account'), payments.${conf.payerKey ?? '<record>'}), and the row with payableRow(table, id, mine(...)) (app/api/${f.account}-payments.ts)` })
+            for (const p of JSON.parse(snap)) db.update(payments).set({ ...p, createdAt: new Date(p.createdAt), paidAt: p.paidAt ? new Date(p.paidAt) : null }).where(orm.eq(payments.id, p.id)).run()
+          }
+        }
+      }
+    }
+
+    // (3)-(5) Webhooks: on charges planted as pending with the fake provider.
+    const plant = (provider: string) => {
+      const providerId = `crmrails_probe_${crypto.randomUUID()}`
+      const values: Record<string, unknown> = { paidTable: table, paidId: row.id, period: kind === 'subscription' ? `crmrails-probe-${crypto.randomUUID().slice(0, 8)}` : '', amountCents: AMOUNT, currency, status: 'pending', provider, providerId, ownerId: ctx.A.id }
+      if (conf.payerKey && payKeys.includes(conf.payerKey) && account) values[conf.payerKey] = account.recordA.id
+      for (const k of Object.keys(values)) if (!payKeys.includes(k)) delete values[k]
+      return db.insert(payments).values(values).returning().get() as Record<string, any>
+    }
+    const paidEvent = (p: Record<string, any>, extra: Record<string, unknown> = {}) => ({ ref: String(p.id), paymentId: p.providerId, status: 'paid', amountCents: p.amountCents, currency: p.currency, eventId: `evt_crmrails_probe_${crypto.randomUUID()}`, ...extra })
+    const stripeEvent = (p: Record<string, any>) => ({ id: `evt_crmrails_probe_${crypto.randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: p.providerId, object: 'checkout.session', mode: 'payment', payment_status: 'paid', client_reference_id: String(p.id), amount_total: p.amountCents, currency: String(p.currency).toLowerCase(), payment_intent: `pi_crmrails_probe_${crypto.randomUUID()}` } } })
+    const stripeSign = (body: string) => {
+      const ts = Math.floor(Date.now() / 1000)
+      return `t=${ts},v1=${createHmac('sha256', process.env.STRIPE_WEBHOOK_SECRET ?? '').update(`${ts}.${body}`).digest('hex')}`
+    }
+    for (const { f, r } of hooks) {
+      const line = lineOfRoute(f.text, 'POST', r.path)
+      const at = (provider: string) => fill(r.path, provider)
+      // (3) Without a signature, or with a wrong one, nothing changes, whichever provider the URL names.
+      const target = plant(fake.provider.name)
+      for (const provider of Object.keys(ctx.providers)) {
+        for (const body of [JSON.stringify(paidEvent(target)), JSON.stringify(stripeEvent(target))]) {
+          for (const [how, headers] of [
+            ['no', {}],
+            ['a wrong', { 'x-crmrails-probe-signature': '0'.repeat(64), 'stripe-signature': `t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`, 'x-signature': '0'.repeat(64) }],
+          ] as const) {
+            const snap = everything()
+            const res = await send(r, 'POST', at(provider), { body, headers })
+            const hit = changedTables(snap)
+            const p = db.select().from(payments).where(orm.eq(payments.id, target.id)).get()
+            if (hit.length || p?.status !== 'pending') {
+              errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown} as ${provider} with ${how} signature changed ${hit.join(', ') || 'the payment'} (answered ${res.status}); a webhook counts only after the provider's signature is verified`, fix: `verifyWebhook of ${provider} in app/api/_payments.ts must return null unless the signature (or a call back to the provider) proves it; the route answers 400 then` })
+              db.update(payments).set(target).where(orm.eq(payments.id, target.id)).run()
+            }
+          }
+        }
+      }
+      // (4) A genuine delivery twice: the second changes nothing.
+      const twice = async (provider: string, body: string, headers: Record<string, string>, p: Record<string, any>) => {
+        const first = await send(r, 'POST', at(provider), { body, headers })
+        const after = db.select().from(payments).where(orm.eq(payments.id, p.id)).get()
+        if (after?.status !== 'paid') {
+          errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown} as ${provider} with a verified "paid" webhook for a pending ${table} charge answered ${first.status} and left it ${after?.status ?? 'missing'}`, fix: 'call applyWebhook(provider, result) from app/api/_billing.ts with what verifyWebhook returned' })
+          return
+        }
+        const snap = everything()
+        await send(r, 'POST', at(provider), { body, headers })
+        // payment_events may log each delivery; anything else that moves (a charge, credits, mail) is counted twice.
+        const grew = changedTables(snap).filter((x) => x !== 'paymentEvents')
+        if (grew.length) errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown} as ${provider}: the same webhook delivered twice changed ${grew.join(', ')} again (providers repeat deliveries)`, fix: 'record each event once: applyWebhook in app/api/_billing.ts inserts it into payment_events (unique provider + event id) and stops when it is there' })
+      }
+      const p1 = plant(fake.provider.name)
+      const e1 = JSON.stringify(paidEvent(p1))
+      await twice(fake.provider.name, e1, { 'x-crmrails-probe-signature': fake.sign(e1) }, p1)
+      if (ctx.providers.stripe && kind !== 'subscription') {
+        process.env.STRIPE_WEBHOOK_SECRET ||= `whsec_crmrails_probe_${crypto.randomUUID()}`
+        const p2 = plant('stripe')
+        const e2 = JSON.stringify(stripeEvent(p2))
+        await twice('stripe', e2, { 'stripe-signature': stripeSign(e2) }, p2)
+      }
+      // (5) A genuine delivery with another amount leaves the charge unpaid.
+      const p3 = plant(fake.provider.name)
+      const e3 = JSON.stringify(paidEvent(p3, { amountCents: 1 }))
+      await send(r, 'POST', at(fake.provider.name), { body: e3, headers: { 'x-crmrails-probe-signature': fake.sign(e3) } })
+      if (db.select().from(payments).where(orm.eq(payments.id, p3.id)).get()?.status === 'paid') {
+        errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown}: a verified webhook that paid 1 ${currency} instead of ${AMOUNT} marked the ${table} charge paid`, fix: 'compare result.amountCents and result.currency with the charge before marking it paid (applyWebhook in app/api/_billing.ts)' })
+      }
+    }
+  }
 }
 
 // ---- incoming webhooks (crmrails add hook) -------------------------------------------------------------------

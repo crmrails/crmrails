@@ -271,6 +271,11 @@ export async function tryApp({ root = findRoot() } = {}) {
       }
       const url = `/${plural}`
       const file = `app/api/${plural}.ts`
+      // Rows that use up a pass (crmrails add payments --uses): manager A's holder gets credits first, or each POST is 409.
+      for (const pay of Object.values(config.payments ?? {})) {
+        const holderKey = (entities[pay.ledger]?.fields ?? []).find((f) => f.ref === pay.holder)?.key
+        if (pay.uses === plural && holderKey && rowsOfA.get(pay.holder)) await A('POST', `/${pay.ledger}`, { [holderKey]: rowsOfA.get(pay.holder).id, qty: 1000, kind: 'in' })
+      }
       const created = await A('POST', url, made.body)
       if (!want(problems, created, 200) || typeof created.body?.id !== 'number') {
         if (created.status === 200) problems.push(`${shown(created)}: the answer has no id`)

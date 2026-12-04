@@ -1,5 +1,5 @@
 // Text people see must go through t() (app/i18n.ts). Run by scripts/smoke.mjs:  bun scripts/i18n-scan.ts [dir...]
-// Scans the UI of template/base, template/activity, template/crm, template/tenants and frozen/*/files: every .tsx/.ts under app/ui, transpiled by Bun so JSX
+// Scans the UI of template/base, template/activity, template/crm, template/payments, template/tenants and frozen/*/files: every .tsx/.ts under app/ui, transpiled by Bun so JSX
 // becomes plain objects. A string with letters that is a JSX text child, or the value of title / label /
 // placeholder / empty / alt, and is not inside a call (t('…')), is reported. Also checks pack.json inserts.
 // Prints JSON: [{ file, text }]; exit code 1 when anything is found.
@@ -81,7 +81,7 @@ const problems: { file: string; text: string }[] = []
 const only = process.argv.slice(2)
 const uiDirs = only.length
   ? only
-  : [join(root, 'template', 'base', 'app', 'ui'), join(root, 'template', 'activity', 'app', 'ui'), join(root, 'template', 'crm', 'app', 'ui'), join(root, 'template', 'tenants', 'base', 'app', 'ui'), ...readdirSync(join(root, 'frozen')).map((p) => join(root, 'frozen', p, 'files', 'app', 'ui'))]
+  : [join(root, 'template', 'base', 'app', 'ui'), join(root, 'template', 'activity', 'app', 'ui'), join(root, 'template', 'crm', 'app', 'ui'), join(root, 'template', 'payments', 'app', 'ui'), join(root, 'template', 'tenants', 'base', 'app', 'ui'), ...readdirSync(join(root, 'frozen')).map((p) => join(root, 'frozen', p, 'files', 'app', 'ui'))]
 for (const file of uiDirs.flatMap(files)) {
   let code = ''
   try {

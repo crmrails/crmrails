@@ -29,6 +29,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 | Inventory, rent or debt ledgers, anything with a computed balance | `add entity … --ledger`, `add total --min 0` ([example 3](#3-an-inventory-app-stock-in-and-out-stock-can-never-go-negative)) |
 | A client, dealer or tenant portal: outsiders sign in and see only their own rows | `add accounts` ([recipes](#more-requests-in-a-few-lines)) |
 | An internal tool for a team (a technician sees only requests assigned to them) | `add role … --sees … --by …` |
+| Taking money for rows: invoices by a pay link, class packs, monthly fees parents pay from their cabinet (Stripe, bank transfer, or an adapter you write) | `add payments` ([recipe](#more-requests-in-a-few-lines)) |
 | Lead capture from a WordPress or Webflow site, webhooks from Typeform or Webflow forms, UTM kept per lead | `add form`, `add embed`, `add hook` |
 | Any niche business tracker no open-source product covers (print shop, vet clinic, car wash, language school) | `add entity` and friends |
 | The same, as a multi-company app where each organization signs up and sees only its own data | `create --tenants` (fewer generators, see [limits](#not-built--choose-something-else)) |
@@ -187,13 +188,28 @@ bunx crmrails add accounts renter --record renters --sees entries
 
 On this app `check` probed 40 routes and passed 29 tests. The job runs once per month on day 1 (also across restarts), but the agent writes its body: add one charge per renter and month, looking for an existing one first (`crmrails help jobs`). Payments are rows staff enter; there is no card payment. Renters see their own charges and payments.
 
+**Dance school** (monthly fees per family, parents pay their own; class packs of 10 used up by visits; invoices paid by a link):
+
+```bash
+bunx crmrails add entity families name:text:required
+bunx crmrails add entity memberships student:text:required fee:money:required family:ref:families:required
+bunx crmrails add accounts parent --record families --sees memberships
+bunx crmrails add payments memberships --amount fee --for parent --kind subscription
+bunx crmrails add entity clients name:text:required
+bunx crmrails add entity packs client:ref:clients:required classes:int:required price:money:required
+bunx crmrails add entity visits day:date:required client:ref:clients:required
+bunx crmrails add payments packs --kind package --uses visits
+```
+
+A charge becomes paid only from the provider's verified webhook (Stripe ready; `manual` for bank transfers and cash that staff mark paid), never from the page the payer comes back to. `check` calls the payment routes with a fake provider: a cheaper amount in the request, forged, unsigned and repeated webhooks, "paid" in the return address, another family's charge. Another provider is one file (`crmrails help payments`); it is not tested by us against a live account, and neither is Stripe (the smoke test plays Stripe's API locally).
+
 **Repair shop where the customer checks status by ticket number and secret code**: tickets, a status flow (`--flow`), a kanban board and a technician role come from generators. The public "status by number and code" page has **no generator yet**: write it by hand from `bunx crmrails help public` (look up by number AND a generated `code` column, return only allowed columns, rate-limit the route). `check` then fails if the route has no rate limit or returns a private row when called with a guessable column as the query.
 
 ---
 
 ## Generators
 
-One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. `add entity`, `add booking`, `add classes`, `add accounts`, `add tasks`, `add views` and `add comments` write tables, API, pages, a migration and tests; `add external` only adds columns and a migration; `add total`, `add view`, `add catalog`, `add report`, `add print`, `add bulk`, `add role`, `add embed` and `add hook` add no table of their own (code, pages or routes, and tests).
+One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. `add entity`, `add booking`, `add classes`, `add accounts`, `add tasks`, `add views` and `add comments` write tables, API, pages, a migration and tests; `add external` only adds columns and a migration; `add payments` writes its ledger the first time (and a credits entity for a package); `add total`, `add view`, `add catalog`, `add report`, `add print`, `add bulk`, `add role`, `add embed` and `add hook` add no table of their own (code, pages or routes, and tests).
 
 | Command | What it builds |
 |---|---|
@@ -208,6 +224,7 @@ One command per step; then edit what they wrote. Each prints the routes and file
 | `add hook <source> --to <entity>` | Incoming webhook (Typeform, Webflow forms, Google Forms, WordPress plugins, any JSON/form POST): secret URL, rate limit, repeats stored once, log for admins |
 | `add role <name> [--can t:read\|write[:all]]… [--sees t --by <field>]…` | A staff role with rights per table (403); its own, all, or assigned rows |
 | `add accounts <kind> --record t [--sees t]… [--create t]… [--reads t]… [--signup]` | Sign-in for people outside the company (customers, dealers, tenants), each seeing only rows of one record and its totals; invite links; a small cabinet |
+| `add payments <table> [--amount f] [--for owner\|<account kind>] [--kind one-time\|package\|subscription] [--uses t]` | Paying for rows: a payments ledger, a Payments tab, a pay link, Stripe Checkout or manual, refunds; class packs as credits a bound uses; a monthly charge per row; accounts pay their own |
 | `add tasks --on <plural>[,…] [--remind 1h]` | Tasks with a due moment and an assignee, My tasks (overdue, today), a calendar, an e-mail reminder |
 | `add calendar <plural>.<date field>` | A month calendar of any entity with a date |
 | `add views <plural>…` / `add bulk <plural>…` / `add comments <plural>…` | Saved filters per person / change status, owner or delete ticked rows (all or none) / comments and change history on record pages |
@@ -280,7 +297,7 @@ Also `ship rollback [--data]`, `ship backup [--pull]` (copy a backup to this mac
 
 Things an agent might assume exist, but do not:
 
-- **Online payments, carts, line-item orders or invoices** as generators. (`add print` makes a printable invoice of one record; it takes no payment.) Shops → WooCommerce, Shopify or Medusa.
+- **Carts and line-item orders or invoices** as generators. `add payments` takes money for one row (its own amount); invoices with several lines, taxes, several currencies, payouts and paying part of a charge are not built. Shops → WooCommerce, Shopify or Medusa.
 - **Helpdesk mail**: e-mail in and out per ticket, SLAs. Comments per record exist; ticket e-mail threads do not. → Zammad, FreeScout.
 - **A public "status by number and code" page** as a generator (hand-written today, see [recipes](#more-requests-in-a-few-lines)).
 - **SMS, Telegram or push notifications.** Reminders and jobs send e-mail only (through Resend or Postmark, or an outbox table when no provider is set).
@@ -289,7 +306,7 @@ Things an agent might assume exist, but do not:
 - **Many-to-many links, links to the same table, unique pairs, bulk grid entry** (attendance for a group): written by hand. Averages and totals over two levels: by hand.
 - **Roles per field or per status move**: rights are per table and action.
 - **Booking**: no buffers between visits, no resource groups, no cancellation cut-off, no prices or payment on the public page, no e-mail to staff about a new booking; "anyone free" takes the first free resource, not the least busy.
-- **`--tenants` apps**: `add booking`, `add classes`, `add accounts`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
+- **`--tenants` apps**: `add booking`, `add classes`, `add accounts`, `add payments`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
 - **Import**: the HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk configs were written from public API docs and **not tested against live accounts**. No ready configs for Salesforce, Zoho CRM, Calendly or Freshdesk (the same JSON format can describe them). No GraphQL APIs. Imported rows skip API rules (stock floors included) and the activity log; rows deleted in the source stay.
 - **Webhook and embed examples** (Typeform, Webflow, Google Forms, WordPress) are text in `crmrails help leads`, not tested against live accounts. Forms with a link to another record (a `ref` field) cannot be embedded yet; choice lists can.
 - **Scale**: SQLite on one server; a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.
