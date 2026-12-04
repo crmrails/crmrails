@@ -1,7 +1,7 @@
 {
   "name": "crmrails",
-  "version": "0.2.0",
-  "description": "AI-first TypeScript framework for business apps (CRM, warehouse, booking, helpdesk). An empty app with sign-in and roles; AI agents assemble the rest with generators and verify it with crmrails check.",
+  "version": "0.3.0",
+  "description": "The web-app framework built for AI coding agents: business apps with an admin panel (CRMs, booking, inventory, client portals, internal tools) assembled from generators, with access rules probed by crmrails check and failed deploys rolled back.",
   "type": "module",
   "bin": {
     "crmrails": "bin/crmrails.mjs"
@@ -35,7 +35,13 @@
     "hono",
     "drizzle",
     "react",
-    "sqlite"
+    "sqlite",
+    "ai-coding-agents",
+    "booking",
+    "inventory",
+    "client-portal",
+    "generators",
+    "llm"
   ],
   "license": "MIT",
   "repository": {

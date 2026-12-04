@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-04
+
+### Release
+
+- Positioning: "The web-app framework built for AI coding agents" (README, `llms.txt`, npm description). The README was rewritten for agents deciding what to start from: when to use crmrails and when a ready product fits better, three requests from command to proof, what `check` does not catch, what is not built.
+- `add embed` on a form made with `--also` writes a test that passes (it looked up the newest lead source, which belonged to the linked row).
+- `scripts/pack-test.mjs`: the release test installs the packed tarball into an empty folder and builds four kinds of apps from it; `CRMRAILS_DEP` points new apps at a tarball before a version is on npm.
+- `add <pack> --frozen` is refused in an app that already has generated tables (two activity logs clashed); `crmrails add` lists every generator.
 
 ### International examples
 

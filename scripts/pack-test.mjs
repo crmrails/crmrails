@@ -55,6 +55,11 @@ try {
       const help = sh('bunx', ['crmrails', 'help', 'booking'], app)
       ok(help.status === 0 && help.stdout.length > 200, `${name}: help topics are in the package`)
     }
+    if (name === 'example') {
+      // The example's contact form also creates a deal (--also): embedding it must still pass check.
+      const r = sh('bunx', ['crmrails', 'add', 'embed', 'contact-us', '--allow', 'example.com'], app)
+      ok(r.status === 0, `${name}: crmrails add embed on a form made with --also (${(r.stderr || '').trim().slice(-200)})`)
+    }
     const check = sh('bunx', ['crmrails', 'check'], app)
     let report = {}
     try { report = JSON.parse(check.stdout) } catch {}

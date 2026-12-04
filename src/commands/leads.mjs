@@ -346,7 +346,7 @@ function embedTest({ path, plural, fields }) {
   const T = []
   T.push(`// The form /#/${path} on other sites: tests written by \`crmrails add embed\`. crmrails check runs them.`)
   T.push(`import { expect, test } from 'bun:test'`)
-  T.push(`import { desc } from 'drizzle-orm'`)
+  T.push(`import { and, desc, eq } from 'drizzle-orm'`)
   T.push(`import { api } from '../api'`)
   T.push(`import { ORIGINS } from '../api/embed-${path}'`)
   T.push(`import { db } from '../db/client'`)
@@ -365,7 +365,8 @@ function embedTest({ path, plural, fields }) {
   T.push(`  expect(res.status).toBe(200)`)
   T.push(`  expect(res.headers.get('access-control-allow-origin')).toBe(ORIGINS[0])`)
   T.push(`  expect(await res.json()).toEqual({ ok: true })`)
-  T.push(`  const source = db.select().from(leadSources).orderBy(desc(leadSources.id)).get()!`)
+  // The source row of this entity: a form made with --also records one for the linked row too.
+  T.push(`  const source = db.select().from(leadSources).where(and(eq(leadSources.entity, '${plural}'), eq(leadSources.rowId, newest()!.id))).get()!`)
   T.push(`  expect([source.entity, source.rowId, source.via, source.utmSource, source.utmCampaign]).toEqual(['${plural}', newest()!.id, 'embed:${path}', 'test-ads', 'spring'])`)
   T.push(`})`)
   T.push('')
