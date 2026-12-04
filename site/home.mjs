@@ -1,7 +1,8 @@
 // The home page: one set of data, written as HTML (index.html) and as Markdown (index.md) with the same facts.
 // Quoted outputs come from a salon app built with crmrails 0.4.0 on 2026-12-04 (see /use-cases/salon-booking).
 // Screenshots (site/screens/*.webp): the default theme of 0.5.0 before its release, in a CRM made with
-// `create --example crm` plus a salon booking, taken on 2026-12-04 at 1440px wide (the small ones at half scale).
+// `create --example crm` plus a salon booking, taken on 2026-12-04 in headless Chrome with an en-US locale (US date
+// inputs), at 1440x900; the phone pair at a 390x844 viewport, scale 2.
 
 const CAPS = (c) => [
   ['y', 'Tables, forms and roles (CRUD)', 'One `add entity` per table: API, list and record pages, tests, migration; `add role` for staff roles with rights per table.', '/docs/generators'],
@@ -27,9 +28,9 @@ const SHOTS = [
   ['deals-kanban.webp', 'Deals board in a generated CRM: five lanes (lead, qualified, proposal, won, lost) with a count and a dollar sum each, deal cards with contact and company, filters above and a New record form below', 'Deals as a kanban: stage pills, a count and a sum per lane'],
   ['mobile.webp', 'The same app at phone width: the contacts list with CSV, Excel and New record buttons, and the public Book a visit form', 'At phone width: a list, and the public booking page'],
   ['contacts.webp', 'Contacts list with a sidebar, search, company, owner and date filters, saved views, and rows with e-mail, phone and company links', 'A list page: search, filters, saved views, export'],
-  ['contact-record.webp', 'A contact record page: breadcrumb, Edit and Delete buttons, a details card, and tabs for deals, tasks, source and comments', 'A record page with its linked deals and tasks'],
+  ['contact-record.webp', 'A contact record page: breadcrumb, Edit and Delete buttons, a details card, and tabs for deals, tasks, source and comments, the Deals tab listing two deals', 'A record page with its linked deals and tasks'],
   ['booking-schedule.webp', 'Staff booking schedule: one column per stylist, half-hour rows, booked visits as blocks with the client, phone and service', 'The staff schedule of a salon booking'],
-  ['public-booking.webp', 'Public booking page under the business header: service, stylist or anyone free, day, name, phone, e-mail and comment', 'The public booking page, no account needed'],
+  ['public-booking.webp', 'Public booking page under the business header: a service, anyone free as the stylist, a day, the free times with one picked, then name, phone and e-mail', 'The public booking page, no account needed'],
   ['signin.webp', 'Sign-in card with the app mark, e-mail and password fields, a Sign in button and a forgotten-password link', 'Sign-in, with password reset'],
   ['dark-contacts.webp', 'The contacts list in dark mode: dark surfaces, light text, blue links and a blue New record button', 'Dark mode, per person or by the device'],
 ]
