@@ -1,6 +1,6 @@
 // crmrails add reminder <table>.<date field> --before 1d --to owner|<email field>|<link field> [--when field=value[,value]] [--at 09:00] [--name <name>]
 // crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
-// Reminders: an e-mail through the outbox (app/api/_mail.ts) once per row and date. Jobs: a function run once per scheduled
+// Reminders: a message through notify() (app/api/_notify.ts: e-mail, or the person's channel) once per row and date. Jobs: a function run once per scheduled
 // moment. Both run in the app process (app/jobs/index.ts, started by server.ts); times are local to APP_TZ. The first one
 // copies template/jobs (the scheduler and its two tables) and app/api/_zone.ts. Each writes its file and a test.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -228,7 +228,7 @@ function reminderFile(r) {
   const L = []
   L.push(`// Reminder: ${r.beforeText} ${A ? 'after' : 'before'} ${words(F)} of ${an(S)}${day ? ` (at ${hhmm(r.at)} APP_TZ on ${A ? 'that' : 'its'} day)` : ''}, to ${r.to.what}${whenText ? `, while ${whenText}` : ''}.`)
   L.push(`// Written by \`crmrails add reminder\`; listed in app/jobs/index.ts. app/jobs/_scheduler.ts sends it once per ${S} and ${words(F)}`)
-  L.push(`// (${an(words(F))} that moves gets a reminder of its own) through sendMail, so every message is in mail_outbox.`)
+  L.push(`// (${an(words(F))} that moves gets a reminder of its own) through notify(), so every message is in mail_outbox.`)
   L.push(`// Change the text and the rules freely; renaming \`name\` sends again the reminders that are still pending.`)
   const body = []
   if (A) {
@@ -419,7 +419,7 @@ export async function addReminder(argv, { root = findRoot(), snapshot = true, mi
 
   const day = r.field.type === 'date'
   const out = [`added reminder ${r.title}: an e-mail ${r.beforeText} ${r.after ? 'after' : 'before'} ${r.table}.${r.field.key}${day ? ` (at ${hhmm(r.at)} on ${r.after ? 'that' : 'its'} day)` : ''}${r.after ? ' if it still matches then (up to 30 days late when the app was off)' : ''} to ${r.to.what}${r.when.length ? `, only when ${r.when.map((w) => `${w.key}${w.not ? '!=' : '='}${w.values.join(',')}`).join(' and ')}` : ''}`]
-  out.push(`  runs   inside the app (server.ts → startScheduler, every minute, APP_TZ); once per row and ${r.field.key}, also across restarts; mail goes through mail_outbox (MAIL_PROVIDER)`)
+  out.push(`  runs   inside the app (server.ts → startScheduler, every minute, APP_TZ); once per row and ${r.field.key}, also across restarts; by notify(): e-mail through mail_outbox, or the channel the person chose (crmrails help notifications)`)
   out.push(`  files  ${file} ${test}${setup.length ? ` ${setup.join(', ')}` : ''}`)
   out.push(`  rules  the rows and the text are in ${file}; a test for each rule you add in ${test} (runs sendReminders with a clock of its own)`)
   if (snap) out.push(`snapshot: ${snap}`)

@@ -39,7 +39,7 @@ function since(v) {
   return v === NEXT ? `new in ${v}, not released yet: npm has ${VERSION}` : `new in ${v}`
 }
 // Help topics that a later version added, for the "new in" line on their recipe pages.
-const TOPIC_SINCE = { database: '0.5.0', theme: '0.5.0' }
+const TOPIC_SINCE = { database: '0.5.0', theme: '0.5.0', notifications: '0.7.0' }
 
 function fail(msg) {
   console.error(`site/build.mjs: ${msg}`)
@@ -341,6 +341,7 @@ const RECIPE_USE_CASES = {
   jobs: ['clinic-booking', 'salon-booking', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'],
   leads: ['leads-from-website', 'crm-from-hubspot'],
   lists: ['crm-from-hubspot', 'inventory', 'internal-tool-with-roles', 'tool-library'],
+  notifications: ['salon-booking', 'clinic-booking', 'client-portal'],
   owners: ['clinic-booking', 'crm-from-hubspot', 'client-portal'],
   payments: ['yoga-studio-classes', 'memberships-and-fees'],
   public: ['leads-from-website', 'client-portal', 'tool-library', 'yoga-studio-classes'],
@@ -367,6 +368,7 @@ const RECIPE_META = {
   jobs: ['E-mail reminders and scheduled jobs — crmrails recipe', 'Reminders before a date and recurring jobs (monthly charges) run once per moment by the scheduler inside the app; e-mail providers.'],
   leads: ['Lead forms, website embeds, webhooks — crmrails recipe', 'Lead forms, the same form on WordPress or Webflow, webhooks from Typeform or Google Forms, UTM per lead, who gets each lead.'],
   lists: ['List filters, overdue and saved lists — crmrails recipe', 'What every list takes: search, link, status and date filters (before today, within 7 days, overdue), add view for saved lists, paging.'],
+  notifications: ['Telegram and SMS notifications — crmrails recipe', 'Let staff and clients pick e-mail, Telegram or SMS per kind of message: one outbox with retries, Connect Telegram, confirmed numbers, SMS limits, STOP.'],
   owners: ['Row owners and unique fields — crmrails recipe', 'Who owns a new row (parent, first required link, creator), --owner-from, and what a 409 on a :unique or :unique:global field reveals.'],
   payments: ['Payments with Stripe or manual — crmrails recipe', 'Take money for rows: a payments ledger, pay links, Stripe Checkout or manual, class packs as credits, monthly charges, verified webhooks.'],
   public: ['Public pages without sign-in — crmrails recipe', 'Pages visitors use without signing in: public catalogs (add catalog), public-read tables, rate limits, lookups by code, and what check calls.'],
@@ -394,7 +396,7 @@ const generated = {
   cliHelp: () => '```text\n' + cliHelp() + '\n```',
   topicCommands: () => TOPICS.map((t) => `\`crmrails help ${t}\``).join(', '),
   // Pages built from the repository (help output, llms.txt, README sections) already describe the unreleased version.
-  unreleasedNote: () => (NEXT ? `This page is built from the repository, which already holds ${NEXT} (not released yet: npm has ${VERSION}). What the [changelog](${ORIGIN}/changelog) lists under ${NEXT}, such as \`--db postgres\`, \`crmrails db --to postgres\` and \`crmrails theme\`, is not in the npm package until ${NEXT} is published; check \`npx crmrails --version\`.` : ''),
+  unreleasedNote: () => (NEXT ? `This page is built from the repository, which already holds ${NEXT} (not released yet: npm has ${VERSION}). What the [changelog](${ORIGIN}/changelog) lists under ${NEXT}, such as \`add notifications\` (Telegram and SMS), is not in the npm package until ${NEXT} is published; check \`npx crmrails --version\`.` : ''),
   ...Object.fromEntries(
     ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'].map((u) => [
       'recipesFor_' + u.replace(/-/g, '_'),
@@ -870,7 +872,7 @@ ${SKILL_ROWS.map(([t, u]) => `| ${t} | ${skillUrl(u)} |`).join('\n')}
 - Before finishing: \`bunx crmrails try\`; fix every \`✗\` until it prints \`all passed\`. Do not start the server and curl it by hand.
 - Version: this file describes ${VERSION}${NEXT ? `; rows marked ${NEXT} need ${NEXT}, which is not on npm yet` : ''}. Compare with \`npx crmrails --version\` (or \`npm view crmrails version\`); in an app, the installed version's \`AGENTS.md\` and \`bunx crmrails help <topic>\` win.
 - Ask the user first before \`crmrails db --allow-data-loss\`, \`ship rollback --data\`, \`import --save-tokens\`, or making customer data visible to the team or to visitors.
-- If something is not built (carts and line-item invoices, SMS, MySQL or an existing database: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
+- If something is not built (carts and line-item invoices, browser push, MySQL or an existing database: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
 `)
 
 // IndexNow: a key file only when INDEXNOW_KEY is set (a 32-hex value, or "generate" for a random one). Never committed.

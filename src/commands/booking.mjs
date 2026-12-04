@@ -578,12 +578,12 @@ export async function byLink(token: string) {
   return row
 }
 
-/** The confirmation e-mail with the private link, through the outbox (app/api/_mail.ts); nothing without an address. */
+/** The confirmation with the private link, by notify() (e-mail, or the channel the client chose); nothing without an address. */
 export async function sendConfirmation(row: { clientEmail: string | null; startsAt: Date; endsAt: Date }, link: string) {
   if (!row.clientEmail) return
   const when = ${N.days ? `\`\${localDate(row.startsAt)} – \${addDays(localDate(row.endsAt), -1)}\`` : `\`\${localDate(row.startsAt)} \${localTime(row.startsAt)}\``}
   const subject = t('Your booking: {when}', { when })
-  await sendMail({ to: row.clientEmail, subject, text: [subject, t('To cancel or move it, open this link: {link}', { link })].join('\\n\\n') })
+  await notify(row.clientEmail, { kind: 'booking', subject, text: [subject, t('To cancel or move it, open this link: {link}', { link })].join('\\n\\n') })
 }
 
 /** A booking without its link hash, as staff and clients see it. */
@@ -634,7 +634,7 @@ import { db } from '../db/client'
 import { ${[B, H, OFF, R.table, ...(S ? [S.table, LINK] : [])].join(', ')} } from '../db/schema'
 import { t } from '../i18n'
 import type { SessionUser } from './_guard'
-import { sendMail } from './_mail'
+import { notify } from './_notify'
 import { notFound } from './_owned'
 import { appLink, hashToken, newToken } from './_signin'
 import { addDays, localDate, localTime, weekday, zonedTime } from './_zone'

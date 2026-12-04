@@ -44,7 +44,7 @@ Done and no longer in the queue: custom roles and outside accounts (1), e-mail r
 1. PostgreSQL as an option (21a): done in 0.5.0 (`create --db postgres`, PGlite for check/try/tests, pg_dump backups in ship, `db --to postgres`); MySQL and connecting an existing database read-only (21b) stay open.
 2. Look and feel (23): done in 0.5.0 (the modern default theme, dark mode, `crmrails theme`, the UI kit page on the site).
 3. Deploy for beginners (22): done in 0.6.0 (unreleased): a `Dockerfile` in every app, `ship fly`, `ship init --provider hetzner|digitalocean`, off-server S3 backups and `ship restore`; not yet run against real Fly, Hetzner, DigitalOcean or S3 accounts, and backups are not encrypted until item 26.
-4. Notifications beyond e-mail (25): Telegram and SMS with a channel choice per person; browser push and incoming replies later.
+4. Notifications beyond e-mail (25): (a)-(c) done in 0.7.0 (unreleased): `notify()` in every app, `add notifications --channels telegram,sms`, a channel per person and kind, one outbox with retries, SMS limits and STOP; tested against local fakes of the Bot API and Twilio only. Browser push (d) and incoming replies (e) later.
 5. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
 6. Data modeling (11): many-to-many links, `add field`, record labels.
 7. Renames and safer migrations (27), together with data modeling.

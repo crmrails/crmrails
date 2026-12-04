@@ -31,6 +31,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 | An internal tool for a team (a technician sees only requests assigned to them) | `add role … --sees … --by …` |
 | Taking money for rows: invoices by a pay link, class packs, monthly fees parents pay from their cabinet (Stripe, bank transfer, or an adapter you write) | `add payments` ([recipe](#more-requests-in-a-few-lines)) |
 | Lending and renewals: a public catalog with what is available, a limit per member, overdue or expiring lists, an e-mail after the due date | `add catalog`, `add total`, `add view`, `add reminder --after` (`crmrails help lists`) |
+| Reminders and booking confirmations by Telegram or SMS, chosen by each staff member and client | `add notifications --channels telegram,sms` (`crmrails help notifications`) |
 | Lead capture from a WordPress or Webflow site, webhooks from Typeform or Webflow forms, UTM kept per lead | `add form`, `add embed`, `add hook` |
 | Any niche business tracker no open-source product covers (print shop, vet clinic, car wash, language school) | `add entity` and friends |
 | The same, as a multi-company app where each organization signs up and sees only its own data | `create --tenants` (fewer generators, see [limits](#not-built--choose-something-else)) |
@@ -227,12 +228,13 @@ One command per step; then edit what they wrote. Each prints the routes and file
 | `add role <name> [--can t:read\|write[:all]]… [--sees t --by <field>]…` | A staff role with rights per table (403); its own, all, or assigned rows |
 | `add accounts <kind> --record t [--sees t]… [--create t]… [--reads t]… [--signup]` | Sign-in for people outside the company (customers, dealers, tenants), each seeing only rows of one record and its totals; invite links; a small cabinet |
 | `add payments <table> [--amount f] [--for owner\|<account kind>] [--kind one-time\|package\|subscription] [--uses t]` | Paying for rows: a payments ledger, a Payments tab, a pay link, Stripe Checkout or manual, refunds; class packs as credits a bound uses; a monthly charge per row; accounts pay their own |
-| `add tasks --on <plural>[,…] [--remind 1h]` | Tasks with a due moment and an assignee, My tasks (overdue, today), a calendar, an e-mail reminder |
+| `add notifications --channels telegram,sms` | Each person (staff and outside accounts) picks e-mail, Telegram or SMS per kind (reminders, bookings, assignments) on "Where to notify me"; one outbox with retries and an admin page; SMS only to a confirmed number, with daily limits and STOP |
+| `add tasks --on <plural>[,…] [--remind 1h]` | Tasks with a due moment and an assignee (told when someone else gives them one), My tasks (overdue, today), a calendar, a reminder |
 | `add calendar <plural>.<date field>` | A month calendar of any entity with a date |
 | `add views <plural>…` / `add bulk <plural>…` / `add comments <plural>…` | Saved filters per person / change status, owner or delete ticked rows (all or none) / comments and change history on record pages |
 | `add report <name> --from t --group f[:day\|week\|month] (--sum f \| --count) [--where f=v] [--chart bar\|line]` | Sums or counts by field or period: API with the owner filter, page with a chart, test |
 | `add print <table> --template invoice\|work-order\|receipt [--lines <child>]` | One record as an HTML page for paper; PDF from the browser's print dialog |
-| `add reminder <table>.<date> --before 1d\|--after 1d --to owner\|<field> [--when f=v] [--at 09:00]` | An e-mail before a date, or after it while the row still matches (overdue returns, unpaid fees), once per row and date |
+| `add reminder <table>.<date> --before 1d\|--after 1d --to owner\|<field> [--when f=v] [--at 09:00]` | A message (e-mail, or the person's Telegram or SMS) before a date, or after it while the row still matches (overdue returns, unpaid fees), once per row and date |
 | `add job <name> --every 15m\|1h\|1d\|1w\|1mo [--at 09:00] [--day n]` | Recurring work, once per scheduled moment (monthly on a fixed day with `1mo --day 1`); you write what it does |
 | `add external <table>…` + `import <table> <file\|imports/x.json>` | Upsert from CSV/XLSX/JSON or a REST API described in JSON (pagination, OAuth2 refresh, owner per row, opening balances, comments); resumable; `--dry-run`; snapshot first |
 | `add tenants` | Organizations, in an app that has no entities yet (or `create --tenants`) |
@@ -320,7 +322,7 @@ Things an agent might assume exist, but do not:
 - **Carts and line-item orders or invoices** as generators. `add payments` takes money for one row (its own amount); invoices with several lines, taxes, several currencies, payouts and paying part of a charge are not built. Shops → WooCommerce, Shopify or Medusa.
 - **Helpdesk mail**: e-mail in and out per ticket, SLAs. Comments per record exist; ticket e-mail threads do not. → Zammad, FreeScout.
 - **A public "status by number and code" page** as a generator (hand-written today, see [recipes](#more-requests-in-a-few-lines)).
-- **SMS, Telegram or push notifications.** Reminders and jobs send e-mail only (through Resend or Postmark, or an outbox table when no provider is set).
+- **Browser push, WhatsApp, incoming replies.** `add notifications` (0.7.0, unreleased) sends by e-mail, Telegram and SMS (Twilio) by each person's choice; push notifications and a Telegram or SMS reply landing on a record are not built, nor notifications in `--tenants` apps. The Telegram and Twilio adapters were tested against local fakes only.
 - **E-mail sync and telephony** in the CRM.
 - **Databases**: the app's own SQLite (default) or, from 0.5.0, Postgres (`create --db postgres`, `crmrails help database`); no MySQL, no connecting to an existing database (BACKLOG item 21b). Frozen packs stay SQLite-only. Postgres apps are checked on PGlite and the smoke test runs every section but the frozen packs against a real Postgres, but they have had no production traffic yet.
 - **Many-to-many links, links to the same table, unique pairs, bulk grid entry**: written by hand, except in `add classes` (one place per person and class, attendance for a whole class). Averages and totals over two levels: by hand.
@@ -375,7 +377,7 @@ The browser calls the API through Hono's typed client, and `check` runs the Type
 
 ## Roadmap
 
-From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). Done for 0.6.0 (unreleased): deploy for beginners (a Dockerfile in every app, `ship fly`, backups to S3-compatible storage, servers from a Hetzner or DigitalOcean token; item 22; not yet run against the real services). Next: notifications beyond e-mail (Telegram, SMS; item 25), then personal data tools (GDPR export and erase, encrypted backups; item 26), then data modeling (item 11).
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Done for 0.5.0: PostgreSQL as an option (item 21a) and a modern default theme with `crmrails theme` (item 23). Done for 0.6.0 (unreleased): deploy for beginners (a Dockerfile in every app, `ship fly`, backups to S3-compatible storage, servers from a Hetzner or DigitalOcean token; item 22; not yet run against the real services). Done for 0.7.0 (unreleased): notifications beyond e-mail (Telegram, SMS, a channel per person and kind; item 25 (a)-(c); not yet run against the real Telegram and Twilio). Next: personal data tools (GDPR export and erase, encrypted backups; item 26), then data modeling (item 11).
 
 ## License
 

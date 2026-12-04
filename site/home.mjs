@@ -19,7 +19,7 @@ const CAPS = (c) => [
   ['y', 'Taking payments for rows', 'With limits: `add payments` takes money for one row at a time (an invoice, a class pack, a monthly fee) by Stripe Checkout or manual (bank transfer, cash); paid only from a verified webhook. No carts, invoices with several lines, taxes or partial payments.', '/docs/recipes/payments'],
   ['y', 'SQLite or Postgres', `${cap(c.since('0.5.0'))}. SQLite stays the default; \`create --db postgres\` runs on PGlite locally and in \`check\`, on a managed Postgres or one on your server in production, with pg_dump backups in \`ship\`; \`db --to postgres\` moves an existing app. Frozen packs stay on SQLite.`, '/docs/recipes/database'],
   ['y', 'A modern look, your logo and colours, dark mode', `${cap(c.since('0.5.0'))}. One default theme on every page, light and dark; \`crmrails theme\` sets the name, logo, accent, font, radius and density; \`check\` warns when a colour fails contrast.`, '/docs/theming'],
-  ['n', 'SMS, Telegram or push', 'Not built: reminders and jobs send e-mail only.', '/docs/when-to-use#not-built'],
+  ['y', 'Telegram and SMS notifications', `${cap(c.since('0.7.0'))}. \`add notifications\`: staff and clients pick e-mail, Telegram or SMS for reminders, bookings and assignments; SMS only to a confirmed number, with daily limits and STOP. Tested against local fakes of Telegram and Twilio only; no browser push.`, '/docs/recipes/notifications'],
   ['n', 'MySQL, or an existing database', 'Not built: an app uses only the database it created (SQLite, or Postgres from 0.5.0). For dashboards over a database you already have, use Metabase.', '/docs/when-to-use#not-built'],
   ['w', 'Regulated health or financial data', 'Access rules are probed, but there are no compliance features (no HIPAA or GDPR tooling, no field encryption, no signed agreements). Get advice first.', '/use-cases/clinic-booking'],
 ]
@@ -236,7 +236,7 @@ The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated o
 
 ## Not built yet, and next
 
-Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: notifications by Telegram and SMS, then personal data tools (GDPR export and erase, encrypted backups). The full list: [Roadmap](${c.ORIGIN}/roadmap).
+Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; browser push and incoming Telegram or SMS replies; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Notifications by Telegram and SMS are ${c.since('0.7.0')}. Next: personal data tools (GDPR export and erase, encrypted backups). The full list: [Roadmap](${c.ORIGIN}/roadmap).
 
 ## FAQ
 
@@ -365,7 +365,7 @@ ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</s
 
 <section class="s band" id="not-built-yet-and-next"><div class="wrap">
 <h2>Not built yet, and next</h2>
-<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Next: notifications by Telegram and SMS, then personal data tools (GDPR export and erase, encrypted backups). The full list: <a href="/roadmap">Roadmap</a>.</p>
+<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; browser push and incoming Telegram or SMS replies; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; one-click deploy targets other than Fly.io (Railway, Render and Coolify get a Docker recipe). PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Deploy for beginners (Fly.io, a Dockerfile, backups to S3-compatible storage) is ${c.since('0.6.0')}. Notifications by Telegram and SMS are ${c.since('0.7.0')}. Next: personal data tools (GDPR export and erase, encrypted backups). The full list: <a href="/roadmap">Roadmap</a>.</p>
 </div></section>
 
 <section class="s faq" id="faq"><div class="wrap narrow">

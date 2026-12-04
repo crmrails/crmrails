@@ -192,6 +192,8 @@ export default {
   'comment': 'комментарий',
   'only the author or an admin can delete a comment': 'Удалить комментарий может только автор или администратор',
   'My tasks': 'Мои задачи',
+  'A task for you: {title}': 'Вам задача: {title}',
+  '{who} gave you a task: {title}, due {due}': '{who} поручил(а) вам задачу: {title}, срок {due}',
   'Overdue': 'Просрочено',
   'Due today': 'На сегодня',
   'Nothing due': 'Задач нет',

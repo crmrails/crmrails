@@ -568,6 +568,7 @@ export async function check({ pretty = false } = {}) {
       if (p.signin?.length) parts.push(`sign-in misuse tried on ${p.signin.join(', ')}`)
       if (p.hooks?.length) parts.push(`webhooks ${p.hooks.join(', ')}: secret, rate limit and answer checked`)
       if (p.payments?.length) parts.push(`payments of ${p.payments.join(', ')}: amount from the row, signatures, repeated webhooks and the return page checked`)
+      if (p.notifications?.length) parts.push(`notifications: the outbox kept to admins${p.notifications.includes('telegram') ? ', the Telegram webhook secret and connect codes' : ''}${p.notifications.includes('sms') ? ', the SMS limits' : ''} checked; nobody messages people of rows they may not see`)
       console.log(`  probe: ${parts.join('; ')}`)
     }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|move|theme runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -19,7 +19,7 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme']
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 // crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
@@ -219,6 +219,7 @@ try {
   if (runs('certificates')) await certificatesSection()
   if (runs('classes')) await classesSection()
   if (runs('payments')) await paymentsSection()
+  if (runs('notifications')) await notificationsSection()
   if (runs('move')) await moveSection()
   if (runs('theme')) await themeSection()
 } catch (e) {
@@ -3100,7 +3101,7 @@ async function jobsSection() {
 
   // Broken on purpose: the claim is skipped (a second run sends again), and a job runs before it was added.
   const scheduler = file('app/jobs/_scheduler.ts')
-  const schedulerOriginal = edit(scheduler, '        if (!claimed) return\n', '        if (!claimed) {\n          sendMail(mail)\n          return\n        }\n')
+  const schedulerOriginal = edit(scheduler, '        if (!claimed) return\n', '        if (!claimed) {\n          await notify(mail.to, { kind: "reminder", ...mail })\n          return\n        }\n')
   const twice = check()
   ok(twice.errors.some((e) => e.check === 'tests' && e.file === 'app/test/mattersHearingAt1d.test.ts' && e.message.includes('goes out once')), `a reminder sent on every run fails its generated test (${JSON.stringify(twice.errors.map((e) => e.file + ' ' + e.message.slice(0, 80)))})`)
   writeFileSync(scheduler, schedulerOriginal)
@@ -4601,6 +4602,227 @@ async function paymentsSection() {
   } finally {
     await stopServer()
     stripeApi.close()
+  }
+}
+
+// ---- notifications beyond e-mail: notify() in every app, add notifications (Telegram, SMS), the probes, a server with fakes ----
+async function notificationsSection() {
+  const base = join(work, 'notify')
+  mkdirSync(base, { recursive: true })
+  const napp = join(base, 'app')
+  const ncli = (...args) => spawnSync('node', [CLI, ...args], { cwd: napp, encoding: 'utf8' })
+  const file = (rel) => join(napp, rel)
+  const read = (rel) => readFileSync(file(rel), 'utf8')
+  const checkOf = (r = ncli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`)).slice(0, 700)
+  /** check with these edits in place, then the files as they were. */
+  const broken = (edits) => {
+    const originals = edits.map(([rel, from, to]) => [file(rel), edit(file(rel), from, to)])
+    try {
+      return checkOf()
+    } finally {
+      for (const [path, text] of originals.reverse()) writeFileSync(path, text)
+    }
+  }
+
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for notifications')
+  const agents = read('AGENTS.md')
+  const help = ncli('help', 'notifications')
+  ok(
+    help.status === 0 && ['add notifications --channels telegram,sms', 'X-Telegram-Bot-Api-Secret-Token', 'SMS_DAILY_PER_PERSON', 'Vonage', 'Not built: browser push'].every((x) => help.stdout.includes(x)) && pointsTo(agents, 'notifications') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && read('app/api/_notify.ts').includes('export async function notify('),
+    `crmrails help notifications prints the recipe; every app has notify(); AGENTS.md points to it in ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES})`,
+  )
+  const adds = [
+    ncli('add', 'entity', 'clients', 'name:text:required', 'email:email', 'phone:text'),
+    ncli('add', 'entity', 'visits', 'day:date:required', 'client:ref:clients:required'),
+    ncli('add', 'entity', 'stylists', 'name:text:required', '--shared'),
+    ncli('add', 'booking', 'appointments', '--resource', 'stylists'),
+    ncli('add', 'tasks', '--on', 'clients', '--remind', '1h'),
+    ncli('add', 'reminder', 'appointments.startsAt', '--before', '1d', '--to', 'clientEmail'),
+    ncli('add', 'accounts', 'client', '--record', 'clients', '--sees', 'visits'),
+  ]
+  ok(adds.every((r) => r.status === 0), `clients, visits, a booking, tasks, reminders and client accounts (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  // Without add notifications: the generated code calls notify(), which sends e-mail as before.
+  const plain = checkOf()
+  ok(
+    plain.ok && read('app/jobs/_scheduler.ts').includes("await notify(mail.to, { kind: reminder.kind ?? 'reminder', ...mail })") && read('app/api/_appointments.ts').includes("await notify(row.clientEmail, { kind: 'booking'") && read('app/api/tasks.ts').includes("kind: 'assignment'") && !existsSync(file('app/api/_telegram.ts')),
+    `before add notifications reminders, bookings and task assignments go through notify() (e-mail only) and check is green (${brief(plain)})`,
+  )
+
+  const refusals = [
+    [ncli('add', 'notifications'), 'usage: crmrails add notifications'],
+    [ncli('add', 'notifications', '--channels', 'telegram,push'), 'push: unknown channel; choose from telegram, sms'],
+    [ncli('add', 'notifications', '--channels', 'email'), 'e-mail is always on'],
+    [ncli('add', 'notifications', '--channels', 'sms', '--to', 'x'), 'unknown option --to'],
+  ]
+  ok(refusals.every(([r, text]) => r.status !== 0 && r.stderr.includes(text)) && !existsSync(file('app/db/notify.ts')), `add notifications refuses unknown channels and options before writing anything (${refusals.map(([r]) => r.stderr.trim().split('\n')[0]).join(' | ')})`)
+  const mailBefore = read('app/api/_mail.ts')
+  writeFileSync(file('app/api/_mail.ts'), mailBefore + '\n// my change\n')
+  const changed = ncli('add', 'notifications', '--channels', 'telegram')
+  writeFileSync(file('app/api/_mail.ts'), mailBefore)
+  ok(changed.status !== 0 && changed.stderr.includes('app/api/_mail.ts was changed by hand') && !existsSync(file('app/db/notify.ts')), `a hand-changed outbox file is not overwritten (${changed.stderr.trim().slice(0, 200)})`)
+
+  const telegram = ncli('add', 'notifications', '--channels', 'telegram')
+  const again = ncli('add', 'notifications', '--channels', 'telegram')
+  const sms = ncli('add', 'notifications', '--channels', 'telegram,sms')
+  ok(
+    telegram.status === 0 && again.status === 0 && again.stdout.includes('nothing to add') && sms.status === 0 && sms.stdout.includes('added notifications by sms') && !sms.stdout.includes('app/api/_telegram.ts') &&
+      ['app/api/_telegram.ts', 'app/api/telegram.ts', 'app/api/_sms.ts', 'app/api/sms.ts', 'app/api/outbox.ts', 'app/api/client-notify.ts', 'app/ui/pages/ClientNotify.tsx', 'app/ui/pages/Outbox.tsx'].every((f) => existsSync(file(f))) &&
+      read('app/api/_mail.ts').includes('telegram, // app/api/_telegram.ts') && read('app/api/_mail.ts').includes('sms, // app/api/_sms.ts') &&
+      read('app/ui/pages/Account.tsx').includes('#/account/notifications') && read('app/api/_notify.ts').includes('client: async ({ id, email })') &&
+      JSON.stringify(JSON.parse(read('crmrails.json')).notifications) === JSON.stringify({ channels: ['telegram', 'sms'] }),
+    `add notifications --channels telegram, again (nothing to add), then telegram,sms adds only SMS; the client cabinet gets the page (${[telegram, again, sms].map((r) => (r.stderr || r.stdout.split('\n')[0]).trim()).join(' | ')})`,
+  )
+  const t0 = Date.now()
+  const green = checkOf()
+  const took = Date.now() - t0
+  ok(green.ok && green.tests.failed === 0 && ['outbox', 'telegram', 'sms'].every((x) => green.probe.notifications?.includes(x)), `check is green with notifications: the outbox, Telegram and SMS probes ran, in ${took} ms (${brief(green)} ${JSON.stringify(green.probe?.notifications)})`)
+
+  // Broken on purpose: each guarantee once.
+  const noSecret = broken([['app/api/telegram.ts', 'secret.length < 16 ||', 'false &&']])
+  ok(!noSecret.ok && noSecret.errors.some((e) => e.check === 'notifications' && e.file === 'app/api/telegram.ts' && e.message.includes('wrong secret')), `a Telegram webhook that skips its secret fails the check (${brief(noSecret)})`)
+  const fromBody = broken([['app/api/notify.ts', ".post('/telegram', rateLimit({ max: 10, windowSec: 600 }), async (c) => c.json(await telegramLink(me(c))))", ".post('/telegram', rateLimit({ max: 10, windowSec: 600 }), async (c) => {\n    const asked: { userId?: number } = await c.req.json().catch(() => ({}))\n    return c.json(await telegramLink(asked.userId ? { person: 'user', personId: asked.userId, email: '' } : me(c)))\n  })"]])
+  ok(!fromBody.ok && fromBody.errors.some((e) => e.check === 'notifications' && e.file === 'app/api/notify.ts' && e.message.includes("bound manager A's account")), `a connect link made for the person named in the body fails the check (${brief(fromBody)})`)
+  const noLimit = broken([['app/api/_notify.ts', '  if (mine.n >= perPerson) return', '  if (mine.n >= perPerson * 1000) return']])
+  ok(!noLimit.ok && noLimit.errors.some((e) => e.check === 'notifications' && e.message.includes('SMS to one number')), `SMS without the per-number limit fail the check (${brief(noLimit)})`)
+  const openOutbox = broken([
+    ['app/api/outbox.ts', "import { requireRole, type Env } from './_guard'", "import { requireUser, type Env } from './_guard'"],
+    ['app/api/outbox.ts', ".use('*', requireRole('admin'))", ".use('*', requireUser)"],
+  ])
+  ok(!openOutbox.ok && openOutbox.errors.some((e) => e.check === 'notifications' && e.file === 'app/api/outbox.ts' && e.message.includes('for admins only')), `an outbox open to managers fails the check (${brief(openOutbox)})`)
+  const ping = broken([
+    ['app/api/clients.ts', "import { t } from '../i18n'\n", "import { t } from '../i18n'\nimport { notify } from './_notify'\nimport { clientAccounts } from '../db/schema'\n"],
+    ['app/api/clients.ts', '  // crmrails:client-routes', "  .post('/:id/ping', async (c) => {\n    const accounts = await db.select().from(clientAccounts).where(eq(clientAccounts.clientId, Number(c.req.param('id'))))\n    for (const a of accounts) await notify({ account: 'client', id: a.id }, { kind: 'reminder', text: 'Ping' })\n    return c.json({ ok: true })\n  })\n  // crmrails:client-routes"],
+  ])
+  ok(!ping.ok && ping.errors.some((e) => e.check === 'notifications' && e.file === 'app/api/clients.ts' && e.message.includes('POST /clients/:id/ping')), `a route that lets manager B message the client account of manager A's client fails the check (${brief(ping)})`)
+  ok(checkOf().ok, 'putting them back makes check green')
+
+  // The real server with a fake Bot API and a fake Twilio: connect, choose, fall back, retry, limit, STOP.
+  const FPORT = await freePort()
+  const NPORT = await freePort()
+  const fake = await startFake('fake-notify.mjs', FPORT, { FAKE_TELEGRAM_TOKEN: 'bot-token-1', FAKE_TWILIO_SID: 'ACsmoke', FAKE_TWILIO_TOKEN: 'twilio-token-1' }, '/_log')
+  const TG = 'smoke-telegram-secret-0123456789'
+  const SS = 'smoke-sms-secret-0123456789'
+  const appUrl = `http://localhost:${NPORT}`
+  const env = {
+    APP_URL: appUrl,
+    MAIL_PROVIDER: '',
+    TELEGRAM_BOT_TOKEN: 'bot-token-1',
+    TELEGRAM_BOT_USERNAME: 'smoke_bot',
+    TELEGRAM_WEBHOOK_SECRET: TG,
+    TELEGRAM_API_URL: `http://127.0.0.1:${FPORT}`,
+    SMS_PROVIDER: 'twilio',
+    TWILIO_ACCOUNT_SID: 'ACsmoke',
+    TWILIO_AUTH_TOKEN: 'twilio-token-1',
+    TWILIO_FROM: '+15550000000',
+    TWILIO_API_URL: `http://127.0.0.1:${FPORT}`,
+    SMS_WEBHOOK_SECRET: SS,
+    SMS_DAILY_PER_PERSON: '3',
+    OUTBOX_BACKOFF_MS: '200',
+  }
+  const fakeLog = async () => (await fetch(`http://127.0.0.1:${FPORT}/_log`)).json()
+  const fakeDo = (what) => fetch(`http://127.0.0.1:${FPORT}/${what}`, { method: 'POST' })
+  const wait = async (cond, ms = 6000) => {
+    for (let i = 0; i < ms / 100; i++) {
+      if (await cond()) return true
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    return false
+  }
+  const outbox = (where) => sqlite(file('data.db'), `(db) => db.query("SELECT channel, kind, \\"to\\" AS t, status, attempts, error FROM mail_outbox WHERE ${where.replace(/"/g, '\\"')} ORDER BY id").all()`)
+  /** What Telegram posts when someone writes to the bot. */
+  const tgUpdate = (text, chat, secret = TG) => fetch(`${appUrl}/api/telegram/webhook/${secret}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': secret }, body: JSON.stringify({ update_id: 1, message: { message_id: 1, text, chat: { id: chat, type: 'private' } } }) })
+  const codeOf = (res) => new URL(res.body.url).searchParams.get('start')
+  await startServer(env, { cwd: napp, port: NPORT })
+  try {
+    const boss = session(NPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@notify.test', password: 'secret123', name: 'Boss' })
+    await addPerson(boss, { email: 'mia@notify.test', name: 'Mia', port: NPORT })
+    const mia = session(NPORT)
+    await mia('POST', '/auth/login', { email: 'mia@notify.test', password: 'secret123' })
+    const miaId = (await mia('GET', '/auth/me')).body.user.id
+
+    // Connect Telegram: the link, then "/start <code>" from the chat; a wrong secret is turned away.
+    const link = await mia('POST', '/notify/telegram')
+    const code = codeOf(link)
+    const forged = await tgUpdate(`/start ${code}`, 9001, 'wrong-telegram-secret-0123456789')
+    const bound = await tgUpdate(`/start ${code}`, 9001)
+    const settings = (await mia('GET', '/notify')).body
+    ok(
+      link.status === 200 && link.body.url.startsWith('https://t.me/smoke_bot?start=') && forged.status === 404 && bound.status === 200 && settings.telegram.connected && (await wait(async () => (await fakeLog()).telegram.some((m) => m.chat === '9001' && m.text.startsWith('Connected')))),
+      `Connect Telegram: t.me/smoke_bot?start=<code>; the bot's webhook binds chat 9001 (a wrong secret: ${forged.status}) and the bot says so through the outbox (${JSON.stringify(settings.telegram)})`,
+    )
+
+    // Channel choice and fallback: assignments by Telegram; a reminder kind left alone goes by e-mail.
+    ok((await mia('PUT', '/notify', { choices: { assignment: 'telegram' } })).status === 200, 'Mia picks Telegram for assignments')
+    const task = await boss('POST', '/tasks', { title: 'Call the supplier', due: new Date(Date.now() + 86400_000).toISOString(), ownerId: miaId })
+    const reached = await wait(async () => (await fakeLog()).telegram.some((m) => m.chat === '9001' && m.text.includes('Call the supplier')))
+    const lead = await boss('POST', '/tasks', { title: 'Own task', due: new Date(Date.now() + 86400_000).toISOString() })
+    ok(task.status === 200 && reached && lead.status === 200 && outbox(`kind = 'assignment'`).length === 1, `a task the boss gives Mia reaches her Telegram (one fetch to the Bot API); the boss's own task notifies nobody (${JSON.stringify(outbox(`kind = 'assignment'`))})`)
+    await mia('PUT', '/notify', { choices: { assignment: 'telegram', reminder: 'email' } })
+    const miaRows = () => outbox(`"to" = 'mia@notify.test' AND channel = 'email'`)
+    const before = miaRows().length
+    await fakeDo('_block?chat=9001')
+    await boss('POST', '/tasks', { title: 'Blocked bot', due: new Date(Date.now() + 86400_000).toISOString(), ownerId: miaId })
+    const dropped = await wait(async () => outbox(`channel = 'telegram' AND status = 'failed' AND error LIKE '%disconnected%'`).length === 1)
+    const fellBack = await boss('POST', '/tasks', { title: 'After the block', due: new Date(Date.now() + 86400_000).toISOString(), ownerId: miaId })
+    ok(dropped && !(await mia('GET', '/notify')).body.telegram.connected && fellBack.status === 200 && miaRows().length === before + 1, `a bot the person blocked (403) is not tried again and the chat is disconnected; the next assignment falls back to e-mail (${JSON.stringify(outbox(`channel = 'telegram' AND status = 'failed'`))})`)
+
+    // Retry with backoff: the Bot API fails twice, the third try goes through.
+    await tgUpdate(`/start ${codeOf(await mia('POST', '/notify/telegram'))}`, 9002)
+    await mia('PUT', '/notify', { choices: { assignment: 'telegram' } })
+    await fakeDo('_fail?n=2')
+    await boss('POST', '/tasks', { title: 'Retry me', due: new Date(Date.now() + 86400_000).toISOString(), ownerId: miaId })
+    const retried = await wait(async () => (await fakeLog()).telegram.some((m) => m.chat === '9002' && m.text.includes('Retry me')), 10_000)
+    const row = outbox(`channel = 'telegram' AND "to" = '9002' AND kind = 'assignment'`)[0]
+    ok(retried && row?.status === 'sent' && row.attempts === 3 && (await fakeLog()).failed === 2, `a message the Bot API refused twice is sent on the third try, 200 ms then 400 ms later (${JSON.stringify(row)})`)
+
+    // SMS: a confirmed number only, the daily limit per number (3 here, the code included), then e-mail; STOP.
+    const phone = '+491700000001'
+    const sent = await mia('POST', '/notify/phone', { phone: '+49 170 0000001' })
+    const smsCode = (await wait(async () => (await fakeLog()).sms.some((m) => m.to === phone))) ? (await fakeLog()).sms.find((m) => m.to === phone).body.match(/\d{6}/)[0] : ''
+    const early = await mia('PUT', '/notify', { choices: { assignment: 'sms' } })
+    const confirmed = await mia('POST', '/notify/phone/confirm', { code: smsCode })
+    ok(sent.status === 200 && early.status === 400 && confirmed.status === 200 && confirmed.body.phone?.verified && (await mia('PUT', '/notify', { choices: { assignment: 'sms' } })).status === 200, `the code reaches the fake Twilio from +15550000000; SMS can be chosen only after it came back (${JSON.stringify(confirmed.body.phone)})`)
+    for (const title of ['Sms one', 'Sms two', 'Sms three', 'Sms four']) await boss('POST', '/tasks', { title, due: new Date(Date.now() + 86400_000).toISOString(), ownerId: miaId })
+    await wait(async () => (await fakeLog()).sms.filter((m) => m.to === phone).length >= 3)
+    await new Promise((r) => setTimeout(r, 300))
+    const smsGot = (await fakeLog()).sms.filter((m) => m.to === phone).map((m) => m.body)
+    const limited = outbox(`channel = 'sms' AND status = 'limited'`)
+    ok(smsGot.length === 3 && smsGot.some((b) => b.includes('Sms one')) && smsGot.some((b) => b.includes('Sms two')) && limited.length === 2 && outbox(`channel = 'email' AND "to" = 'mia@notify.test' AND kind = 'assignment'`).length >= 3, `SMS_DAILY_PER_PERSON=3: the code and two assignments by SMS; the next two are kept as 'limited' and go by e-mail (${JSON.stringify(smsGot)})`)
+    const twilioSig = (form) => createHmac('sha1', 'twilio-token-1').update(`${appUrl}/api/sms/inbound/${SS}` + Object.keys(form).sort().map((k) => k + form[k]).join('')).digest('base64')
+    const reply = (form, sig = twilioSig(form)) => fetch(`${appUrl}/api/sms/inbound/${SS}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-twilio-signature': sig }, body: new URLSearchParams(form).toString() })
+    const fakeStop = await reply({ From: phone, Body: 'STOP' }, 'forged')
+    const realStop = await reply({ From: phone, Body: 'STOP' })
+    const after = (await mia('GET', '/notify')).body.phone
+    ok(fakeStop.status === 404 && realStop.status === 200 && after?.stopped, `STOP signed by Twilio stops SMS to the number; an unsigned one is turned away (${fakeStop.status}, ${realStop.status}, ${JSON.stringify(after)})`)
+
+    // The outbox page: admins only, failures with the provider's answer.
+    const failed = await boss('GET', '/outbox?status=failed')
+    ok((await mia('GET', '/outbox')).status === 403 && failed.status === 200 && failed.body.rows.some((r) => r.error?.includes('blocked')) && !JSON.stringify(failed.body).includes('"text"'), `the Outbox page: 403 for a manager; the admin sees the failure and the provider's answer, not the text (${JSON.stringify(failed.body.rows?.slice(0, 2))})`)
+
+    // A client account: Telegram from the cabinet; the booking confirmation for its address goes there.
+    const client = (await boss('POST', '/clients', { name: 'Kate', email: 'kate@notify.test' })).body
+    const invite = await boss('POST', '/client-access', { clientId: client.id, email: 'kate@notify.test', name: 'Kate' })
+    const kate = session(NPORT)
+    const joined = await kate('POST', '/client-auth/join', { token: String(invite.body?.link ?? '').split('/').pop(), password: 'secret123' })
+    await tgUpdate(`/start ${codeOf(await kate('POST', '/client-notify/telegram'))}`, 9003)
+    const kateChoice = await kate('PUT', '/client-notify', { choices: { booking: 'telegram' } })
+    const stylist = (await boss('POST', '/stylists', { name: 'Olga' })).body
+    let slot = null
+    for (let d = 1; d < 10 && !slot; d++) slot = (await session(NPORT)('GET', `/book/slots?date=${new Date(Date.now() + d * 86400_000).toISOString().slice(0, 10)}&stylistId=${stylist.id}`)).body.slots?.[0] ?? null
+    const booked = await session(NPORT)('POST', '/book', { stylistId: stylist.id, startsAt: slot?.startsAt, name: 'Kate', phone: '+1 555 0123', email: 'kate@notify.test' })
+    const kateGot = await wait(async () => (await fakeLog()).telegram.some((m) => m.chat === '9003' && m.text.includes('/book/visit/')))
+    ok(joined.status === 200 && kateChoice.status === 200 && booked.status === 200 && kateGot, `a client account connects Telegram from its cabinet and picks it for bookings; the confirmation of a booking made with its address arrives there, with the cancel link (${JSON.stringify({ joined: joined.status, booked: booked.status, slot })})`)
+  } finally {
+    await stopServer()
+    fake.kill()
   }
 }
 

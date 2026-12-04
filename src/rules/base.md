@@ -34,7 +34,7 @@ Each `add` prints what it wrote, where rules go. `check`: one line of JSON; fix 
 
 Bookings: `add booking <plural> --resource <table>` (free slots, a public page); group classes with places: `add classes`; `crmrails help booking|classes`.
 
-Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit, comments), `totals` (stock, debts, this year), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their own rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, invites, 2FA), `payments` (Stripe, pay links), `theme` (logo, colours, dark mode).
+Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit), `totals` (stock, debts, this year), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their own rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, invites, 2FA), `payments` (Stripe), `notifications` (Telegram, SMS), `theme` (logo, colours).
 
 ## Where things go
 
@@ -45,7 +45,7 @@ Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit, comm
 | Access | `_guard.ts`: `requireUser`, `requireRole('admin')`, `rateLimit()`; `_owned.ts`: `visibleTo`, `assertVisible`, `notFound` |
 | Pages | `app/ui/pages/<Name>.tsx`, listed in `app/ui/pages.ts` (`public: true` = no sign-in); blocks in `app/ui/kit.tsx`; data via `call(client.api.<area>.$get(...))` |
 | Tests | `app/test/<area>.test.ts`: `await as('manager')`, `anon()`, `await seed(table)` from `app/test/harness.ts` |
-| E-mail, files, assignee, activity log | `_mail.ts` `sendMail`, `_files.ts` `saveUpload` / `sendStored`, `_assign.ts` `pickAssignee`, `_activity.ts` `logActivity`: usage atop each file |
+| Messages, files, assignee, activity log | `_notify.ts` `notify`, `_files.ts` `saveUpload` / `sendStored`, `_assign.ts` `pickAssignee`, `_activity.ts` `logActivity`: usage atop each file |
 | Server-rendered public pages | `app/site/<area>.ts`, wired in `server.ts` |
 | Text people see | `t('English text')` from `app/i18n.ts`; Russian in `app/locales/ru.ts` |
 | Secrets | `.env` / `.env.production`, `process.env` in server code only |

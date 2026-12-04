@@ -4,6 +4,7 @@
 // cookie and guard: a staff session never opens their routes and theirs never open staff ones or another kind's.
 // Writes plain files: the tables, a guard (app/api/_<kind>.ts), sign-in routes, staff routes that invite, the routes of
 // their pages, a small cabinet (a shell, list and record pages, a form where --create), and a test.
+import { notifyAccount } from './notifications.mjs'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
@@ -246,6 +247,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   out.push(`  rules  every query in app/api/${k}.ts keeps mine(c.get('account'), <table>.${sees[0]?.by.key ?? rec.key}); what they see of a row: the *Fields objects at its top`)
   if (!tab) out.push(`  by hand: ${card} has no tabs marker; put <${K}Access ${rec.key}={…} /> from ./${K}Access where staff should invite`)
   if (roles) out.push(`  roles  staff roles invite only with write on ${opts.record} (app/db/roles.ts)`)
+  if (config.notifications) out.push(`  notify ${notifyAccount(root, k).join(' ')}: "Where to notify me" in their cabinet (/#/${k}/notifications)`)
   out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
   if (hasBun() && existsSync(join(root, 'node_modules', '.bin', 'drizzle-kit'))) out.push(`migration: ${generateMigration(root).message}`)
