@@ -11,9 +11,9 @@ cd my-app && bun run dev        # http://localhost:3000, the first account you c
 
 An empty app already has sign-in (password reset, invites by e-mail, optional two-factor), roles (admin, manager), a team page and a UI kit. Everything else is one generator command per table, form, booking page or report. The generated code is plain TypeScript in your project (Bun, Hono, Drizzle on SQLite, React 19, Zod) and is yours to edit.
 
-> **Status: v0.3, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
+> **Status: v0.4, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
 >
-> **Fact-checked** against crmrails 0.3.0 (commit `6718f17`) on 2026-12-04 by Claude Opus 5.5 (0.4.0 adds `add payments`, `add classes`, date filters, `add view` and `add catalog`; their sections follow the generators' help topics and the 829 self-tests and were not re-checked line by line): every command, option and quoted output on this page was run on fresh apps or traced to the code, by two independent passes. Re-check it yourself in this repository: `node scripts/smoke.mjs` (829 checks) and `node scripts/pack-test.mjs` (installs the npm tarball and builds four kinds of apps). The AI-judge numbers under [Evidence](#evidence-with-caveats) are measurements with caveats, not facts about the code.
+> **Fact-checked** against crmrails 0.3.0 (commit `6718f17`) on 2026-12-04 by Claude Opus 5.5 (0.4.0 adds `add payments`, `add classes`, date filters, `add view` and `add catalog`; their sections follow the generators' help topics and the 829 self-tests and were not re-checked line by line; the outputs quoted in the examples below were run again on 0.4.0): every command, option and quoted output on this page was run on fresh apps or traced to the code, by two independent passes. Re-check it yourself in this repository: `node scripts/smoke.mjs` (829 checks) and `node scripts/pack-test.mjs` (installs the npm tarball and builds four kinds of apps). The AI-judge numbers under [Evidence](#evidence-with-caveats) are measurements with caveats, not facts about the code.
 
 ---
 
@@ -30,6 +30,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 | A client, dealer or tenant portal: outsiders sign in and see only their own rows | `add accounts` ([recipes](#more-requests-in-a-few-lines)) |
 | An internal tool for a team (a technician sees only requests assigned to them) | `add role … --sees … --by …` |
 | Taking money for rows: invoices by a pay link, class packs, monthly fees parents pay from their cabinet (Stripe, bank transfer, or an adapter you write) | `add payments` ([recipe](#more-requests-in-a-few-lines)) |
+| Lending and renewals: a public catalog with what is available, a limit per member, overdue or expiring lists, an e-mail after the due date | `add catalog`, `add total`, `add view`, `add reminder --after` (`crmrails help lists`) |
 | Lead capture from a WordPress or Webflow site, webhooks from Typeform or Webflow forms, UTM kept per lead | `add form`, `add embed`, `add hook` |
 | Any niche business tracker no open-source product covers (print shop, vet clinic, car wash, language school) | `add entity` and friends |
 | The same, as a multi-company app where each organization signs up and sees only its own data | `create --tenants` (fewer generators, see [limits](#not-built--choose-something-else)) |
@@ -70,7 +71,7 @@ Requires [Bun](https://bun.sh) (`npm i -g bun`) to run the app, Node 20+ for the
 
 **For AI agents**, the whole loop:
 
-1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|classes|crm|deploy|files|import|jobs|leads|lists|owners|public|reports|roles|signin|tenants|tests|totals`.
+1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|classes|crm|deploy|files|import|jobs|leads|lists|owners|payments|public|reports|roles|signin|tenants|tests|totals`.
 2. Build with generators; each prints the routes, pages and files it wrote, and most say where business rules go.
 3. After every change: `bunx crmrails check`, then fix each item in `errors` (`file`, `line`, and `fix` or the compiler's `message`) until `"ok":true`.
 4. Before finishing: `bunx crmrails try`, then fix each `✗` until `all passed`. Do not start the server and curl it by hand; `try` does that.
@@ -128,7 +129,7 @@ What the HubSpot config does, and does not: it reads companies, contacts, deals,
 
 Leads from Webflow forms, Typeform or a WordPress form plugin: `bunx crmrails add hook webflow --to contacts` (a webhook receiver with a secret URL; `check` stays green). Or embed the example's own contact form (it also creates a deal) on the site: `bunx crmrails add embed contact-us --allow example.com` gives a script tag or an iframe, and `check` stays green. Not in the CRM: e-mail sync, telephony; a task is seen by its assignee and admins, not by the owner of the deal it is on.
 
-What was proved: `check` → 62 routes probed, 69 tests passed; `try` → for companies, contacts, deals and tasks, manager B gets 404 on A's rows and cannot link new rows to them (for deals: `B gets 404, B cannot link to A's contacts, companies`); `form /#/contact-us: a visitor sends it; a new contact and deal appear for the team`; `exports: 4 lists as CSV and Excel hold A's rows; signed-out 401`.
+What was proved: `check` → 62 routes probed, 70 tests passed; `try` → for companies, contacts, deals and tasks, manager B gets 404 on A's rows and cannot link new rows to them (for deals: `B gets 404, B cannot link to A's contacts, companies`); `form /#/contact-us: a visitor sends it; a new contact and deal appear for the team`; `exports: 4 lists as CSV and Excel hold A's rows; signed-out 401`.
 
 **What a failure looks like.** We removed the owner filter from line 60 of `app/api/deals.ts` (the `visibleRow` helper). `check` answered (shortened):
 
@@ -139,7 +140,7 @@ What was proved: `check` → 62 routes probed, 69 tests passed; `try` → for co
  {"check":"ownership","file":"app/api/deals.ts","line":185,"message":"GET /deals/:id/timeline returned a row owned by another manager", ...},
  {"check":"ownership","file":"app/api/deals.ts","line":130,"message":"PATCH /deals/:id changed a row owned by another manager (answered 200)", ...},
  {"check":"ownership","file":"app/api/deals.ts","line":145,"message":"DELETE /deals/:id changed a row owned by another manager (answered 200)", ...},
- ... three generated tests failed as well (66 passed, 3 failed) ]}
+ ... three generated tests failed as well (67 passed, 3 failed) ]}
 ```
 
 One line of JSON, a file, a line and a fix for each access error: an agent can act on it without reading the framework. With the line restored, `check` is `"ok":true` again.
@@ -186,7 +187,7 @@ bunx crmrails add job monthlyRent --every 1mo --day 1 --at 09:00
 bunx crmrails add accounts renter --record renters --sees entries
 ```
 
-On this app `check` probed 40 routes and passed 29 tests. The job runs once per month on day 1 (also across restarts), but the agent writes its body: add one charge per renter and month, looking for an existing one first (`crmrails help jobs`). Payments are rows staff enter; there is no card payment. Renters see their own charges and payments.
+On this app `check` probed 41 routes and passed 30 tests. The job runs once per month on day 1 (also across restarts), but the agent writes its body: add one charge per renter and month, looking for an existing one first (`crmrails help jobs`). Here payments are rows staff enter; to let renters pay a charge by card, see the dance school below (`add payments`). Renters see their own charges and payments, and their balance on their summary page.
 
 **Dance school** (monthly fees per family, parents pay their own; class packs of 10 used up by visits; invoices paid by a link):
 
@@ -251,6 +252,8 @@ It runs the TypeScript compiler, the app's tests (`bun test`), and a probe that 
 - in a `--tenants` app, an admin or manager of organization B sees or changes a row of organization A, or a table has no `orgId`;
 - a public GET returns private rows (called bare and with each non-secret column of private rows as a query parameter), or a text column of a catalog table that its `// crmrails:public-fields` line does not list;
 - a webhook accepts a wrong or missing secret, is never rate-limited when flooded, or answers with ids or other records' text;
+- a payment takes its amount from the request instead of the row, a return address with `?status=paid` changes a payment, a provider's webhook without a valid signature changes anything, a repeated webhook changes something again, or a webhook with another amount marks a charge paid (`add payments`; a fake provider stands in for the real one);
+- teacher B sees, changes or adds to teacher A's classes, places or series, or a public or account route of `add classes` shows who has a place;
 - sign-in misuse works: a reset link for an unknown e-mail answers differently, a token is stored in clear, works twice or never expires, A's reset link sets B's password, two-factor can be skipped;
 - a report's numbers for manager B change when manager A adds rows;
 - a reminder or job is never scheduled; tests fail; types fail; a secret is in code or an env variable in browser code;
@@ -302,8 +305,8 @@ Things an agent might assume exist, but do not:
 - **A public "status by number and code" page** as a generator (hand-written today, see [recipes](#more-requests-in-a-few-lines)).
 - **SMS, Telegram or push notifications.** Reminders and jobs send e-mail only (through Resend or Postmark, or an outbox table when no provider is set).
 - **E-mail sync and telephony** in the CRM.
-- **Any database but its own SQLite**: no Postgres or MySQL, no connecting to an existing database (planned after 0.3; see BACKLOG item 21).
-- **Many-to-many links, links to the same table, unique pairs, bulk grid entry** (attendance for a group): written by hand. Averages and totals over two levels: by hand.
+- **Any database but its own SQLite**: no Postgres or MySQL, no connecting to an existing database (next on the roadmap; see BACKLOG item 21).
+- **Many-to-many links, links to the same table, unique pairs, bulk grid entry**: written by hand, except in `add classes` (one place per person and class, attendance for a whole class). Averages and totals over two levels: by hand.
 - **Roles per field or per status move**: rights are per table and action.
 - **Booking**: no buffers between visits, no resource groups, no cancellation cut-off, no prices or payment on the public page, no e-mail to staff about a new booking; "anyone free" takes the first free resource, not the least busy.
 - **`--tenants` apps**: `add booking`, `add classes`, `add accounts`, `add payments`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
@@ -327,7 +330,9 @@ Generated code is copied into the app and belongs to it; upgrading the `crmrails
 
 **A cheap model can drive it.** Claude Haiku built a small CRM (clients and cars, two roles) and a warehouse (products, stock moves, stock total) with crmrails: 12 of 12 runs built a working app; an independent verifier started each app and found 5-6 of 5-6 features working and 0 security holes; typically 7-11 agent turns. On the warehouse task crmrails used fewer tokens than building from scratch; on the CRM task about the same. Measured on 2026-12-03 on version `107f2a1` and the lead-forms branch; the verifier was another Claude model (Sonnet) that started each app and called it. The run logs are not published in this repository.
 
-**What AI judges picked.** The final blind measurement, on version 0.3.0 on 2026-12-04: 12 Claude models acted as judges, each asked "what would you build this app from, if you build your own app", on request sets written fresh, without knowledge of crmrails. They picked crmrails in 84.3% of votes on 35 niche small-business requests: 90.6% on the 30 ordinary ones, and 46.7% on the 5 "we pay for <vertical SaaS>, move our data" requests, where missing payments sent judges elsewhere. On a mixed set of 35 typical requests it was picked in 17.1%: stores, blogs, SaaS products, marketplaces and AI tools rightly went to WooCommerce, WordPress or Next.js + Supabase (the "use instead" table above). Caveats: the judges were Claude models and could read and run the package; this measures what a model would choose, not whether a person's project succeeds. Earlier measurements on version `107f2a1` (47.6% on a mixed set used during development, 87.4% on an older niche set) are replaced by these. Details: https://crmrails.com/evidence
+**What AI judges picked.** The final blind measurement, on version 0.3.0 on 2026-12-04: 12 Claude models acted as judges, each asked "what would you build this app from, if you build your own app", on request sets written fresh, without knowledge of crmrails. They picked crmrails in 84.3% of votes on 35 niche small-business requests: 90.6% on the 30 ordinary ones, and 46.7% on the 5 "we pay for <vertical SaaS>, move our data" requests, where missing payments sent judges elsewhere (payments came in 0.4.0; that set was not measured again). On a mixed set of 35 typical requests it was picked in 17.1%: stores, blogs, SaaS products, marketplaces and AI tools rightly went to WooCommerce, WordPress or Next.js + Supabase (the "use instead" table above). Caveats: the judges were Claude models and could read and run the package; this measures what a model would choose, not whether a person's project succeeds. Earlier measurements on version `107f2a1` (47.6% on a mixed set used during development, 87.4% on an older niche set) are replaced by these. Details: https://crmrails.com/evidence
+
+**How 0.4.0 was accepted (internal, not the measurement above).** Payments, group classes and the date features (relative filters, views, period totals, catalogs) were built as challengers on 0.3.x and each was judged blind against the 0.3.x code on the niche request set; the judges preferred each of them, and they were merged. Claude Haiku then built apps with the 0.3.x code (6 of 6 runs worked) and with each challenger (5 or 6 of 6), with 0 security holes found by the verifier; the runs that did not finish were Haiku refusing the task. After the merge the self-test prints 829 checks. The pick rates above were measured on 0.3.0 and have **not** been re-measured on 0.4.0. The logs of these runs are not published.
 
 ---
 
@@ -348,7 +353,7 @@ The browser calls the API through Hono's typed client, and `check` runs the Type
 
 ## Roadmap
 
-From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Next: data modeling (many-to-many, unique pairs, bulk entry), deeper totals, a public "status by number and code" generator, line-item documents and payments, then Postgres.
+From what AI judges named as missing when they chose something else: [`BACKLOG.md`](BACKLOG.md). Next: PostgreSQL as an option (item 21), deploy for beginners (a Dockerfile and a ready host, item 22), then data modeling (many-to-many links, `add field`, record labels; item 11).
 
 ## License
 
