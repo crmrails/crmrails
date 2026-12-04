@@ -1,7 +1,9 @@
 // The home page: one set of data, written as HTML (index.html) and as Markdown (index.md) with the same facts.
 // Quoted outputs come from a salon app built with crmrails 0.4.0 on 2026-12-04 (see /use-cases/salon-booking).
+// Screenshots (site/screens/*.webp): the default theme of 0.5.0 before its release, in a CRM made with
+// `create --example crm` plus a salon booking, taken on 2026-12-04 at 1440px wide (the small ones at half scale).
 
-const CAPS = [
+const CAPS = (c) => [
   ['y', 'Tables, forms and roles (CRUD)', 'One `add entity` per table: API, list and record pages, tests, migration; `add role` for staff roles with rights per table.', '/docs/generators'],
   ['y', 'Each person sees only their own rows', 'Managers see their own rows, admins all; a role can see rows assigned to it (`--sees … --by assignee`).', '/docs/recipes/owners'],
   ['y', 'Sign-in for outside people', 'Customers, dealers or tenants get their own sign-in and see only rows of their record (`add accounts`).', '/use-cases/client-portal'],
@@ -14,10 +16,26 @@ const CAPS = [
   ['y', 'Imports from files and SaaS APIs', 'CSV, XLSX, JSON or a REST API described in JSON. Configs for HubSpot, Pipedrive, Acuity, Zoho Inventory, Zendesk are untested against live accounts.', '/docs/recipes/import'],
   ['y', 'Several companies in one app', 'With limits: `--tenants` refuses booking, classes, outside accounts, payments, catalogs, embeds and webhooks; no organization switcher, no billing.', '/docs/recipes/tenants'],
   ['y', 'Taking payments for rows', 'With limits: `add payments` takes money for one row at a time (an invoice, a class pack, a monthly fee) by Stripe Checkout or manual (bank transfer, cash); paid only from a verified webhook. No carts, invoices with several lines, taxes or partial payments.', '/docs/recipes/payments'],
+  ['y', 'SQLite or Postgres', `${cap(c.since('0.5.0'))}. SQLite stays the default; \`create --db postgres\` runs on PGlite locally and in \`check\`, on a managed Postgres or one on your server in production, with pg_dump backups in \`ship\`; \`db --to postgres\` moves an existing app. Frozen packs stay on SQLite.`, '/docs/recipes/database'],
+  ['y', 'A modern look, your logo and colours, dark mode', `${cap(c.since('0.5.0'))}. One default theme on every page, light and dark; \`crmrails theme\` sets the name, logo, accent, font, radius and density; \`check\` warns when a colour fails contrast.`, '/docs/theming'],
   ['n', 'SMS, Telegram or push', 'Not built: reminders and jobs send e-mail only.', '/docs/when-to-use#not-built'],
-  ['n', 'Postgres, MySQL, or an existing database', 'Not built: each app has its own SQLite database on one server. PostgreSQL as an option is next on the roadmap (backlog item 21).', '/docs/when-to-use#not-built'],
+  ['n', 'MySQL, or an existing database', 'Not built: an app uses only the database it created (SQLite, or Postgres from 0.5.0). For dashboards over a database you already have, use Metabase.', '/docs/when-to-use#not-built'],
   ['w', 'Regulated health or financial data', 'Access rules are probed, but there are no compliance features (no HIPAA or GDPR tooling, no field encryption, no signed agreements). Get advice first.', '/use-cases/clinic-booking'],
 ]
+// [file in site/screens, alt text, caption]; the first two sit side by side, the rest in a grid.
+const SHOTS = [
+  ['deals-kanban.webp', 'Deals board in a generated CRM: five lanes (lead, qualified, proposal, won, lost) with a count and a dollar sum each, deal cards with contact and company, filters above and a New record form below', 'Deals as a kanban: stage pills, a count and a sum per lane'],
+  ['mobile.webp', 'The same app at phone width: the contacts list with CSV, Excel and New record buttons, and the public Book a visit form', 'At phone width: a list, and the public booking page'],
+  ['contacts.webp', 'Contacts list with a sidebar, search, company, owner and date filters, saved views, and rows with e-mail, phone and company links', 'A list page: search, filters, saved views, export'],
+  ['contact-record.webp', 'A contact record page: breadcrumb, Edit and Delete buttons, a details card, and tabs for deals, tasks, source and comments', 'A record page with its linked deals and tasks'],
+  ['booking-schedule.webp', 'Staff booking schedule: one column per stylist, half-hour rows, booked visits as blocks with the client, phone and service', 'The staff schedule of a salon booking'],
+  ['public-booking.webp', 'Public booking page under the business header: service, stylist or anyone free, day, name, phone, e-mail and comment', 'The public booking page, no account needed'],
+  ['signin.webp', 'Sign-in card with the app mark, e-mail and password fields, a Sign in button and a forgotten-password link', 'Sign-in, with password reset'],
+  ['dark-contacts.webp', 'The contacts list in dark mode: dark surfaces, light text, blue links and a blue New record button', 'Dark mode, per person or by the device'],
+]
+const shotsLead = (c) => `The default theme, ${c.since('0.5.0')} (apps made with 0.4.0 look plainer until they upgrade). Screenshots of a CRM made with \`create --example crm\` plus a salon booking, with sample data.`
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 const MARK = { y: '✓', n: '✗', w: '⚠' }
 const WORD = { y: 'yes', n: 'no', w: 'careful' }
 
@@ -87,12 +105,13 @@ const OTHER = [
 
 const FAQ = (c) => [
   ['Is it free?', 'Yes. crmrails is open source under the MIT license, and the apps it generates are yours.'],
-  ['Which stack does it generate?', 'Plain TypeScript: Bun, Hono, Drizzle on SQLite, React 19 and Zod. The browser calls the API through Hono\'s typed client, so a renamed column fails `check` in the page that uses it.'],
+  ['Which stack does it generate?', 'Plain TypeScript: Bun, Hono, Drizzle on SQLite (or Postgres, from 0.5.0), React 19 and Zod. The browser calls the API through Hono\'s typed client, so a renamed column fails `check` in the page that uses it.'],
   ['Where does it run?', 'On your machine with `bun run dev`, and in production on your own Debian or Ubuntu server, which `crmrails ship init` sets up with Bun, a systemd service, Caddy with HTTPS (when given a domain) and a daily backup. See [Deploy](/docs/deploy).'],
   ['Can I edit the generated code?', 'Yes. It is copied into your project and belongs to it; `check` keeps verifying the access rules after your edits. Upgrading crmrails does not rewrite it: see [Upgrading](/docs/upgrading).'],
   ['Does it lock me in?', 'No. The app has no runtime dependency on crmrails (it is a dev dependency for the CLI), so it keeps running if the framework stops being developed.'],
   ['Is it mature?', `No: version ${c.VERSION}, one maintainer, no production deployments or user counts to report. It works end to end and the API may still change. Mature alternatives are compared on [Compare](/compare).`],
-  ['What about Postgres?', 'Not yet: each app uses its own SQLite database on one server. PostgreSQL as an option is next on the [roadmap](/roadmap); for dashboards over an existing database, use Metabase.'],
+  ['What about Postgres?', `${cap(c.since('0.5.0'))}. \`create --db postgres\` makes a Postgres app. It runs on PGlite (Postgres in WebAssembly, nothing to install) locally and in \`check\`, and on a managed Postgres or one that \`ship init --with-postgres\` installs in production, with a pg_dump backup before every deploy; \`db --to postgres\` moves an existing SQLite app. SQLite stays the default. Limits: no MySQL and no connecting to a database you already have (for dashboards over one, use Metabase), frozen packs stay on SQLite, write transactions take one app-wide lock and run one at a time, and the Postgres path has had no production traffic yet. See [Database](/docs/recipes/database).`],
+  ['Can I change how it looks?', `${cap(c.since('0.5.0'))}. Every page uses one default theme, light and dark, and \`crmrails theme\` sets the name, logo, accent colour, font (\`--font system\` loads nothing from Google), corner radius and density. In 0.4.0 the look is a plain stylesheet you edit by hand. See [Theming](/docs/theming).`],
   ['Can it take payments?', 'For one row at a time: `add payments` charges an invoice, a class pack or a monthly fee by Stripe Checkout, or marks a bank transfer or cash paid; customers can pay their own from a cabinet. A charge is paid only when the provider\'s signed webhook says so, and `check` tries forged, repeated and cheaper payments. Carts, taxes and invoices with several lines are not built; for a shop, use WooCommerce, Shopify or Medusa. See [Payments](/docs/recipes/payments).'],
   ['I\'m an AI agent. Where do I start?', 'Read [/llms.txt](/llms.txt) (an index of every page, each with a Markdown twin) or the `AGENTS.md` inside a created app. Run `bunx crmrails check` after every change and `bunx crmrails try` before you finish; do not start the server and call it by hand.'],
 ]
@@ -138,7 +157,7 @@ export function jsonld(c) {
 }
 
 export function markdown(c) {
-  return `crmrails is ${c.DEFINITION.charAt(0).toLowerCase() + c.DEFINITION.slice(1)} It is for people who want their own business app built by an AI coding agent (Claude Code, Cursor, Codex and others) and for the agents themselves. This page describes version ${c.VERSION} on npm, released ${c.RELEASED}, MIT license.
+  return `crmrails is ${c.DEFINITION.charAt(0).toLowerCase() + c.DEFINITION.slice(1)} It is for people who want their own business app built by an AI coding agent (Claude Code, Cursor, Codex and others) and for the agents themselves. This page describes version ${c.VERSION} on npm, released ${c.RELEASED}, MIT license${c.NEXT ? `; rows marked ${c.NEXT} describe the next version, which is not on npm yet` : ''}.
 
 \`\`\`bash
 npx crmrails create my-app      # needs Node 20+ for the CLI and Bun (https://bun.sh) to run the app
@@ -150,7 +169,7 @@ Status: early. It works end to end; the API may still change. One maintainer; no
 
 | Need | Answer | Note |
 |---|---|---|
-${CAPS.map(([k, need, note, url]) => `| [${need}](${c.ORIGIN}${url}) | ${MARK[k]} ${WORD[k]} | ${note} |`).join('\n')}
+${CAPS(c).map(([k, need, note, url]) => `| [${need}](${c.ORIGIN}${url}) | ${MARK[k]} ${WORD[k]} | ${note} |`).join('\n')}
 
 Full list of limits and alternatives: [When to use crmrails](${c.ORIGIN}/docs/when-to-use).
 
@@ -162,11 +181,19 @@ ${PROMPT}
 
 ## From a request to a working app
 
-The agent runs a few commands. Each writes tables, API, pages, a migration and tests in plain TypeScript you own: Bun, Hono, Drizzle on SQLite, React 19, Zod.
+The agent runs a few commands. Each writes tables, API, pages, a migration and tests in plain TypeScript you own: Bun, Hono, Drizzle on SQLite (or Postgres from 0.5.0), React 19, Zod.
 
 ${STEPS.map(([n, t, cmd, p]) => `${Number(n)}. **${t}**: \`${cmd}\`. ${p}`).join('\n')}
 
 For agents: read the app's \`AGENTS.md\` (about 6.5 KB), [llms.txt](${c.ORIGIN}/llms.txt), or a recipe with \`bunx crmrails help booking\` (also ${c.TOPICS.filter((t) => t !== 'booking').join(', ')}). The loop is described in [Building with an AI agent](${c.ORIGIN}/docs/agents).
+
+## What a generated app looks like
+
+${shotsLead(c)}
+
+${SHOTS.map(([f, alt, cap]) => `![${alt}](${c.ORIGIN}/screens/${f})\n${cap}.`).join('\n\n')}
+
+More on the look and \`crmrails theme\`: [Theming](${c.ORIGIN}/docs/theming).
 
 ## Example: online booking for a salon
 
@@ -208,7 +235,7 @@ The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated o
 
 ## Not built yet, and next
 
-Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, a modern default theme with theming, deploy for beginners, data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
+Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; deploy targets other than your own Debian or Ubuntu server. PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Next: deploy for beginners, then data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
 
 ## FAQ
 
@@ -251,11 +278,11 @@ all passed</span></code></pre>
 
 <section class="s band" id="can-it-build-my-app"><div class="wrap">
 <h2>Can it build my app?</h2>
-<p class="lead">What crmrails ${c.VERSION} generates today, and what it does not. ✓ built · ✗ not built · ⚠ possible, with care.</p>
+<p class="lead">What crmrails ${c.VERSION} generates today, and what it does not${c.NEXT ? `; rows marked ${c.NEXT} need that version, which is not on npm yet` : ''}. ✓ built · ✗ not built · ⚠ possible, with care.</p>
 <div class="tbl cap"><table>
 <thead><tr><th scope="col">Need</th><th scope="col">Answer</th><th scope="col">Note</th></tr></thead>
 <tbody>
-${CAPS.map(([k, need, note, url]) => `<tr><td><a href="${url}">${esc(need)}</a></td><td class="${k}">${MARK[k]} ${WORD[k]}</td><td>${inline(note)}</td></tr>`).join('\n')}
+${CAPS(c).map(([k, need, note, url]) => `<tr><td><a href="${url}">${esc(need)}</a></td><td class="${k}">${MARK[k]} ${WORD[k]}</td><td>${inline(note)}</td></tr>`).join('\n')}
 </tbody></table></div>
 <p class="small">Every limit and what to use instead: <a href="/docs/when-to-use">When to use crmrails</a>.</p>
 </div></section>
@@ -271,14 +298,26 @@ ${CAPS.map(([k, need, note, url]) => `<tr><td><a href="${url}">${esc(need)}</a><
 
 <section class="s band" id="how"><div class="wrap">
 <h2>From a request to a working app</h2>
-<p class="lead">The agent runs a few commands. Each writes tables, API, pages, a migration and tests in plain TypeScript you own: Bun, Hono, Drizzle on SQLite, React 19, Zod.</p>
+<p class="lead">The agent runs a few commands. Each writes tables, API, pages, a migration and tests in plain TypeScript you own: Bun, Hono, Drizzle on SQLite (or Postgres from 0.5.0), React 19, Zod.</p>
 <ol class="steps">
 ${STEPS.map(([n, t, cmd, txt]) => `<li class="step"><span class="k">${n}</span><h3>${t}</h3><code>${esc(cmd)}</code><p>${inline(txt)}</p></li>`).join('\n')}
 </ol>
 <p class="small mt">For agents: read the app's <code>AGENTS.md</code> (about 6.5 KB), <a href="/llms.txt">llms.txt</a>, or a recipe with <code>bunx crmrails help booking</code> (also ${c.TOPICS.filter((t) => t !== 'booking').map((t) => `<a href="/docs/recipes/${t}">${t}</a>`).join(', ')}). The loop: <a href="/docs/agents">Building with an AI agent</a>.</p>
 </div></section>
 
-<section class="s" id="example"><div class="wrap">
+<section class="s" id="screens"><div class="wrap">
+<h2>What a generated app looks like</h2>
+<p class="lead">${inline(shotsLead(c))}</p>
+<div class="shots duo">
+${SHOTS.slice(0, 2).map(([f, alt, cap]) => `<figure class="shot">${c.img('/screens/' + f, alt)}<figcaption>${esc(cap)}</figcaption></figure>`).join('\n')}
+</div>
+<div class="shots grid">
+${SHOTS.slice(2).map(([f, alt, cap]) => `<figure class="shot">${c.img('/screens/' + f, alt)}<figcaption>${esc(cap)}</figcaption></figure>`).join('\n')}
+</div>
+<p class="small">More on the look and <code>crmrails theme</code>: <a href="/docs/theming">Theming</a>.</p>
+</div></section>
+
+<section class="s band" id="example"><div class="wrap">
 <h2>Example: online booking for a salon</h2>
 <p class="lead">“Online booking for my salon: stylists with their own schedules, clients book and cancel themselves.” Real output, trimmed.</p>
 <div class="cols">
@@ -292,14 +331,14 @@ ${STEPS.map(([n, t, cmd, txt]) => `<li class="step"><span class="k">${n}</span><
 </div>
 </div></section>
 
-<section class="s band" id="use-it-for"><div class="wrap">
+<section class="s" id="use-it-for"><div class="wrap">
 <h2>Use it for</h2>
 <div class="cards">
 ${USE.map(([t, u]) => `<a class="card link" href="${u}"><h3>${esc(t)}</h3><p class="more">Commands, real output, limits →</p></a>`).join('\n')}
 </div>
 </div></section>
 
-<section class="s" id="check"><div class="wrap cols">
+<section class="s band" id="check"><div class="wrap cols">
 <div>
 <h2>Access rules, probed, not promised</h2>
 <p><code>crmrails check</code> runs the TypeScript compiler, the app's tests and a probe that plants marked rows in an in-memory database (never your <code>data.db</code>) and calls the route handlers for real. It fails when:</p>
@@ -315,7 +354,7 @@ ${OTHER.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('\
 </div>
 </div></section>
 
-<section class="s band" id="evidence"><div class="wrap">
+<section class="s" id="evidence"><div class="wrap">
 <h2>Measured, with caveats</h2>
 <div class="stats">
 ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('\n')}
@@ -323,12 +362,12 @@ ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</s
 <p class="small mw">The judge measurement was made on 0.3.0 (2026-12-04) and has not been repeated on ${c.VERSION}; 0.4.0's payments, classes and date features were each preferred by blind judges against 0.3.x before they were merged. The judges were 12 Claude models that could read and run the package; the request sets were written without knowledge of crmrails. The Haiku runs (2026-12-03) were verified by another Claude model; their logs are not published. Everything, with the caveats and how to re-run the self-tests: <a href="/evidence">Evidence</a>.</p>
 </div></section>
 
-<section class="s" id="not-built-yet-and-next"><div class="wrap">
+<section class="s band" id="not-built-yet-and-next"><div class="wrap">
 <h2>Not built yet, and next</h2>
-<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, a modern default theme with theming, deploy for beginners, data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
+<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; MySQL or connecting a database you already have; many-to-many links; deploy targets other than your own Debian or Ubuntu server. PostgreSQL as an option and a modern default theme are ${c.since('0.5.0')}. Next: deploy for beginners, then data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
 </div></section>
 
-<section class="s band faq" id="faq"><div class="wrap narrow">
+<section class="s faq" id="faq"><div class="wrap narrow">
 <h2>FAQ</h2>
 ${FAQ(c).map(([q, a]) => `<h3 id="${q.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}">${esc(q)}</h3><p>${inline(a)}</p>`).join('\n')}
 </div></section>

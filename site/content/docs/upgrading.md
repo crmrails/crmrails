@@ -60,7 +60,7 @@ Release 0.5.0 ({{since: 0.5.0}}) changes the look of every page and, unlike earl
 - removes the stock rules from `app/ui/styles.css` and keeps the rules your app added (`var(--accent-text)` in them becomes `var(--on-accent)`, its old name); an accent you had set there becomes the theme's accent;
 - in an edited `kit.tsx`, replaces only the components you did not edit and adds the new blocks; an edited `Button` is kept and wrapped so new pages can pass `size`, `icon` and `busy`.
 
-Pages generated before keep their markup; their class names (`card`, `btn`, `kanban`, `calendar-day`…) are styled in the new look. Run `bunx crmrails snapshot` first if you want an easy way back, then `check` and `try` as usual. Recipe: [Theme](https://crmrails.com/docs/recipes/theme).
+Pages generated before keep their markup; their class names (`card`, `btn`, `kanban`, `calendar-day`…) are styled in the new look. Run `bunx crmrails snapshot` first if you want an easy way back, then `check` and `try` as usual. Recipe: [Theme](https://crmrails.com/docs/recipes/theme); the options: [Theming](https://crmrails.com/docs/theming).
 
 ## Moving to Postgres (0.5.0)
 

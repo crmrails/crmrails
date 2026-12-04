@@ -63,14 +63,38 @@ const slug = (s) =>
 
 function inline(s) {
   const codes = []
+  const imgs = []
   let t = s.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`)
   t = esc(t)
+  // ![alt](url): a screenshot from site/screens, with its real size and lazy loading.
+  t = t.replace(/!\[([^\]]+)\]\(([^)\s]+)\)/g, (_, alt, url) => `\u0001${imgs.push(img(localHref(url), alt, true)) - 1}\u0001`)
   t = t.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, url) => `<a href="${localHref(url)}">${text}</a>`)
   t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
   t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[i])}</code>`)
+  t = t.replace(/\u0001(\d+)\u0001/g, (_, i) => imgs[i])
   return t
 }
 
+/** Width and height of a WebP file (lossy VP8, lossless VP8L or extended VP8X). */
+function webpSize(file) {
+  const b = readFileSync(file)
+  if (b.toString('ascii', 0, 4) !== 'RIFF' || b.toString('ascii', 8, 12) !== 'WEBP') fail(`${file}: not a WebP file`)
+  const kind = b.toString('ascii', 12, 16)
+  if (kind === 'VP8 ') return [b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff]
+  if (kind === 'VP8L') { const v = b.readUInt32LE(21); return [(v & 0x3fff) + 1, ((v >> 14) & 0x3fff) + 1] }
+  if (kind === 'VP8X') return [b.readUIntLE(24, 3) + 1, b.readUIntLE(27, 3) + 1]
+  fail(`${file}: unknown WebP chunk ${kind}`)
+}
+/** An <img> for a file in site/screens (served at /screens/…): size from the file, so the page does not jump. */
+function img(url, alt, escaped = false) {
+  const m = /^\/screens\/([\w-]+\.webp)$/.exec(url)
+  if (!m) fail(`image ${url}: only /screens/<name>.webp is served`)
+  const file = join(SITE, 'screens', m[1])
+  if (!existsSync(file)) fail(`image ${url}: no ${relative(ROOT, file)}`)
+  if (!alt || alt.length < 20) fail(`image ${url}: write an alt text that says what the screenshot shows`)
+  const [w, h] = webpSize(file)
+  return `<img src="${url}" width="${w}" height="${h}" alt="${escaped ? alt : esc(alt)}" loading="lazy" decoding="async">`
+}
 // In HTML, links to this site are root-relative; in Markdown they are absolute.
 const localHref = (u) => (u.startsWith(ORIGIN + '/') ? u.slice(ORIGIN.length) : u === ORIGIN ? '/' : u)
 
@@ -388,7 +412,7 @@ const topicTitle = (t) => topicSource(t).split('\n')[0].replace(/^#\s*/, '')
 
 const DOCS_NAV = {
   Start: ['/docs/quick-start', '/docs/when-to-use', '/docs/agents'],
-  Guides: ['/docs/how-check-works', '/docs/deploy', '/docs/upgrading', '/docs/troubleshooting'],
+  Guides: ['/docs/how-check-works', '/docs/theming', '/docs/deploy', '/docs/upgrading', '/docs/troubleshooting'],
   Reference: ['/docs/generators', '/docs/cli', '/docs/reference'],
 }
 
@@ -654,7 +678,7 @@ mkdirSync(DIST, { recursive: true })
 const put = (rel, data) => { const f = join(DIST, rel); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, data) }
 
 for (const p of pages) p.mdText = typeof p.md === 'function' ? p.md() : p.md
-const ctx = { VERSION, NEXT, since, RELEASED, UPDATED, SELF_TESTS, SELF_TESTS_ON, ORIGIN, REPO, NPM, DEFINITION, HEADLINE, TOPICS, inline, mdToHtml, esc, head, foot, pageByUrl, topicTitle }
+const ctx = { VERSION, NEXT, since, img, RELEASED, UPDATED, SELF_TESTS, SELF_TESTS_ON, ORIGIN, REPO, NPM, DEFINITION, HEADLINE, TOPICS, inline, mdToHtml, esc, head, foot, pageByUrl, topicTitle }
 homePage.mdText = home.markdown(ctx)
 pages.unshift(homePage)
 
@@ -683,10 +707,12 @@ put('404.html', head({ url: '/404', title: 'Page not found — crmrails', descri
 </article></main></div>
 ` + foot())
 
-// Assets: stylesheet (hashed), brand files at the root, Open Graph images.
+// Assets: stylesheet (hashed), brand files at the root, Open Graph images, screenshots.
 put(CSS_URL.slice(1), css)
 for (const f of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'mark-192.png', 'mark-512.png', 'mark.svg', 'mark-dark.svg', 'logo.svg', 'og.png']) cpSync(join(SITE, 'brand', f), join(DIST, f))
 for (const f of readdirSync(join(SITE, 'og')).filter((f) => f.endsWith('.png'))) cpSync(join(SITE, 'og', f), join(DIST, 'og', f))
+// Screenshots of a generated app (home page, theming docs).
+for (const f of readdirSync(join(SITE, 'screens')).filter((f) => f.endsWith('.webp'))) cpSync(join(SITE, 'screens', f), join(DIST, 'screens', f))
 put('site.webmanifest', JSON.stringify({
   name: 'crmrails',
   short_name: 'crmrails',
@@ -801,6 +827,7 @@ const SKILL_ROWS = [
   ['an overdue or expiring list (add view, date filters)', '/docs/recipes/lists#saved-views-overdue-expiring-due-this-week'],
   ['a public catalog with availability (add catalog)', '/use-cases/tool-library'],
   ['pick SQLite or Postgres, or move an app to Postgres (0.5.0)', '/docs/recipes/database'],
+  ['change the look: name, logo, accent, font, dark mode (0.5.0)', '/docs/theming'],
   ['put the app online, back it up, roll back', '/docs/deploy'],
   ['what does hosting cost', '/docs/deploy#cost'],
   ['upgrade crmrails in an existing app', '/docs/upgrading'],
