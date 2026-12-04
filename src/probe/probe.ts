@@ -1,7 +1,9 @@
 // crmrails route probe. Run by `crmrails check` as: bun <crmrails>/src/probe/probe.ts <app root>
 // with cwd = app root and DATABASE_PATH=':memory:'. Loads the app's routers and calls them for real:
 //   access    — every route of a protected file answers 401/403 without a session (and with the wrong kind of session);
-//   ownership — rows owned by manager A never reach manager B (GET), and B cannot PATCH/DELETE them;
+//   ownership — rows owned by manager A never reach manager B (GET), and B cannot PATCH/DELETE them; planted rows with
+//               dates also get copies dated yesterday, a month, 40 days and a year ago, tomorrow, in 3 days and next month,
+//               so a hand-written filter by a date relative to now (overdue, next 7 days) still meets them;
 //   portal    — rows of portal account A never reach portal account B;
 //   roles     — each staff role of app/db/roles.ts (crmrails add role) gets 403 on the tables it has no right to (and on
 //               writes where it may only read), and never reads or changes rows outside its rows (own, all, assigned);
@@ -479,6 +481,63 @@ async function main() {
       warnings.push({ check: 'accounts', message: `could not create ${kind} probe accounts: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
     }
   }
+
+  // ---- dated copies: rows planted "now" never meet a filter by a date relative to now (overdue, next 7 days, last month) ----
+  // Every planted row with a date column gets copies whose dates are moved together into the past and the future; each
+  // copy keeps the row's text (its canary), links and enum values, and gets new values in unique columns. They are not in
+  // the id lists (routes with :id are called with the planted rows only): the GET probes find them by their text.
+  // A child of a total with --min/--max gets a parent of its own per copy, so no planted parent's total moves.
+  const boundedLinks = new Map<any, { link: string; parent: any }[]>()
+  for (const x of Object.values((config as { totals?: Record<string, { table: string; child: string; link: string; min?: number; max?: number }> }).totals ?? {})) {
+    if ((x.min === undefined && x.max === undefined) || !schema[x.child] || !schema[x.table]) continue
+    boundedLinks.set(schema[x.child], [...(boundedLinks.get(schema[x.child]) ?? []), { link: x.link, parent: schema[x.table] }])
+  }
+  const uniqueKeys = (t: any) => {
+    const cols = orm.getTableColumns(t) as Record<string, any>
+    const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
+    const out = new Set(Object.entries(cols).filter(([, c]) => c.isUnique).map(([k]) => k))
+    for (const ix of sqliteCore.getTableConfig(t).indexes) if (ix.config.unique) for (const c of ix.config.columns) if (keyOf.has(c)) out.add(keyOf.get(c)!)
+    return out
+  }
+  const DAY = 86_400_000
+  const months = (n: number) => (d: Date) => {
+    const out = new Date(d)
+    out.setMonth(out.getMonth() + n, Math.min(d.getDate(), 28))
+    return out
+  }
+  // Yesterday, a month ago (in the calendar month before), 40 days ago (past a 30-day window), a year ago; tomorrow,
+  // in 3 days (inside "next 7 days"), next month.
+  const shifts = [(d: Date) => new Date(d.getTime() - DAY), months(-1), (d: Date) => new Date(d.getTime() - 40 * DAY), months(-12), (d: Date) => new Date(d.getTime() + DAY), (d: Date) => new Date(d.getTime() + 3 * DAY), months(1)]
+  const plantDated = (t: any, row: Record<string, unknown>, canary: boolean) => {
+    const cols = orm.getTableColumns(t) as Record<string, any>
+    const dates = Object.keys(cols).filter((k) => cols[k].dataType === 'date' && row[k] instanceof Date)
+    if (!dates.length || !('id' in cols)) return
+    const unique = uniqueKeys(t)
+    const fks = new Set(sqliteCore.getTableConfig(t).foreignKeys.map((fk: any) => Object.entries(cols).find(([, c]) => c === fk.reference().columns[0])?.[0]))
+    const orgBefore = orgRows.length
+    for (const shift of shifts) {
+      const copy: Record<string, unknown> = { ...row }
+      if (cols.id.primary && cols.id.dataType === 'number') delete copy.id
+      else copy.id = crypto.randomUUID()
+      for (const k of dates) copy[k] = shift(row[k] as Date)
+      for (const k of unique) {
+        if (fks.has(k) || ['id', 'ownerId', 'createdBy', 'orgId'].includes(k) || dates.includes(k)) continue
+        const v = row[k]
+        if (typeof v === 'string') copy[k] = `${v.replace(/-[0-9a-f]{8}$/, '')}-${crypto.randomUUID().slice(0, 8)}`
+        else if (typeof v === 'number') copy[k] = 1_000_000 + Math.floor(Math.random() * 1_000_000_000)
+      }
+      try {
+        for (const b of boundedLinks.get(t) ?? []) {
+          const parentRow = seeded.get(b.parent)
+          copy[b.link] = seed(b.parent, { id: undefined }, { canary: !!parentRow && canaryRows.includes(parentRow) }).id
+        }
+        seed(t, copy, { canary })
+      } catch {} // a copy the table refuses (a check, a unique index on other columns) is skipped; the planted row stays
+    }
+    orgRows.splice(orgBefore) // the tenant probe calls :id routes with orgRows; the copies are found by their text
+  }
+  for (const [t, row] of [...seeded.entries()]) if (!skipTable(t)) plantDated(t, row, canaryRows.includes(row))
+  for (const p of accountProbes) for (const [t, row] of p.rows) plantDated(t, row, true)
 
   // ---- files: a real file in every column marked `// crmrails:files: <table>.<column>` (`[]`: a list of files) ----
   // The bytes carry the row's mark (so the leak probes below see them like any other text of the row) and a token of their own.
@@ -1214,8 +1273,8 @@ async function main() {
   // ---- reports: a sum or a count has no canary text; a leak shows as a number that moves ----
   // Every GET route of a report file without :params is called as manager B (and, with organizations, as an admin and a
   // manager of organization B), twice: an answer that changes by itself (the time) is not compared. Then manager A adds
-  // rows to one owned table at a time (each enum value, both booleans, numbers 7, now as every date); if B's answer
-  // changes, the report counts rows B may not see. Organizations: then rows of organization A in its shared tables.
+  // rows to one owned table at a time (each enum value, both booleans, numbers 7, now as every date, and the dates moved
+  // as for the dated copies); if B's answer changes, the report counts rows B may not see. Organizations: then rows of organization A in its shared tables.
   const reportRoutes = files.filter((f) => f.kind === 'staff' && isReportFile(f.file, f.text)).flatMap((f) => routesOf(f).filter((r) => r.method === 'GET' && !r.path.includes(':')).map((r) => ({ f, r })))
   if (reportRoutes.length) {
     stats.reports = reportRoutes.map(({ r }) => r.shown)
@@ -1251,14 +1310,16 @@ async function main() {
         else if (c.dataType === 'number') base[key] = 7
         else if (c.dataType === 'string') base[key] = `${CANARY}-${orm.getTableName(t)}`
       }
-      const variants = [base]
+      // The base row with every date moved together (overdue counts, "due this week"), then each other enum and boolean value.
+      const dated = Object.keys(base).filter((k) => base[k] instanceof Date)
+      const variants = [base, ...(dated.length ? shifts.map((shift) => ({ ...base, ...Object.fromEntries(dated.map((k) => [k, shift(base[k] as Date)])) })) : [])]
       for (const [key, c] of Object.entries(cols)) {
         if (!(key in base) || key in owner) continue
         if (c.enumValues?.length) for (const v of c.enumValues.slice(1)) variants.push({ ...base, [key]: v })
         if (c.dataType === 'boolean') variants.push({ ...base, [key]: false })
       }
       let added = 0
-      for (const v of variants.slice(0, 24)) {
+      for (const v of variants.slice(0, 24 + shifts.length)) {
         // Text gets a new suffix per row, so a unique column does not refuse the second one.
         const row = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === 'string' && cols[k]?.dataType === 'string' && !cols[k]?.enumValues?.length ? `${x}-${crypto.randomUUID().slice(0, 8)}` : x]))
         try {

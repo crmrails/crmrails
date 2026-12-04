@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
@@ -145,6 +145,7 @@ try {
   if (runs('leads')) await leadsSection()
   if (runs('unique-tests')) await uniqueTestsSection()
   if (runs('creator-edit')) await creatorEditSection()
+  if (runs('date-filters')) await dateFiltersSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -3365,3 +3366,68 @@ async function creatorEditSection() {
   }
 }
 
+async function dateFiltersSection() {
+  // A hand-written route that filters by a date relative to now (overdue, older than 2 days, the next 7 days) must still
+  // meet manager A's planted rows: check plants them with dates in the past and the future, not only now.
+  const a = scratchApp('dates')
+  ok(a.created, 'create an app for date-relative filters')
+  const step = a.run('add', 'entity', 'leads', 'name:text:required', 'followUp:date', 'callAt:datetime', 'status:status:open,won,lost')
+  ok(step.status === 0, `add leads with a date, a datetime and a status (${step.stderr.trim()})`)
+  const own = (name) => `visibleTo(c.get('user'), leads.ownerId) /* ${name} */`
+  writeFileSync(
+    a.file('app/api/overdue.ts'),
+    `// Overdue and upcoming leads, written by hand.
+import { Hono } from 'hono'
+import { and, eq, gte, lt } from 'drizzle-orm'
+import { db } from '../db/client'
+import { leads } from '../db/schema'
+import { requireUser, type Env } from './_guard'
+import { visibleTo } from './_owned'
+
+const DAY = 86_400_000
+const today = () => {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
+export const overdueRoutes = new Hono<Env>()
+  .use('*', requireUser)
+  .get('/', (c) => c.json(db.select().from(leads).where(and(lt(leads.followUp, new Date(today())), eq(leads.status, 'open'), ${own('past')})).all()))
+  .get('/calls', (c) => c.json(db.select().from(leads).where(and(lt(leads.callAt, new Date(Date.now() - 2 * DAY)), eq(leads.status, 'open'), ${own('datetime')})).all()))
+  .get('/upcoming', (c) => c.json(db.select().from(leads).where(and(gte(leads.followUp, new Date(today() + DAY)), lt(leads.followUp, new Date(today() + 8 * DAY)), ${own('upcoming')})).all()))
+`,
+  )
+  writeFileSync(
+    a.file('app/api/overdueStats.ts'),
+    `// crmrails:report
+// How many open leads are overdue, written by hand.
+import { Hono } from 'hono'
+import { and, count, eq, lt } from 'drizzle-orm'
+import { db } from '../db/client'
+import { leads } from '../db/schema'
+import { requireUser, type Env } from './_guard'
+import { visibleTo } from './_owned'
+
+export const overdueStatsRoutes = new Hono<Env>()
+  .use('*', requireUser)
+  .get('/', (c) => c.json(db.select({ n: count() }).from(leads).where(and(lt(leads.followUp, new Date(Date.now() - 86_400_000)), eq(leads.status, 'open'), ${own('report')})).get()))
+`,
+  )
+  edit(a.file('app/api/index.ts'), '// crmrails:imports', "import { overdueRoutes } from './overdue'\nimport { overdueStatsRoutes } from './overdueStats'\n// crmrails:imports")
+  edit(a.file('app/api/index.ts'), '  // crmrails:routes', "  .route('/overdue', overdueRoutes)\n  .route('/overdue-stats', overdueStatsRoutes)\n  // crmrails:routes")
+  const green = a.checkOf()
+  ok(green.ok && green.probe?.seeded?.includes('leads') && green.probe?.reports?.includes('/overdue-stats'), `check is green when every date-filtered route keeps visibleTo (${a.brief(green)})`)
+  const breaks = [
+    ['an overdue route (date before today)', 'app/api/overdue.ts', 'past', 'GET /overdue returned'],
+    ['a datetime route (more than 2 days ago)', 'app/api/overdue.ts', 'datetime', 'GET /overdue/calls returned'],
+    ['an upcoming route (the next 7 days)', 'app/api/overdue.ts', 'upcoming', 'GET /overdue/upcoming returned'],
+    ['an overdue count report', 'app/api/overdueStats.ts', 'report', 'report GET /overdue-stats changed'],
+  ]
+  for (const [what, rel, name, words] of breaks) {
+    const saved = edit(a.file(rel), `, ${own(name)}`, '')
+    const c = a.checkOf()
+    ok(!c.ok && c.errors.some((e) => e.check === 'ownership' && e.file === rel && e.message.includes(words)), `check fails when ${what} drops the owner filter (${a.brief(c)})`)
+    writeFileSync(a.file(rel), saved)
+  }
+}

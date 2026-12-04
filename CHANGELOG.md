@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — unreleased
+
+### Fixed
+
+- check: planted rows with date or datetime columns also get copies dated yesterday, a month, 40 days and a year ago, tomorrow, in 3 days and next month (reports add such rows too), so a hand-written route that filters by a date relative to now (overdue, the next 7 days) and drops the owner filter is caught; it passed before, because every planted date was now.
+
 ## 0.3.0 — 2026-12-04
 
 ### Release
