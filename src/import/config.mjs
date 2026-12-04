@@ -91,6 +91,7 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
     else for (const [k, v] of Object.entries(auth.bodyEnv)) if (typeof v !== 'string' || !ENV_NAME.test(v)) add('auth', `"auth.bodyEnv.${k}" must be the NAME of an environment variable (A-Z, 0-9, _), not its value`, OAUTH_FIX)
     if (auth.body !== undefined && !isObj(auth.body)) add('auth', '"auth.body" must be an object of fixed values sent to tokenUrl', 'e.g. "body": { "grant_type": "refresh_token" }')
     if (auth.accessTokenEnv !== undefined && !ENV_NAME.test(String(auth.accessTokenEnv))) add('auth', '"auth.accessTokenEnv" must be the NAME of an environment variable', OAUTH_FIX)
+    if (auth.scheme !== undefined && !/^[A-Za-z][\w-]{0,40}$/.test(String(auth.scheme))) add('auth', '"auth.scheme" must be one word, the word before the token in the Authorization header', 'e.g. "scheme": "Zoho-oauthtoken"; leave it out for Bearer')
     if (auth.format !== undefined && !['form', 'json'].includes(auth.format)) add('auth', '"auth.format" must be "form" or "json"', 'leave it out for a form-encoded token request')
   }
   const headers = (where, h) => {
@@ -150,7 +151,7 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
       if (spec.ref !== undefined && (typeof spec.ref !== 'string' || typeof spec.path !== 'string')) add(col, `field "${col}": "ref" needs the table name and "path" to the related record's id`, 'e.g. "companyId": { "ref": "companies", "path": "org_id" }')
       if (spec.map !== undefined && !isObj(spec.map)) add(col, `field "${col}": "map" must be an object of source value → stored value`, 'e.g. "map": { "open": "lead", "closed": "won" }')
       if (spec.users !== undefined || spec.usersFrom !== undefined) {
-        const fix = 'e.g. "ownerId": { "path": "responsible_user_id", "users": { "123": "anna@firm.ru" } }, or "usersFrom": { "endpoint": "/users", "id": "id", "email": "email" }, or "users": "email" when the source gives the e-mail'
+        const fix = 'e.g. "ownerId": { "path": "responsible_user_id", "users": { "123": "anna@example.com" } }, or "usersFrom": { "endpoint": "/users", "id": "id", "email": "email" }, or "users": "email" when the source gives the e-mail'
         if (col !== 'ownerId' && col !== 'createdBy') add(col, `field "${col}": "users" and "usersFrom" map the source's users to the owner; use them on "ownerId"`, fix)
         if (typeof spec.path !== 'string') add(col, `field "${col}": owner mapping needs "path" to the source's user id or e-mail`, fix)
         if (spec.users !== undefined && spec.users !== 'email' && (!isObj(spec.users) || Object.values(spec.users).some((v) => typeof v !== 'string' || !v.includes('@')))) add(col, `field "${col}": "users" must be "email" or an object of source user id → e-mail of a user of this app`, fix)
@@ -162,7 +163,7 @@ export function importConfigProblems(config, text = JSON.stringify(config, null,
 }
 
 export const LEAD_SOURCE_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'referrer', 'page']
-const HOOK_FIX = 'e.g. "hook": { "secretEnv": "HOOK_TILDA_SECRET", "windowSec": 86400 } (crmrails help leads)'
+const HOOK_FIX = 'e.g. "hook": { "secretEnv": "HOOK_TYPEFORM_SECRET", "windowSec": 86400 } (crmrails help leads)'
 
 /** What a webhook config (imports/<source>.json with "hook") must hold, besides what every import config must. */
 function hookProblems(config, add) {

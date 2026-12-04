@@ -7,10 +7,11 @@
 //   GET /v1/users                          the source's users → [{ id, email }]
 //   GET /v1/tasks?page=&per_page=          tasks of deals with a responsible user → { tasks } (an empty page ends the list)
 //   POST /v1/items/search                  { filter: { active: true }, page: { number, size } } → { data, has_more }
-//   GET /hook/$FAKE_HOOK_TOKEN/deals/:id/comments   a token in the path (a Bitrix24 webhook) → { comments }
+//   GET /hook/$FAKE_HOOK_TOKEN/deals/:id/comments   a token in the path (an incoming-webhook URL) → { comments }
 //   POST /oauth/token                      grant_type=refresh_token, client_id, client_secret, refresh_token (form);
 //                                          answers a new access token and a new refresh token (the old one stops working)
-//   GET /v2/stock?page=&per_page=          a stock snapshot; needs "Bearer <the latest access token>" → { rows }
+//   GET /v2/stock?page=&per_page=          a stock snapshot; needs "Zoho-oauthtoken <the latest access token>" (Zoho Inventory's
+//                                          scheme, not Bearer) → { rows }
 // Every /v1 call needs "Authorization: Bearer $FAKE_SAAS_TOKEN". Each endpoint answers at most 4 calls per second
 // (then 429 with Retry-After: 1), and every 4th call to an endpoint fails (503, or the connection is dropped).
 // POST /_control { "down": { "path": "/v1/people", "fromPage": 3 } } makes pages from 3 on answer 500 until
@@ -101,7 +102,7 @@ const server = createServer((req, res) => {
     return
   }
   if (path === '/v2/stock') {
-    if (!oauth.access || req.headers.authorization !== `Bearer ${oauth.access}`) return send(res, 401, { error: 'token expired' })
+    if (!oauth.access || req.headers.authorization !== `Zoho-oauthtoken ${oauth.access}`) return send(res, 401, { error: 'token expired' })
     const page = Number(url.searchParams.get('page') ?? 1)
     const per = Number(url.searchParams.get('per_page') ?? 5)
     return send(res, 200, { rows: stock.slice((page - 1) * per, page * per) })

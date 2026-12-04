@@ -6,18 +6,18 @@
 4. Import parents first (companies → contacts → deals). `--dry-run` first: fix the mapping until `rejects` are rows that are really bad, then run without it.
 5. Run again after a stop: it continues from the saved page. `bunx crmrails undo` reverts the last import. Full report: `.crmrails/imports/`.
 
-Example configs for amoCRM, Bitrix24, YCLIENTS, MoySklad and Pyrus, written from their public API docs and not tested against live accounts: `bunx crmrails import --init <service>` copies one to `imports/` and lists the `.env` names to ask for. Rename `entities` to the app's tables and check every path with `--dry-run`.
+Example configs for HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk, written from their public API docs and not tested against live accounts: `bunx crmrails import --init <service>` copies one to `imports/` and lists the `.env` names to ask for. Rename `entities` to the app's tables and check every path with `--dry-run`.
 
 ## A team, not one person
 
-- Owner per row: `"ownerId": { "path": "responsible_user_id", "users": { "123": "anna@firm.ru" } }` (source user id → e-mail of an app user), or `"usersFrom": { "endpoint": "/users", "items": "...", "id": "id", "email": "email" }` (read the source's users), or `"users": "email"` when the path gives the e-mail. Add the app users first. Unmapped owners fall back to `--owner` (default: the first admin) and are listed in `owners.unmapped`; tell the user who is missing. A mapped owner follows the source on the next run; a fallback never takes a row from its owner.
+- Owner per row: `"ownerId": { "path": "responsible_user_id", "users": { "123": "anna@example.com" } }` (source user id → e-mail of an app user), or `"usersFrom": { "endpoint": "/users", "items": "...", "id": "id", "email": "email" }` (read the source's users), or `"users": "email"` when the path gives the e-mail. Add the app users first. Unmapped owners fall back to `--owner` (default: the first admin) and are listed in `owners.unmapped`; tell the user who is missing. A mapped owner follows the source on the next run; a fallback never takes a row from its owner.
 - Without a mapping, a row of an entity with an owned `--parent` (or `ownerFrom`) gets the owner of the row it links to, as in the app.
 
 ## APIs that are not plain GET lists
 
 - POST lists: `"method": "POST", "body": { ... }`; `page`/`offset`/`cursor` and `sizeParam` then go in the body (`"param": "page.number"` sets a nested key; `"in": "query"` keeps them in the URL). An empty answer (HTTP 204) ends the list.
 - `{NAME}` in `baseUrl` or `endpoint` is read from `.env` and hidden in messages and saved positions: a webhook token in the path (`https://{B24_DOMAIN}/rest/{B24_WEBHOOK}`), an account id.
-- OAuth2: `"auth": { "type": "oauth2", "tokenUrl", "accessTokenEnv", "body": { "grant_type": "refresh_token" }, "bodyEnv": { "client_id": "X_CLIENT_ID", "client_secret": "X_CLIENT_SECRET", "refresh_token": "X_REFRESH_TOKEN" } }` (`"format": "json"` for a JSON token request). On a 401 import asks `tokenUrl` for a new access token. When `bodyEnv` has a `refresh_token`, it stops first and says so: many services accept a refresh token once, so the new one must be saved. Ask the user whether `.env` may be updated; after a yes, run with `--save-tokens`. Tokens are written nowhere else.
+- OAuth2: `"auth": { "type": "oauth2", "tokenUrl", "accessTokenEnv", "body": { "grant_type": "refresh_token" }, "bodyEnv": { "client_id": "X_CLIENT_ID", "client_secret": "X_CLIENT_SECRET", "refresh_token": "X_REFRESH_TOKEN" } }` (`"format": "json"` for a JSON token request; `"scheme": "Zoho-oauthtoken"` when the token is not sent as Bearer). On a 401 import asks `tokenUrl` for a new access token. When `bodyEnv` has a `refresh_token`, it stops first and says so: many services accept a refresh token once, so the new one must be saved. Ask the user whether `.env` may be updated; after a yes, run with `--save-tokens`. Tokens are written nowhere else.
 
 ## Balances and history
 

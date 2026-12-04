@@ -1,0 +1,75 @@
+{
+  "about": "HubSpot CRM API v3, written from its public docs (https://developers.hubspot.com/docs/guides/api/crm/understanding-the-crm, https://developers.hubspot.com/docs/api/oauth/tokens). Not tested against a live account: check every path, the deal stage ids and the associations against the user's account with --dry-run. OAuth2: the user creates an app, puts its client id, secret and a refresh token in .env; the access token lives 30 minutes and is fetched again on a 401. Because bodyEnv has a refresh token, the first import needs --save-tokens (ask the user). A private app (or service key) token instead: replace auth with { \"type\": \"bearer\", \"env\": \"HUBSPOT_ACCESS_TOKEN\" }. Scopes: crm.objects.companies.read, crm.objects.contacts.read, crm.objects.deals.read, crm.objects.owners.read, plus tasks and notes. Lists answer up to 100 rows, the next page's \"after\" comes in paging.next.after. dealstage holds the pipeline's stage ids: closedwon and closedlost in the default pipeline, other stages are mapped to lead until you add them. Notes come as HTML. tasks and dealComments are the tables of crmrails add tasks --on deals and crmrails add comments deals (crmrails help crm): a task keeps its owner, a comment its author.",
+  "source": "hubspot",
+  "baseUrl": "https://api.hubapi.com",
+  "auth": {
+    "type": "oauth2",
+    "tokenUrl": "https://api.hubapi.com/oauth/v1/token",
+    "accessTokenEnv": "HUBSPOT_ACCESS_TOKEN",
+    "body": { "grant_type": "refresh_token" },
+    "bodyEnv": { "client_id": "HUBSPOT_CLIENT_ID", "client_secret": "HUBSPOT_CLIENT_SECRET", "refresh_token": "HUBSPOT_REFRESH_TOKEN" }
+  },
+  "rateLimit": { "perSecond": 9 },
+  "pagination": { "style": "cursor", "param": "after", "sizeParam": "limit", "size": 100, "next": "paging.next.after" },
+  "items": "results",
+  "entities": {
+    "companies": {
+      "endpoint": "/crm/v3/objects/companies",
+      "query": { "properties": "name,domain,hubspot_owner_id" },
+      "id": "id",
+      "fields": {
+        "name": "properties.name",
+        "website": "properties.domain",
+        "ownerId": { "path": "properties.hubspot_owner_id", "usersFrom": { "endpoint": "/crm/v3/owners", "items": "results", "id": "id", "email": "email" } }
+      }
+    },
+    "contacts": {
+      "endpoint": "/crm/v3/objects/contacts",
+      "query": { "properties": "firstname,lastname,email,phone,hubspot_owner_id", "associations": "companies" },
+      "id": "id",
+      "fields": {
+        "name": { "template": "{properties.firstname} {properties.lastname}" },
+        "email": { "path": "properties.email", "transform": ["trim", "lower"] },
+        "phone": { "path": "properties.phone", "transform": "digits" },
+        "companyId": { "ref": "companies", "path": "associations.companies.results.0.id" },
+        "ownerId": { "path": "properties.hubspot_owner_id", "usersFrom": { "endpoint": "/crm/v3/owners", "items": "results", "id": "id", "email": "email" } }
+      }
+    },
+    "deals": {
+      "endpoint": "/crm/v3/objects/deals",
+      "query": { "properties": "dealname,amount,dealstage,hubspot_owner_id", "associations": "contacts,companies" },
+      "id": "id",
+      "fields": {
+        "title": "properties.dealname",
+        "amountCents": { "path": "properties.amount", "transform": "cents" },
+        "stage": { "path": "properties.dealstage", "map": { "appointmentscheduled": "lead", "qualifiedtobuy": "qualified", "presentationscheduled": "proposal", "decisionmakerboughtin": "proposal", "contractsent": "proposal", "closedwon": "won", "closedlost": "lost" }, "default": "lead" },
+        "contactId": { "ref": "contacts", "path": "associations.contacts.results.0.id" },
+        "companyId": { "ref": "companies", "path": "associations.companies.results.0.id" },
+        "ownerId": { "path": "properties.hubspot_owner_id", "usersFrom": { "endpoint": "/crm/v3/owners", "items": "results", "id": "id", "email": "email" } }
+      }
+    },
+    "tasks": {
+      "endpoint": "/crm/v3/objects/tasks",
+      "query": { "properties": "hs_task_subject,hs_timestamp,hs_task_status,hubspot_owner_id", "associations": "deals" },
+      "id": "id",
+      "fields": {
+        "title": "properties.hs_task_subject",
+        "due": { "path": "properties.hs_timestamp", "transform": "date" },
+        "status": { "path": "properties.hs_task_status", "map": { "COMPLETED": "done" }, "default": "open" },
+        "dealId": { "ref": "deals", "path": "associations.deals.results.0.id" },
+        "ownerId": { "path": "properties.hubspot_owner_id", "usersFrom": { "endpoint": "/crm/v3/owners", "items": "results", "id": "id", "email": "email" } }
+      }
+    },
+    "dealComments": {
+      "endpoint": "/crm/v3/objects/notes",
+      "query": { "properties": "hs_note_body,hs_timestamp,hubspot_owner_id", "associations": "deals" },
+      "id": "id",
+      "fields": {
+        "body": "properties.hs_note_body",
+        "dealId": { "ref": "deals", "path": "associations.deals.results.0.id" },
+        "createdAt": { "path": "properties.hs_timestamp", "transform": "date" },
+        "createdBy": { "path": "properties.hubspot_owner_id", "usersFrom": { "endpoint": "/crm/v3/owners", "items": "results", "id": "id", "email": "email" } }
+      }
+    }
+  }
+}

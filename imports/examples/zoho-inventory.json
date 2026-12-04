@@ -1,0 +1,55 @@
+{
+  "about": "Zoho Inventory API v1, written from its public docs (https://www.zoho.com/inventory/api/v1/introduction/, https://www.zoho.com/accounts/protocol/oauth/web-apps/access-token-expiry.html). Not tested against a live account: check the paths with --dry-run. In .env: ZOHO_DC (the data center domain: com, eu, in, com.au, jp, ca), ZOHO_ORG_ID (the organization id, from GET /organizations), and ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_REFRESH_TOKEN of a self client in the Zoho API console with the scopes ZohoInventory.contacts.READ and ZohoInventory.items.READ. The access token lives an hour and is fetched again on a 401; Zoho sends it as \"Zoho-oauthtoken <token>\" (\"scheme\" below). Because bodyEnv has a refresh token, the first import needs --save-tokens (ask the user). Limits: 100 calls a minute per organization and a daily quota by plan (1000 a day on Free). Tables in this example: clients, items, moves (a ledger --kind in,out, parent items) and entries (a ledger --kind charge,payment, parent clients). moves and entries are opening balances: one row per item or client, made once before the switch, from stock_on_hand and outstanding_receivable_amount; fractional stock is rounded by \"int\". contacts include vendors: add \"filter_by\": \"Status.Active\" or check contact_type.",
+  "source": "zoho-inventory",
+  "baseUrl": "https://www.zohoapis.{ZOHO_DC}/inventory/v1",
+  "auth": {
+    "type": "oauth2",
+    "tokenUrl": "https://accounts.zoho.{ZOHO_DC}/oauth/v2/token",
+    "scheme": "Zoho-oauthtoken",
+    "accessTokenEnv": "ZOHO_ACCESS_TOKEN",
+    "body": { "grant_type": "refresh_token" },
+    "bodyEnv": { "client_id": "ZOHO_CLIENT_ID", "client_secret": "ZOHO_CLIENT_SECRET", "refresh_token": "ZOHO_REFRESH_TOKEN" }
+  },
+  "rateLimit": { "perMinute": 90 },
+  "pagination": { "style": "page", "param": "page", "sizeParam": "per_page", "size": 200 },
+  "entities": {
+    "clients": {
+      "endpoint": "/contacts?organization_id={ZOHO_ORG_ID}",
+      "items": "contacts",
+      "id": "contact_id",
+      "fields": {
+        "name": "contact_name",
+        "email": { "path": "email", "transform": ["trim", "lower"] },
+        "phone": { "path": "phone", "transform": "digits" }
+      }
+    },
+    "items": {
+      "endpoint": "/items?organization_id={ZOHO_ORG_ID}",
+      "items": "items",
+      "id": "item_id",
+      "fields": { "name": "name", "sku": "sku" }
+    },
+    "moves": {
+      "endpoint": "/items?organization_id={ZOHO_ORG_ID}",
+      "items": "items",
+      "opening": true,
+      "id": "item_id",
+      "fields": {
+        "itemId": { "ref": "items", "path": "item_id" },
+        "qty": { "path": "stock_on_hand", "transform": ["int", "abs"] },
+        "kind": { "path": "stock_on_hand", "transform": "sign", "map": { "+": "in", "-": "out" } }
+      }
+    },
+    "entries": {
+      "endpoint": "/contacts?organization_id={ZOHO_ORG_ID}",
+      "items": "contacts",
+      "opening": true,
+      "id": "contact_id",
+      "fields": {
+        "clientId": { "ref": "clients", "path": "contact_id" },
+        "amountCents": { "path": "outstanding_receivable_amount", "transform": ["cents", "abs"] },
+        "kind": { "path": "outstanding_receivable_amount", "transform": "sign", "map": { "+": "charge", "-": "payment" } }
+      }
+    }
+  }
+}

@@ -37,8 +37,8 @@ On top of entities made by `add entity`; each command writes plain files and tes
 - Edits are logged with what changed: `changesOf(before, row)` from `app/api/_activity.ts` gives "stage lead → won, amount 100.00 → 250.00".
 - `// crmrails:comments: dealComments.dealId` in app/db tells `check` whose rows they are: it plants a comment on manager A's deal and fails when manager B gets it.
 
-## Moving from amoCRM or Bitrix24
+## Moving from HubSpot, Pipedrive, Salesforce or Zoho CRM
 
 - Users first (invites), then companies, contacts, deals: each row keeps its owner through `"ownerId": { "path": "responsible_user_id", "usersFrom": … }` (`crmrails help import`).
-- Tasks: `bunx crmrails import tasks imports/amocrm.json` with `title`, `due` (`"transform": "date"`), `status` (`"map": { "true": "done", "false": "open" }`), `dealId` (`{ "ref": "deals", "path": "entity_id" }`) and `ownerId` mapped the same way: the assignee.
-- Comments: `bunx crmrails import dealComments …` with `body`, `dealId` (`ref`; `"forEach": "deals"` when the source lists them per deal), `createdAt` (`"transform": "date"`) and the author in `createdBy` (`"users"` or `"usersFrom"`, as for an owner; unmapped authors fall back to `--owner`). `import --init amocrm|bitrix24` copies configs that have both.
+- Tasks: `bunx crmrails import tasks imports/pipedrive.json` with `title`, `due` (`"transform": "date"`), `status` (`"map": { "true": "done", "false": "open" }`), `dealId` (`{ "ref": "deals", "path": "deal_id" }`) and `ownerId` mapped the same way: the assignee.
+- Comments: `bunx crmrails import dealComments …` with `body`, `dealId` (`ref`; `"forEach": "deals"` when the source lists them per deal), `createdAt` (`"transform": "date"`) and the author in `createdBy` (`"users"` or `"usersFrom"`, as for an owner; unmapped authors fall back to `--owner`). `import --init hubspot|pipedrive` copies configs that have both.

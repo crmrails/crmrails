@@ -1,0 +1,35 @@
+{
+  "about": "Acuity Scheduling (Squarespace Scheduling) API v1, written from its public docs (https://developers.acuityscheduling.com/reference). Not tested against a live account: check the paths with --dry-run. In .env: ACUITY_USER_ID and ACUITY_API_KEY (Integrations > API in Acuity), sent as HTTP Basic. Tables in this example: staff (Acuity calendars), clients, appointments (appointments link to both); rename the entities to the app's tables. Acuity lists have no pages: appointments come up to \"max\" per call, newest first by default, and canceled ones are left out; for a big account import in date windows by adding minDate and maxDate to \"query\". A client has no id in Acuity, so clients are keyed by e-mail and appointments find their client by it: clients without an e-mail are rejected and listed in the report.",
+  "source": "acuity",
+  "baseUrl": "https://acuityscheduling.com/api/v1",
+  "auth": { "type": "basic", "userEnv": "ACUITY_USER_ID", "passwordEnv": "ACUITY_API_KEY" },
+  "rateLimit": { "perSecond": 4 },
+  "entities": {
+    "staff": {
+      "endpoint": "/calendars",
+      "id": "id",
+      "fields": { "name": "name", "notes": "description" }
+    },
+    "clients": {
+      "endpoint": "/clients",
+      "id": "email",
+      "fields": {
+        "name": { "template": "{firstName} {lastName}" },
+        "phone": { "path": "phone", "transform": "digits" },
+        "email": { "path": "email", "transform": ["trim", "lower"] }
+      }
+    },
+    "appointments": {
+      "endpoint": "/appointments",
+      "query": { "max": 10000, "direction": "ASC" },
+      "id": "id",
+      "fields": {
+        "startsAt": { "path": "datetime", "transform": "date" },
+        "staffId": { "ref": "staff", "path": "calendarID" },
+        "clientId": { "ref": "clients", "path": "email" },
+        "service": "type",
+        "priceCents": { "path": "price", "transform": "cents" }
+      }
+    }
+  }
+}

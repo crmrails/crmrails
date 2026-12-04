@@ -1,0 +1,34 @@
+{
+  "about": "Zendesk Support API v2, written from its public docs (https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/, https://developer.zendesk.com/api-reference/introduction/pagination/). Not tested against a live account: check the paths with --dry-run. In .env: ZENDESK_SUBDOMAIN (the part before .zendesk.com), ZENDESK_USER (an agent's e-mail followed by /token, e.g. agent@example.com/token) and ZENDESK_API_TOKEN (Admin Center > Apps and integrations > Zendesk API), sent as HTTP Basic. Cursor pages of up to 100; the last page may still carry a cursor, so one more call answers an empty list. Tables in this example: requests (tickets, with the assignee as owner) and comments (one list per ticket, the author mapped like an owner); the statuses are Zendesk's, hold becomes pending. A comment's \"public\": false is an internal note: map it if the app keeps notes apart. Rate limits depend on the plan (700 a minute on Enterprise, less below): keep perSecond low.",
+  "source": "zendesk",
+  "baseUrl": "https://{ZENDESK_SUBDOMAIN}.zendesk.com/api/v2",
+  "auth": { "type": "basic", "userEnv": "ZENDESK_USER", "passwordEnv": "ZENDESK_API_TOKEN" },
+  "rateLimit": { "perSecond": 3 },
+  "pagination": { "style": "cursor", "param": "page[after]", "sizeParam": "page[size]", "size": 100, "next": "meta.after_cursor" },
+  "entities": {
+    "requests": {
+      "endpoint": "/tickets",
+      "items": "tickets",
+      "id": "id",
+      "fields": {
+        "title": "subject",
+        "status": { "path": "status", "map": { "new": "new", "open": "open", "pending": "pending", "hold": "pending", "solved": "solved", "closed": "closed" }, "default": "open" },
+        "priority": { "path": "priority", "default": "normal" },
+        "createdAt": { "path": "created_at", "transform": "date" },
+        "ownerId": { "path": "assignee_id", "usersFrom": { "endpoint": "/users?role[]=agent&role[]=admin", "items": "users", "id": "id", "email": "email" } }
+      }
+    },
+    "comments": {
+      "endpoint": "/tickets/{parent}/comments",
+      "forEach": "requests",
+      "items": "comments",
+      "id": "id",
+      "fields": {
+        "body": "plain_body",
+        "requestId": { "ref": "requests", "path": "$parent" },
+        "createdAt": { "path": "created_at", "transform": "date" },
+        "createdBy": { "path": "author_id", "usersFrom": { "endpoint": "/users?role[]=agent&role[]=admin", "items": "users", "id": "id", "email": "email" } }
+      }
+    }
+  }
+}

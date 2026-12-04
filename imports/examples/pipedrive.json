@@ -1,0 +1,64 @@
+{
+  "about": "Pipedrive API v2 (and v1 where v2 has no list yet: notes, users), written from its public docs (https://developers.pipedrive.com/docs/api/v1, https://pipedrive.readme.io/docs/core-api-concepts-pagination). Not tested against a live account: check the paths, the custom fields and the stage ids with --dry-run. In .env: PIPEDRIVE_API_TOKEN (Settings > Personal preferences > API of a user who sees all records). With OAuth instead, baseUrl is the company's api_domain and auth is { \"type\": \"oauth2\", \"tokenUrl\": \"https://oauth.pipedrive.com/oauth/token\", ... }. v2 lists answer up to 500 rows, the next cursor comes in additional_data.next_cursor; v1 notes are paged by start and limit. Pipedrive limits by a daily token budget per company and a burst limit per 2 seconds: keep perSecond low on big accounts. Deals: status won and lost are mapped, an open deal's stage_id is a number of the user's pipeline (add it to the map). tasks are Pipedrive activities and dealComments are notes, the tables of crmrails add tasks --on deals and crmrails add comments deals (crmrails help crm).",
+  "source": "pipedrive",
+  "baseUrl": "https://api.pipedrive.com/api",
+  "auth": { "type": "header", "name": "x-api-token", "env": "PIPEDRIVE_API_TOKEN" },
+  "rateLimit": { "perSecond": 5 },
+  "pagination": { "style": "cursor", "param": "cursor", "sizeParam": "limit", "size": 500, "next": "additional_data.next_cursor" },
+  "items": "data",
+  "entities": {
+    "companies": {
+      "endpoint": "/v2/organizations",
+      "id": "id",
+      "fields": {
+        "name": "name",
+        "ownerId": { "path": "owner_id", "usersFrom": { "endpoint": "/v1/users", "items": "data", "id": "id", "email": "email" } }
+      }
+    },
+    "contacts": {
+      "endpoint": "/v2/persons",
+      "id": "id",
+      "fields": {
+        "name": "name",
+        "email": { "path": "emails.0.value", "transform": ["trim", "lower"] },
+        "phone": { "path": "phones.0.value", "transform": "digits" },
+        "companyId": { "ref": "companies", "path": "org_id" },
+        "ownerId": { "path": "owner_id", "usersFrom": { "endpoint": "/v1/users", "items": "data", "id": "id", "email": "email" } }
+      }
+    },
+    "deals": {
+      "endpoint": "/v2/deals",
+      "id": "id",
+      "fields": {
+        "title": "title",
+        "amountCents": { "path": "value", "transform": "cents" },
+        "stage": { "path": "status", "map": { "won": "won", "lost": "lost" }, "default": "lead" },
+        "contactId": { "ref": "contacts", "path": "person_id" },
+        "companyId": { "ref": "companies", "path": "org_id" },
+        "ownerId": { "path": "owner_id", "usersFrom": { "endpoint": "/v1/users", "items": "data", "id": "id", "email": "email" } }
+      }
+    },
+    "tasks": {
+      "endpoint": "/v2/activities",
+      "id": "id",
+      "fields": {
+        "title": "subject",
+        "due": { "path": "due_date", "transform": "date" },
+        "status": { "path": "done", "map": { "true": "done", "false": "open" }, "default": "open" },
+        "dealId": { "ref": "deals", "path": "deal_id" },
+        "ownerId": { "path": "owner_id", "usersFrom": { "endpoint": "/v1/users", "items": "data", "id": "id", "email": "email" } }
+      }
+    },
+    "dealComments": {
+      "endpoint": "/v1/notes",
+      "pagination": { "style": "offset", "param": "start", "sizeParam": "limit", "size": 500 },
+      "id": "id",
+      "fields": {
+        "body": "content",
+        "dealId": { "ref": "deals", "path": "deal_id" },
+        "createdAt": { "path": "add_time", "transform": "date" },
+        "createdBy": { "path": "user_id", "usersFrom": { "endpoint": "/v1/users", "items": "data", "id": "id", "email": "email" } }
+      }
+    }
+  }
+}

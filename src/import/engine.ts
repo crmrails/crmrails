@@ -261,7 +261,7 @@ function makeClient(cfg: Json) {
     const refreshEnv = bodyEnv.refresh_token ?? null
     if (refreshEnv && !opts.saveTokens) {
       throw new Fatal(
-        `${reason}; a new one is issued for the refresh token in ${refreshEnv}, and many services (amoCRM among them) then accept only the new refresh token, so it must be saved to .env. Ask the user whether crmrails may update ${[auth.accessTokenEnv, refreshEnv].filter(Boolean).join(' and ')} in .env; after a yes run the same command with --save-tokens`,
+        `${reason}; a new one is issued for the refresh token in ${refreshEnv}, and many services (Xero and QuickBooks among them) then accept only the new refresh token, so it must be saved to .env. Ask the user whether crmrails may update ${[auth.accessTokenEnv, refreshEnv].filter(Boolean).join(' and ')} in .env; after a yes run the same command with --save-tokens`,
       )
     }
     const fields: Record<string, string> = { ...(auth.body ?? {}) }
@@ -320,7 +320,7 @@ function makeClient(cfg: Json) {
       last = Date.now()
       stats.requests++
       const h: Record<string, string> = { ...headers, ...(init.headers ?? {}) }
-      if (accessToken) h.authorization = `Bearer ${accessToken}`
+      if (accessToken) h.authorization = `${auth.scheme ?? 'Bearer'} ${accessToken}`
       if (payload !== undefined) h['content-type'] = 'application/json'
       let res: Response
       try {
@@ -592,7 +592,7 @@ async function main() {
   // or "usersFrom" the source's user list). Unmapped owners fall back to --owner (or the first admin) and are reported.
   const ownerSpec: Json = ownerKey && isObjectLike(ent.fields?.[ownerKey]) ? ent.fields[ownerKey] : null
   if (ent.fields && !ownerKey && Object.values<Json>(ent.fields).some((f) => isObjectLike(f) && (f.users !== undefined || f.usersFrom !== undefined))) throw new Fatal(`${opts.entity} has no owner column (it is shared): remove the owner mapping`)
-  if (ownerKey && ent.fields?.[ownerKey] !== undefined && !(ownerSpec && (ownerSpec.users !== undefined || ownerSpec.usersFrom !== undefined))) throw new Fatal(`"${ownerKey}" holds a user of this app: map the source's users with "users" or "usersFrom", e.g. "${ownerKey}": { "path": "responsible_user_id", "users": { "123": "anna@firm.ru" } }`)
+  if (ownerKey && ent.fields?.[ownerKey] !== undefined && !(ownerSpec && (ownerSpec.users !== undefined || ownerSpec.usersFrom !== undefined))) throw new Fatal(`"${ownerKey}" holds a user of this app: map the source's users with "users" or "usersFrom", e.g. "${ownerKey}": { "path": "responsible_user_id", "users": { "123": "anna@example.com" } }`)
   const owners = { mapped: 0, fallback: 0, fromLink: 0, unmapped: [] as { source: string; email?: string; reason: string; rows: number }[], ...(opts.state as Json)?.owners }
   let sourceEmails: Map<string, string> | null = null
   if (ownerSpec?.usersFrom) {

@@ -38,8 +38,8 @@ Usage:
   crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
                                      public page + rate-limited endpoint that creates a row (and a linked one with --also);
                                      keeps UTM, referrer and page; the owner (LEAD_RULES, FORM_ASSIGN) gets an e-mail
-  crmrails add embed <form path> --allow mysite.com,other.ru
-                                     that form on other sites (Tilda, WordPress, Wix): a script tag or an iframe, CORS allowlist
+  crmrails add embed <form path> --allow mysite.com,other.com
+                                     that form on other sites (WordPress, Webflow, Wix): a script tag or an iframe, CORS allowlist
   crmrails add hook <source> --to <entity> [--assign first-admin|round-robin]
                                      incoming webhook (form builders, any JSON or form POST): secret URL from .env, rate limit,
                                      repeats stored once, log for admins; fields in imports/<source>.json (crmrails help leads)
@@ -76,7 +76,7 @@ Usage:
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
   crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>] [--save-tokens]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
-  crmrails import --init <service>   copy an example config (amocrm, bitrix24, moysklad, pyrus, yclients) to imports/
+  crmrails import --init <service>   copy an example config (acuity, hubspot, pipedrive, zendesk, zoho-inventory) to imports/
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
   crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
   crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's

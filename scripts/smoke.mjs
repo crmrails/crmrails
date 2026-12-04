@@ -1319,13 +1319,13 @@ async function importSection() {
     const items = out(icli('import', 'items', 'imports/fake.json'))
     ok(items.ok && items.created === 9 && items.pages === 3 && count('items', "external_id = 'it_10'") === 0, `POST list: filter and page in the body, 9 active items in 3 pages (${brief(items)})`)
 
-    // OAuth2 with a refresh token that the service replaces on every use; an opening stock snapshot.
+    // OAuth2 with a refresh token that the service replaces on every use, the token sent under Zoho Inventory's scheme; an opening stock snapshot.
     const envBefore = readFileSync(join(iapp, '.env'), 'utf8') + 'FAKE_ACCESS_TOKEN=expired-token\nFAKE_CLIENT_ID=fake-client\nFAKE_CLIENT_SECRET=fake-client-secret\nFAKE_REFRESH_TOKEN=fake-refresh-0\n'
     writeFileSync(join(iapp, '.env'), envBefore)
     const stockConfig = {
       source: 'fake',
       baseUrl: `http://127.0.0.1:${FPORT}/v2`,
-      auth: { type: 'oauth2', tokenUrl: `http://127.0.0.1:${FPORT}/oauth/token`, accessTokenEnv: 'FAKE_ACCESS_TOKEN', body: { grant_type: 'refresh_token' }, bodyEnv: { client_id: 'FAKE_CLIENT_ID', client_secret: 'FAKE_CLIENT_SECRET', refresh_token: 'FAKE_REFRESH_TOKEN' } },
+      auth: { type: 'oauth2', tokenUrl: `http://127.0.0.1:${FPORT}/oauth/token`, scheme: 'Zoho-oauthtoken', accessTokenEnv: 'FAKE_ACCESS_TOKEN', body: { grant_type: 'refresh_token' }, bodyEnv: { client_id: 'FAKE_CLIENT_ID', client_secret: 'FAKE_CLIENT_SECRET', refresh_token: 'FAKE_REFRESH_TOKEN' } },
       entities: {
         moves: {
           endpoint: '/stock',
@@ -1351,14 +1351,20 @@ async function importSection() {
     ok(stockAgain.ok && stockAgain.unchanged === 9 && stockAgain.created === 0 && stockAgain.tokenRefreshes === 0, `the saved access token works on the next run; the opening rows are not added twice (${brief(stockAgain)})`)
 
     // Example configs: --init copies one; all of them pass the config check.
-    const inits = ['amocrm', 'bitrix24', 'moysklad', 'pyrus', 'yclients'].map((s) => icli('import', '--init', s))
-    const initOut = out(inits[0])
+    const EXAMPLES = ['acuity', 'hubspot', 'pipedrive', 'zendesk', 'zoho-inventory']
+    const inits = EXAMPLES.map((s) => icli('import', '--init', s))
+    const initOut = out(inits[1])
+    const zohoOut = out(inits[4])
     const exCheck = JSON.parse(icli('check').stdout)
-    ok(inits.every((r) => r.status === 0) && initOut.created === 'imports/amocrm.json' && initOut.env.some((e) => e.startsWith('AMOCRM_REFRESH_TOKEN=')) && exCheck.errors.filter((e) => e.check === 'imports').length === 0, `import --init copies the five example configs and check finds nothing wrong in them (${JSON.stringify(exCheck.errors.filter((e) => e.check === 'imports')).slice(0, 600)})`)
-    const twice = icli('import', '--init', 'amocrm')
+    ok(inits.every((r) => r.status === 0) && initOut.created === 'imports/hubspot.json' && initOut.env.some((e) => e.startsWith('HUBSPOT_REFRESH_TOKEN=')) && zohoOut.env.some((e) => e.startsWith('ZOHO_ORG_ID=')) && zohoOut.env.some((e) => e.startsWith('ZOHO_DC=')) && exCheck.errors.filter((e) => e.check === 'imports').length === 0, `import --init copies the five example configs, lists their .env names (placeholders in endpoints too), and check finds nothing wrong in them (${JSON.stringify(exCheck.errors.filter((e) => e.check === 'imports')).slice(0, 600)})`)
+    const twice = icli('import', '--init', 'hubspot')
     const unknown = icli('import', '--init', 'nosuch')
-    ok(twice.status === 1 && twice.stderr.includes('already exists') && unknown.status === 1 && unknown.stderr.includes('bitrix24'), 'import --init never overwrites a config and lists the examples for an unknown service')
-    for (const s of ['amocrm', 'bitrix24', 'moysklad', 'pyrus', 'yclients']) rmSync(join(iapp, 'imports', `${s}.json`))
+    ok(twice.status === 1 && twice.stderr.includes('already exists') && unknown.status === 1 && unknown.stderr.includes('pipedrive') && unknown.stderr.includes('zoho-inventory'), 'import --init never overwrites a config and lists the examples for an unknown service')
+    for (const s of EXAMPLES) rmSync(join(iapp, 'imports', `${s}.json`))
+    writeFileSync(join(iapp, 'imports', 'scheme.json'), JSON.stringify({ baseUrl: 'https://api.example.com', auth: { type: 'oauth2', tokenUrl: 'https://api.example.com/token', scheme: 'Zoho oauth', bodyEnv: { refresh_token: 'X_REFRESH' } }, entities: { notes: { endpoint: '/notes', id: 'id', fields: { body: 'text' } } } }, null, 2))
+    const badScheme = JSON.parse(icli('check').stdout)
+    rmSync(join(iapp, 'imports', 'scheme.json'))
+    ok(badScheme.errors.some((e) => e.check === 'imports' && e.message.includes('auth.scheme')), `check: an auth.scheme that is not one word is an error (${JSON.stringify(badScheme.errors.filter((e) => e.check === 'imports')).slice(0, 300)})`)
 
     // Guard: credentials never in an import config.
     writeFileSync(join(iapp, 'imports', 'leaky.json'), JSON.stringify({ baseUrl: 'https://api.example.com', auth: { type: 'bearer', token: 'abc123def456' }, headers: { 'X-Api-Key': 'k-123' }, entities: { contacts: { endpoint: '/people', id: 'id', fields: { name: 'name' } } } }, null, 2))
