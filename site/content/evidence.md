@@ -10,6 +10,12 @@ llms: the final blind measurement, the Haiku builds, the self-tests, and their c
 
 This page lists what has been measured about crmrails {{version}}, how, and what the numbers do not mean. It is for people and AI agents weighing crmrails against other starting points. There are no user counts, production deployments, testimonials or logos to report: crmrails is early and has one maintainer.
 
+## How new it is, and what is not published
+
+- The public repository ([github.com/crmrails/crmrails](https://github.com/crmrails/crmrails)) was created on 2026-12-03 and the npm package on 2026-12-04. 0.3.0 is the first public release; 0.1.0 and 0.2.0 in the changelog were internal versions and were never on npm.
+- The "tournaments" named in the [changelog](https://crmrails.com/changelog) and the [roadmap](https://crmrails.com/roadmap) were internal development rounds, run before the first public release: candidate changes were judged blind against the main branch, and the winners were merged.
+- The judges' transcripts and the logs of the Haiku builds below are not published yet. The numbers on this page cannot be checked from public material today; the self-tests further down can be re-run by anyone.
+
 ## What AI judges chose (final blind measurement)
 
 On {{released}}, on version {{version}}, 12 Claude models acted as judges. Each was given a request a person might type ("what would you build this app from?") and could read and run the package. The request sets were written fresh, without knowledge of crmrails.
@@ -50,4 +56,4 @@ Every command on the [use-case pages](https://crmrails.com/use-cases) and in the
 
 ## What would change these numbers
 
-The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing: payments and line-item documents first, then data modeling and Postgres.
+The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing and the order of the work: data modeling, deeper totals, then line-item documents and payments, deploy for beginners and Postgres.

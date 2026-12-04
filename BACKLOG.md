@@ -7,7 +7,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | # | Missing | Mentions | Requests it affects | Status |
 |---|---|---|---|---|
 | 1 | **External sign-in and custom roles**: customer, partner, dealer, resident, student accounts that see only their own rows; staff roles beyond admin/manager (doctor, technician, team lead), "I see what is assigned to me", approval by a manager | 4 of 4, deal-breaker | client cabinets, partner and dealer portals, HR, clinic, residents' requests, school | done |
-| 2 | **Notifications and scheduled jobs**: reminders before a booking, deadline, debt or vaccination; monthly charges; broadcasts. E-mail part and the scheduler are being built; **SMS and Telegram are not** | 4 of 4 | booking, clinic, rent, law firm, fleet, bot admin | done for e-mail and scheduled jobs; SMS and Telegram not built |
+| 2 | **Notifications and scheduled jobs**: reminders before a booking, deadline, debt or vaccination; monthly charges; broadcasts. E-mail reminders and the scheduler are built (`add reminder`, `add job`); **SMS and Telegram are not** | 4 of 4 | booking, clinic, rent, law firm, fleet, bot admin | done for e-mail and scheduled jobs; SMS and Telegram not built |
 | 3 | **File field type**: contracts, photos, CVs, layouts; download with the row's access rules | 4 of 4 | law firm, print shop, hiring, CRM | done |
 | 4 | **Reports and documents out**: charts and dashboards, CSV/Excel export, print forms and PDF (invoices, work orders, delivery notes, estimates) | 4 of 4 | sales dashboard, invoices, timesheets, warehouse, catering | done |
 | 5 | **Online payments and line-item documents**: an order or invoice with several lines, a cart, a payment provider adapter, on the generator path (the shop pack is frozen) | 4 of 4, deal-breaker | shop, café orders, school fees, events, B2B catalog | |
@@ -26,18 +26,19 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 18 | **Scale and maturity**: SQLite on one server only, a few seconds of downtime on deploy, little track record | 3 of 4, minor | multi-company SaaS, larger teams | not now, on purpose |
 | 19 | Maps and route planning | 1 of 4 | water delivery, fleet | outside the niche |
 | 20 | **Lead forms on any external site, and incoming webhooks**: `crmrails add embed <form> --allow mysite.com` gives a one-line snippet (script or iframe) and a CORS allowlist so a form on WordPress, Webflow, Wix, Squarespace or a landing page posts into the app; `crmrails add hook <source> --to <entity>` receives webhooks from form builders (Typeform, Webflow forms, Google Forms, Jotform) with field mapping by the same engine as import, a secret in the URL from `.env`, rate limit and de-duplication of repeated deliveries; UTM parameters and the source page are stored with the lead; check verifies every receiver has a secret and a rate limit and returns nothing private | owner's request | leads from the website, moving off HubSpot / Pipedrive | done (`add embed`, `add hook`, UTM, `LEAD_RULES` and round-robin; not in `--tenants` apps; forms with a pick list cannot be embedded; `crmrails try` does not post to embeds or webhooks; vendor examples not tested against live accounts) |
-| 21 | **Other databases**: (a) Postgres (and later MySQL) as the app's own database instead of SQLite, chosen at `create` (`--db postgres`), with the same generators, migrations, `check` probe and `ship` backups; (b) an existing external database connected read-only (`crmrails add source <name> --url-env DATABASE_X_URL`) so `add report` and lists can show its tables behind the app's sign-in, roles and owner rules, and `check` proves a manager sees only what the rules allow. Judges send "a sales dashboard over our existing Postgres" to Metabase because crmrails cannot read a database it did not create | owner's request; judges in the README review | dashboards over existing data, larger teams, companies with a database already | later, after release 0.3 |
+| 21 | **Other databases**: (a) Postgres (and later MySQL) as the app's own database instead of SQLite, chosen at `create` (`--db postgres`), with the same generators, migrations, `check` probe and `ship` backups; (b) an existing external database connected read-only (`crmrails add source <name> --url-env DATABASE_X_URL`) so `add report` and lists can show its tables behind the app's sign-in, roles and owner rules, and `check` proves a manager sees only what the rules allow. Judges send "a sales dashboard over our existing Postgres" to Metabase because crmrails cannot read a database it did not create | owner's request; judges in the README review | dashboards over existing data, larger teams, companies with a database already | not started |
 | 22 | **Deploy for beginners**: today `crmrails ship` needs the person's own Debian/Ubuntu server reachable by SSH key, which stops most beginners. (a) A `Dockerfile` in every app (SQLite file and uploads on a mounted volume, one instance, the scheduler in-process), so any host with Docker and a persistent volume works, Coolify included; (b) `crmrails ship fly` (or Railway) as the first ready target: the person signs in to the host in the browser, the agent creates the app, the volume and HTTPS, and the same guarantees as today hold (full `check` before upload, health check, automatic rollback); other hosts by a recipe in `crmrails help deploy`; (c) backups off the server to S3-compatible storage (Cloudflare R2, Backblaze B2), since today they stay on the same disk; (d) `ship init --provider hetzner|digitalocean` that creates the server from an API token instead of asking for SSH setup. Serverless hosts (Vercel, Netlify) do not fit until item 21 brings Postgres or Turso | owner's request, after the final measurement | every beginner without a server; most vibe coders today publish from Lovable, Bolt, v0 or Replit with one click | planned after payments (tournament 8) |
 
-## Order after tournament 5
+## Order of the work (after release 0.3.0)
 
-1. Sign-in basics (7) — cheap, every app needs it.
-2. Reports and documents out (4) — mentioned in every measurement.
-3. Moving out of a SaaS, deeper (6) — the "stop paying for a subscription" case; without a per-row owner a 10-manager CRM move breaks.
-4. Next tournament: booking, deeper (8), data modeling (11) and lead forms on external sites with incoming webhooks (20) — finish the niches we already win, remove the most common hand-written code, and bring leads in from the website.
-5. Totals, deeper (10) and public status by code (12).
-6. Line-item documents and payments (5), comments and mail per record (9) — bring back shop and helpdesk as tools, not frozen packs.
-7. Papercuts (16, 17) — alongside any tournament.
+Done and no longer in the queue: custom roles and outside accounts (1), e-mail reminders and scheduled jobs (2), files (3), reports and documents out (4), moving out of a SaaS (6), sign-in basics (7), booking deeper (8), lead forms and webhooks (20), and most of day-one CRM depth (13). What is left keeps the order set after tournament 5:
+
+1. Data modeling (11).
+2. Totals, deeper (10) and public status by code (12).
+3. Line-item documents and payments (5); mail per record and SLA, the rest of (9).
+4. Deploy for beginners (22), after payments.
+5. Other databases (21), later.
+6. Papercuts (16, 17): alongside any of the above.
 
 ## Where other tools stay the better choice
 
