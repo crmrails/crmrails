@@ -18,7 +18,7 @@ const REPO = 'https://github.com/crmrails/crmrails'
 const NPM = 'https://www.npmjs.com/package/crmrails'
 
 // Self-tests: the number of ✓ lines `node scripts/smoke.mjs` printed on this version (about 10 minutes to run).
-const SELF_TESTS = 736
+const SELF_TESTS = 829
 const SELF_TESTS_ON = '2026-12-04'
 
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')

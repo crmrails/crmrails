@@ -10,7 +10,7 @@ const CAPS = [
   ['y', 'Reports, CSV/Excel export, print forms', 'Sums and counts by field or period with a chart; every list exports CSV and Excel; one record as a page for paper or PDF.', '/docs/recipes/reports'],
   ['y', 'Imports from files and SaaS APIs', 'CSV, XLSX, JSON or a REST API described in JSON. Configs for HubSpot, Pipedrive, Acuity, Zoho Inventory, Zendesk are untested against live accounts.', '/docs/recipes/import'],
   ['y', 'Several companies in one app', 'With limits: `--tenants` refuses booking, outside accounts, embeds and webhooks; no organization switcher, no billing.', '/docs/recipes/tenants'],
-  ['n', 'Online payments, carts, invoices with lines', 'Not in this version. `add payments` (Stripe Checkout or manual, pay links, class packs, monthly charges) is merged for the next release; carts and invoices with lines are not built.', '/docs/recipes/payments'],
+  ['y', 'Taking payments for rows', '`add payments`: Stripe Checkout or manual (bank transfer, cash), pay links, class packs, monthly charges; paid only from a verified webhook. Carts and invoices with several lines are not built.', '/docs/recipes/payments'],
   ['n', 'SMS, Telegram or push', 'Not built: reminders and jobs send e-mail only.', '/docs/when-to-use#not-built'],
   ['n', 'Postgres, MySQL, or an existing database', 'Not built: each app has its own SQLite database on one server. Planned (backlog item 21).', '/docs/when-to-use#not-built'],
   ['w', 'Regulated health or financial data', 'Access rules are probed, but there are no compliance features (no HIPAA or GDPR tooling, no field encryption, no signed agreements). Get advice first.', '/use-cases/clinic-booking'],
@@ -199,7 +199,7 @@ Version ${c.VERSION}, ${c.RELEASED}. The judges were 12 Claude models that could
 
 ## Not built yet, and next
 
-Not built: online payments, carts and line-item orders; helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: payments as a tool (merged for the next release), deploy for beginners, other databases. The full list: [Roadmap](${c.ORIGIN}/roadmap).
+Not built: carts and line-item orders (paying for one row is built: \`add payments\`); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, deploy for beginners, data modeling. The full list: [Roadmap](${c.ORIGIN}/roadmap).
 
 ## FAQ
 
@@ -316,7 +316,7 @@ ${STATS(c).map(([b, s]) => `<div class="stat"><b>${esc(b)}</b><span>${esc(s)}</s
 
 <section class="s" id="not-built-yet-and-next"><div class="wrap">
 <h2>Not built yet, and next</h2>
-<p>Not built: online payments, carts and line-item orders; helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: payments as a tool (merged for the next release), deploy for beginners, other databases. The full list: <a href="/roadmap">Roadmap</a>.</p>
+<p>Not built: carts and line-item orders (paying for one row is built: <code>add payments</code>); helpdesk e-mail threads; SMS, Telegram or push; e-mail sync and telephony; any database but the app's own SQLite; many-to-many links; deploy targets other than your own Debian or Ubuntu server. Next: PostgreSQL as an option, deploy for beginners, data modeling. The full list: <a href="/roadmap">Roadmap</a>.</p>
 </div></section>
 
 <section class="s band faq" id="faq"><div class="wrap narrow">
