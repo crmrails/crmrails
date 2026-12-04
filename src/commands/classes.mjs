@@ -456,7 +456,7 @@ import { db, uniqueViolation } from '../db/client'
 import { ${schema.join(', ')} } from '../db/schema'
 import { t } from '../i18n'
 import type { SessionUser } from './_guard'
-import { sendMail } from './_mail'
+import { notify } from './_notify'
 import { notFound } from './_owned'
 import { appLink, hashToken, newToken } from './_signin'
 import { addDays, localDate, localTime${N.repeat ? ', weekday, zonedTime' : ', zonedTime'} } from './_zone'
@@ -710,18 +710,18 @@ export async function byLink(token: string) {
 
 const whenOf = (row: Row) => \`\${row.title}, \${localDate(row.startsAt)} \${localTime(row.startsAt)}\`
 
-/** The confirmation through the outbox (app/api/_mail.ts): the place or the waitlist, and the cancel link when there is one. */
+/** The confirmation by notify() (e-mail, or the client's channel): the place or the waitlist, and the cancel link when there is one. */
 export async function sendConfirmation(place: Place, row: Row, link: string | null) {
   if (!place.email) return
   const subject = place.status === 'waitlist' ? t('On the waitlist: {what}', { what: whenOf(row) }) : t('Your place: {what}', { what: whenOf(row) })
-  await sendMail({ to: place.email, subject, text: [subject, link ? t('To cancel, open this link: {link}', { link }) : ''].filter(Boolean).join('\\n\\n') })
+  await notify(place.email, { kind: 'booking', subject, text: [subject, link ? t('To cancel, open this link: {link}', { link }) : ''].filter(Boolean).join('\\n\\n') })
 }
 
 /** Someone moved up from the waitlist: they have a place now. */
 async function sendMovedUp(place: Place, row: Row) {
   if (!place.email) return
   const subject = t('A place opened: you are in {what}', { what: whenOf(row) })
-  await sendMail({ to: place.email, subject, text: subject })
+  await notify(place.email, { kind: 'booking', subject, text: subject })
 }
 `)
   if (N.repeat) {
@@ -1212,11 +1212,12 @@ import { expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { ${['mailOutbox', C, E, ...(tableTeacher ? [T.table] : []), ...(acc ? [`${acc.k}Accounts`, `${acc.k}Sessions`, acc.record] : [])].join(', ')} } from '../db/schema'
-import { addDays, localDate } from '../api/_zone'
+import { addDays, localDate, zonedTime } from '../api/_zone'
 ${acc ? `import { api } from '../api'\nimport { COOKIE } from '../api/_${acc.k}'\n` : ''}import { anon, as${tableTeacher || acc ? ', seed' : ''} } from './harness'
 
 const later = (days: number) => addDays(localDate(new Date()), days)
-const inDays = (days: number, hour = 18) => new Date(Date.now() + days * 86400_000 + (hour - 12) * 3600_000).toISOString()
+// A moment on the local day later(days) (APP_TZ), so the class is on that day whatever the time of the test run.
+const inDays = (days: number, hour = 18) => zonedTime(later(days), hour * 60).toISOString()
 let people = 0
 const person = (name = 'Person') => {
   people++

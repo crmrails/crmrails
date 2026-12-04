@@ -58,7 +58,7 @@ The probe called all 50 routes without a session, as another manager and as a vi
 
 ## Not generated
 
-Write by hand in `app/api/_appointments.ts`, or pick Acuity Scheduling or Calendly: a cancellation cut-off (only a booking that has already started is refused), an e-mail to the stylist about a new booking (only the client gets one), buffers between visits, prepayment or prices on the public page (`add payments` takes money for rows of tables made by `add entity`, and refuses the bookings table), SMS reminders. "Anyone free" takes the first free stylist in id order, not the least busy. Moving off Acuity Scheduling: `bunx crmrails import --init acuity` (untested against a live account; there is no Calendly config).
+Write by hand in `app/api/_appointments.ts`, or pick Acuity Scheduling or Calendly: a cancellation cut-off (only a booking that has already started is refused), an e-mail to the stylist about a new booking (only the client gets one), buffers between visits, prepayment or prices on the public page (`add payments` takes money for rows of tables made by `add entity`, and refuses the bookings table), SMS reminders to clients who have no account (`add notifications` sends Telegram or SMS to staff and to client accounts that chose them and confirmed their number). "Anyone free" takes the first free stylist in id order, not the least busy. Moving off Acuity Scheduling: `bunx crmrails import --init acuity` (untested against a live account; there is no Calendly config).
 
 Variants from the same generator: seats per slot (`--capacity 20`, a tour), whole-day rentals (`--multi-day`), a single resource without services. See the [booking recipe](https://crmrails.com/docs/recipes/booking).
 

@@ -65,7 +65,7 @@ Each row was produced on a real app on {{released}} (the outputs are on [Trouble
 | writes an "overdue" or "due this week" list by hand and drops the owner filter | `check` plants rows dated yesterday, last month, tomorrow and next month and calls the route as another manager; `add view` writes the list without the risk |
 | runs `add payments <table> --for <kind>` before the accounts see that table | the generator refuses: `--for member: member accounts do not see packs, so they could not see what they pay; give them --sees packs (crmrails add accounts) or pay by --for owner` |
 | assumes a class place spends a credit from a paid pack | nothing automatic: places and packs are separate until the agent calls `take<Singular>Credit(tx, …)` in the place's save (`crmrails help classes`) and tests it |
-| works around a missing feature (carts, SMS) with ad-hoc code | nothing automatic: the agent should tell the person; the limits are on [When to use](https://crmrails.com/docs/when-to-use) |
+| works around a missing feature (carts, browser push) with ad-hoc code | nothing automatic: the agent should tell the person; the limits are on [When to use](https://crmrails.com/docs/when-to-use) |
 
 `check` is a probe, not a proof: a leak of numbers only (an id or amount without a text column), public POST routes other than webhooks and routes written directly in `server.ts` are not caught.
 

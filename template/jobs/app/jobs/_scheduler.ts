@@ -9,12 +9,15 @@
 import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { jobRuns, remindersSent } from '../db/schema'
-import { sendMail, type Mail } from '../api/_mail'
+import type { Mail } from '../api/_mail'
+import { notify } from '../api/_notify'
 import { addDays, localDate, localTime, weekday, zonedTime } from '../api/_zone'
 
 export type Reminder = {
   /** Kept in reminders_sent with the row id and the date; renaming a reminder sends again the ones still pending. */
   name: string
+  /** What it is about for notify() (app/api/_notify.ts): people may pick a channel per kind. Default 'reminder'. */
+  kind?: string
   /** Rows whose reminder time has come, with the message to send (null when the row has no address to send to). */
   due: (now: Date) => Promise<{ rowId: number; dueAt: Date; mail: Mail | null }[]>
 }
@@ -109,7 +112,10 @@ export async function runJobs(list: Job[], now = new Date()): Promise<number> {
   return ran
 }
 
-/** Send every reminder that is due and not sent yet: the claim and the outbox row are written in one transaction. */
+/**
+ * Send every reminder that is due and not sent yet: the claim and the outbox row are written in one transaction.
+ * mail.to is an address; notify() sends it the way that person chose (e-mail unless crmrails add notifications is in).
+ */
 export async function sendReminders(list: Reminder[], now = new Date()): Promise<number> {
   let sent = 0
   for (const reminder of list) {
@@ -119,8 +125,8 @@ export async function sendReminders(list: Reminder[], now = new Date()): Promise
       await db.transaction(async (tx) => {
         const [claimed] = await tx.insert(remindersSent).values({ reminder: reminder.name, rowId: item.rowId, dueAt: item.dueAt, sentAt: now }).onConflictDoNothing().returning({ id: remindersSent.id })
         if (!claimed) return
-        const row = await sendMail(mail)
-        await tx.update(remindersSent).set({ mailId: row.id }).where(eq(remindersSent.id, claimed.id))
+        const row = await notify(mail.to, { kind: reminder.kind ?? 'reminder', ...mail })
+        if (row) await tx.update(remindersSent).set({ mailId: row.id }).where(eq(remindersSent.id, claimed.id))
         sent++
       })
     }

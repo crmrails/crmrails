@@ -106,4 +106,4 @@ Every command on the [use-case pages](https://crmrails.com/use-cases) and in the
 
 ## What would change these numbers
 
-The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing and the order of the work. PostgreSQL as an option and a default theme are {{since: 0.5.0}}, deploy for beginners {{since: 0.6.0}}. The reasons judges gave on 0.6.0 for choosing something else inside crmrails' area (invoices with lines and tax, more interface languages, mobile and field work, SaaS on organizations) are items on it; Telegram and SMS notifications are in progress.
+The [roadmap](https://crmrails.com/roadmap) lists what judges named as missing and the order of the work. PostgreSQL as an option and a default theme are {{since: 0.5.0}}, deploy for beginners {{since: 0.6.0}}. The reasons judges gave on 0.6.0 for choosing something else inside crmrails' area (invoices with lines and tax, more interface languages, mobile and field work, SaaS on organizations) are items on it; Telegram and SMS notifications are {{since: 0.7.0}}, and check 2.0 is next.

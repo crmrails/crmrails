@@ -1,7 +1,7 @@
 // Leads from public forms, forms on other sites and webhooks (recipe: bunx crmrails help leads).
 //   const owner = await assignLead({ entity: 'contacts', ownerColumn: contacts.ownerId, values: data, source, mode: assignMode(process.env.FORM_ASSIGN, 'first-admin') })
 //   await recordSource('contacts', row.id, 'form:contact-us', source, tx?)   — UTM, referrer and page, shown on the record's page
-//   await notifyOwner(owner, `New contact: ${row.name}`, `/contacts/${row.id}`, source)   — an e-mail through _mail.ts
+//   await notifyOwner(owner, `New contact: ${row.name}`, `/contacts/${row.id}`, source)   — by notify() (_notify.ts), kind 'assignment'
 // LEAD_RULES go first: the first rule whose `when` matches gives the lead to that person; otherwise the mode decides
 // (round-robin: the manager with the fewest rows of this table). LEAD_NOTIFY=off in .env stops the e-mails.
 import { eq } from 'drizzle-orm'
@@ -11,8 +11,7 @@ import { db, type Tx } from '../db/client'
 import { leadSources, users } from '../db/schema'
 import { pickAssignee, type AssignMode } from './_assign'
 import type { SessionUser } from './_guard'
-import { sendMail } from './_mail'
-import { appLink } from './_signin'
+import { notify } from './_notify'
 
 const short = z.string().trim().max(300).optional()
 const long = z.string().trim().max(2000).optional()
@@ -92,11 +91,11 @@ export async function recordSource(entity: string, rowId: number, via: string, s
     })
 }
 
-/** An e-mail to the person who got the lead, with a link to the record and where it came from. */
+/** A message to the person who got the lead (e-mail, or the channel they chose for assignments): the record and where it came from. */
 export async function notifyOwner(owner: SessionUser, subject: string, path: string, source: LeadSource = {}) {
   if (process.env.LEAD_NOTIFY === 'off') return
   const from = LEAD_SOURCE_KEYS.filter((k) => source[k]).map((k) => `${k}: ${source[k]}`)
-  await sendMail({ to: owner.email, subject, text: [subject, ...from, '', appLink(path)].join('\n') })
+  await notify(owner, { kind: 'assignment', subject, text: [subject, ...from].join('\n'), link: path })
 }
 
 /**

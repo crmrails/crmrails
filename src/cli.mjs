@@ -20,12 +20,13 @@ import { addTenants } from './commands/tenants.mjs'
 import { addRole } from './commands/role.mjs'
 import { addAccounts } from './commands/accounts.mjs'
 import { addPayments } from './commands/payments.mjs'
+import { addNotifications } from './commands/notifications.mjs'
 import { addJob, addReminder } from './commands/jobs.mjs'
 import { addBulk, addCalendar, addComments, addTasks, addViews } from './commands/crm.mjs'
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureDeployFiles, ensureTheme } from './lib/upgrade.mjs'
+import { ensureDeployFiles, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
 import { findRoot } from './lib/project.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { codeState, convertChanged } from './lib/dialect.mjs'
@@ -90,8 +91,12 @@ Usage:
                                      paying for rows with any provider (Stripe and manual ready): a payments ledger, a Pay button and
                                      a pay link, class packs as credits, monthly charges, accounts pay their own; paid only by a verified
                                      webhook (crmrails help payments)
+  crmrails add notifications --channels telegram,sms
+                                     notify() beyond e-mail: each person (staff and outside accounts) picks e-mail, Telegram or SMS
+                                     per kind; one outbox for every channel with retries, an Outbox page for admins; SMS only to a
+                                     confirmed number, with daily limits and STOP (crmrails help notifications)
   crmrails add reminder <table>.<date field> --before 1d|--after 1d --to owner|<email field>|<link field> [--when f=v[,v]] [--at 09:00]
-                                     an e-mail through the outbox, once per row and date, sent by the scheduler in the app (APP_TZ);
+                                     a message by notify() (e-mail, or the person's channel), once per row and date, sent by the scheduler in the app (APP_TZ);
                                      --after: once the date has passed, if --when still holds (overdue returns, unpaid fees)
   crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
                                      recurring work (monthly charges, clean-ups) run once per scheduled moment, with a test
@@ -187,6 +192,8 @@ const commands = {
                     ? addAccounts(rest.slice(rest.indexOf('accounts') + 1))
                     : args[0] === 'payments'
                     ? addPayments(rest.slice(rest.indexOf('payments') + 1))
+                    : args[0] === 'notifications'
+                    ? addNotifications(rest.slice(rest.indexOf('notifications') + 1))
                     : args[0] === 'reminder'
                       ? addReminder(rest.slice(rest.indexOf('reminder') + 1))
                       : args[0] === 'job'
@@ -228,6 +235,8 @@ function upgradeTheme() {
   if (changed.length) console.log(`theme added to this app (crmrails ${VERSION}): ${changed.join('; ')}`)
   const deploy = ensureDeployFiles(root)
   if (deploy.length) console.log(`deploy files added to this app (crmrails ${VERSION}): ${deploy.join(', ')}`)
+  const notify = ensureNotify(root)
+  if (notify.length) console.log(`added to this app (crmrails ${VERSION}): ${notify.join(', ')} (notify(): reminders, bookings and assignments go through it)`)
 }
 
 /** crmrails help <topic>: a recipe printed when the agent needs it, instead of always sitting in AGENTS.md. */

@@ -18,6 +18,16 @@ export function ensureTemplateFiles(root, rels) {
   return added
 }
 
+/**
+ * app/api/_notify.ts (notify(): e-mail only until crmrails add notifications) for apps made before 0.7, which generators
+ * now call for reminders, bookings and assignments. Only where its own imports (_mail.ts, _signin.ts) exist.
+ */
+export function ensureNotify(root) {
+  const api = join(root, 'app', 'api')
+  if (!existsSync(join(api, '_mail.ts')) || !existsSync(join(api, '_signin.ts'))) return []
+  return ensureTemplateFiles(root, ['app/api/_notify.ts'])
+}
+
 /** The end of a template file from the line that starts `head` on. */
 function tail(rel, head) {
   const text = readFileSync(join(TEMPLATE_DIR, rel), 'utf8')

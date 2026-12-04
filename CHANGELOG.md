@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.0 — unreleased
+
+### Notifications beyond e-mail (backlog item 25 (a)-(c))
+
+- Every app has `notify(person, { kind, subject, text, link })` in `app/api/_notify.ts`. The person is a user, an outside account (`{ account: 'client', id }`) or an e-mail address; `kind` says what it is about (reminder, booking, assignment). Without `add notifications` it sends e-mail through `sendMail`, as before. Reminders (`add reminder`, `add tasks --remind`), booking and class confirmations, form leads to their owner and a new notice to the assignee of a task someone else gave them go through it. Sign-in links (invites, password resets, account invites) stay e-mail through `sendMail`. Older apps get `_notify.ts` with their next `add`.
+- `crmrails add notifications --channels telegram,sms` (again with another channel adds only that one; unknown channels and a hand-changed `_mail.ts`, `mail.ts` or `_notify.ts` are refused before anything is written):
+  - One outbox for every channel: `mail_outbox` gets `channel`, `kind` and `next_at`. Stored first, delivered after the response with one fetch, a row claimed before it is sent, failures tried again 1, 2, 4 and 8 minutes later (5 tries; `OUTBOX_BACKOFF_MS`), at start, on the next message and once a minute; a blocked bot or an opted-out number is not tried again. In tests and without a provider nothing leaves the machine (`logged`). An Outbox page for admins (`/#/outbox`) shows every row, the failures with the provider's answer and "Send again", never the text.
+  - "Where to notify me" (`/#/account/notifications`, linked from My account; `/#/<kind>/notifications` in every account cabinet): a channel per kind; e-mail is the fallback whenever the chosen channel does not work for that person now. An address of a user or an account reaches them their way, so a booking confirmation for a client account's e-mail goes to its Telegram or SMS when the client chose it.
+  - Telegram: "Connect Telegram" opens `t.me/<bot>?start=<code>` (one use, 15 minutes, only its hash stored); the bot's webhook (`POST /api/telegram/webhook/<secret>` and the `X-Telegram-Bot-Api-Secret-Token` header, else 404) binds the chat on `/start <code>` and unbinds it on `/stop`; a 403 from the Bot API disconnects the chat. `bun app/api/_telegram.ts` registers the webhook.
+  - SMS through Twilio (`app/api/_sms.ts`; another provider is one entry in `PROVIDERS`, the recipe has Vonage): only to a number confirmed by a code (10 minutes, 5 tries, 5 codes a day), at most `SMS_DAILY_PER_PERSON` (10) per number and `SMS_DAILY_MAX` (200) per app in 24 hours, then e-mail with a `limited` row in the outbox; STOP and START through a signed Twilio webhook, and Twilio's opted-out error, stop and allow SMS to a number. `crmrails help notifications` notes the cost per SMS part.
+- New guards (`check: "notifications"`), each broken on purpose in the smoke test: no GET route shows the outbox to a manager, an account or a visitor; while manager B or account B calls routes, no message reaches an account of manager A's records; the Telegram webhook refuses a wrong path and a wrong or missing secret header; a connect code asked for by B with A's id in the body binds B only, once, and not after it expired; the phone-code route and `notify()` stop at the per-number limit, `notify()` at the per-app limit. A fresh app's `check` is as fast as before (the probe runs only with `add notifications`).
+- `crmrails help notifications`; AGENTS.md names `notify` and the recipe (a fresh app's AGENTS.md is 6483 bytes).
+- Smoke: new section `notifications` with a fake Bot API and a fake Twilio (`scripts/fake-notify.mjs`): connect, channel choice, e-mail fallback, retry with backoff, a blocked bot, the SMS limit, STOP, the Outbox page, a client account's booking confirmation by Telegram.
+- Not run against the real services: the Telegram Bot API (sendMessage, setWebhook and the secret header as Telegram sends them) and Twilio (sending, error codes, the signature of incoming messages as Twilio computes it behind a proxy). Not built: browser push, WhatsApp, incoming replies landing on a record, notifications in `--tenants` apps, re-sending by e-mail a Telegram or SMS message that failed.
+
+### Fixes
+
+- The tests `add classes` writes created their class at now + N days + 6 hours, which after 18:00 UTC fell on the next day, so the race test failed in the evening (US afternoon); the class is now at 18:00 local time (APP_TZ) on that day. Existing apps keep their test file.
+
 ## 0.6.0 — 2026-12-04
 
 ### Deploy for beginners (backlog item 22)

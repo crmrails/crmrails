@@ -959,7 +959,7 @@ export async function addComments(argv, { root = findRoot(), snapshot = true, mi
 
 // ---------------------------------------------------------------------------- add tasks
 
-const TASKS_RU = ['Tasks', 'Task', 'task', 'Title', 'Due', 'Notes', 'open', 'done', 'My tasks', 'Overdue', 'Due today', 'Nothing due', 'Done', 'New task', 'Assignee', 'Me', 'user']
+const TASKS_RU = ['Tasks', 'Task', 'task', 'Title', 'Due', 'Notes', 'open', 'done', 'My tasks', 'Overdue', 'Due today', 'Nothing due', 'Done', 'New task', 'Assignee', 'Me', 'user', 'A task for you: {title}', '{who} gave you a task: {title}, due {due}']
 
 function myTasksPage(on, config) {
   const L = []
@@ -1135,6 +1135,33 @@ function tasksTest(on) {
   return L.join('\n') + '\n'
 }
 
+/**
+ * The assignee hears about a task someone else gave them (notify(): e-mail, or the channel they chose for assignments):
+ * in POST and PATCH of app/api/tasks.ts, when they still read as add entity wrote them; else a line saying what to add.
+ */
+function notifyAssignee(root, out) {
+  const rel = 'app/api/tasks.ts'
+  let text = read(root, rel, '')
+  const send = (pad, cond) => [
+    `${pad}// The assignee hears about it (notify(): e-mail, or the channel they chose for assignments), unless they did it themselves.`,
+    `${pad}if (${cond}) {`,
+    `${pad}  const subject = t('A task for you: {title}', { title: row.title })`,
+    `${pad}  await notify({ userId: row.ownerId }, { kind: 'assignment', subject, text: t('{who} gave you a task: {title}, due {due}', { who: user.name, title: row.title, due: row.due.toISOString().slice(0, 16).replace('T', ' ') }), link: \`/tasks/\${row.id}\` })`,
+    `${pad}}`,
+  ]
+  const created = "    await logActivity(user, 'task', row.id, 'created', String(row.title ?? '#' + row.id))\n"
+  const updated = "    await logActivity(user, 'task', row.id, 'updated', String(row.title ?? '#' + row.id) + changesOf(before, row))\n"
+  if (!text.includes(created) || !text.includes(updated) || !text.includes("import { t } from '../i18n'\n")) {
+    out.push(`  by hand: in POST and PATCH of ${rel}, await notify({ userId: row.ownerId }, { kind: 'assignment', subject, text, link: \`/tasks/\${row.id}\` }) when the assignee is someone else (app/api/_notify.ts)`)
+    return
+  }
+  text = text.replace(created, created + send('    ', 'row.ownerId !== user.id').join('\n') + '\n')
+  text = text.replace(updated, updated + send('    ', 'row.ownerId !== before.ownerId && row.ownerId !== user.id').join('\n') + '\n')
+  text = text.replace("import { t } from '../i18n'\n", "import { t } from '../i18n'\nimport { notify } from './_notify'\n")
+  writeFileSync(join(root, rel), text)
+  out.push(`  notify the assignee of a task someone else gave them (kind 'assignment'; app/api/_notify.ts)`)
+}
+
 export async function addTasks(argv, { root = findRoot(), snapshot = true, migrate = true, quiet = false, report = null } = {}) {
   const o = readArgs(argv, ['on', 'remind'], usage.tasks)
   if (o.args.length || !o.on) throw new Error(usage.tasks)
@@ -1157,6 +1184,7 @@ export async function addTasks(argv, { root = findRoot(), snapshot = true, migra
   const fields = ['title:text:required', 'due:datetime:required', 'status:status:open,done', ...on.map((x) => `${x.singular}:ref:${x.plural}`), 'notes:text']
   await addEntity(['tasks', ...fields, '--assign', '--external'], { root, snapshot: false, migrate: false, quiet: true, tabs: false })
   out.push(`added tasks (a task belongs to its assignee: managers see the tasks assigned to them, admins all; --assign: anyone on the team may be picked)`)
+  notifyAssignee(root, out)
   out.push(`  api    GET POST /api/tasks · GET PATCH DELETE /api/tasks/:id; the list takes ?ownerId= ?status=open|done ?dueFrom= ?dueTo= ${on.map((x) => `?${x.singular}Id=`).join(' ')}`)
   out.push(`  json   title* text, due* ISO time, ${on.map((x) => `${x.singular}Id id of ${x.plural}`).join(', ')}, notes text, ownerId the assignee (default whoever adds it); status open|done by PATCH`)
   write(root, 'app/ui/pages/MyTasks.tsx', myTasksPage(on, config))
@@ -1176,7 +1204,7 @@ export async function addTasks(argv, { root = findRoot(), snapshot = true, migra
   if (o.remind !== undefined) {
     const { addReminder } = await import('./jobs.mjs')
     await addReminder(['tasks.due', '--before', o.remind, '--to', 'owner', '--when', 'status=open'], { root, snapshot: false, migrate: false, quiet: true })
-    out.push(`  remind an e-mail to the assignee ${o.remind} before the due moment of an open task (app/jobs, crmrails help jobs)`)
+    out.push(`  remind a reminder to the assignee ${o.remind} before the due moment of an open task, by notify() (app/jobs, crmrails help jobs)`)
   }
   ensureRussian(root, TASKS_RU)
   const fresh = loadConfig(root)

@@ -63,7 +63,7 @@ process.env.DATABASE_PATH = ':memory:'
 if (pg) process.env.DATABASE_URL = 'pglite:memory'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; notifications?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -244,15 +244,41 @@ async function main() {
     process.env.PAYMENTS_PROVIDER = fakePay.provider.name
   }
 
+  // Notifications (crmrails add notifications): while manager B or account B calls a route, no message may go to a
+  // person of manager A's side (account A's e-mail, its Telegram chat or phone, planted below). Checked on every call.
+  const outboxWatch: { cookies: Set<string>; to: Set<string>; flagged: Set<string> } = { cookies: new Set(), to: new Set(), flagged: new Set() }
+  const outboxTop = async () => (schema.mailOutbox ? ((await db.select({ id: schema.mailOutbox.id }).from(schema.mailOutbox).orderBy(orm.desc(schema.mailOutbox.id)).limit(1))[0]?.id ?? 0) : 0)
   const call = async (router: Router, method: string, path: string, cookie?: string, json?: unknown) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (cookie) headers.cookie = cookie
+    const watched = !!cookie && method !== 'GET' && outboxWatch.cookies.has(cookie)
+    const top = watched ? await outboxTop() : 0
     try {
       const res = await router.request(path, { method, headers, body: method === 'GET' ? undefined : JSON.stringify(json ?? {}) }, env())
-      return { status: res.status, text: await res.text() }
+      const out = { status: res.status, text: await res.text() }
+      if (watched) await outboxLeak(router, method, path, top)
+      return out
     } catch (e) {
       return { status: 500, text: String(e) }
     }
+  }
+  /** A message manager B's (or account B's) call sent to a person of A's side: an error naming the route. */
+  async function outboxLeak(router: Router, method: string, path: string, top: number) {
+    const rows = await db.select().from(schema.mailOutbox).where(orm.gt(schema.mailOutbox.id, top))
+    const hit = rows.find((r: { to: string }) => outboxWatch.to.has(r.to))
+    if (!hit) return
+    const f = files.find((x) => x.routers.includes(router))
+    const route = f ? routesOf(f).find((r) => r.router === router && r.method === method && fill(r.path, 'x').split('/').length === path.split('/').length) : undefined
+    const key = `${f?.file} ${method} ${route?.path ?? path}`
+    if (outboxWatch.flagged.has(key)) return
+    outboxWatch.flagged.add(key)
+    errors.push({
+      check: 'notifications',
+      file: f?.file,
+      line: f && route ? lineOfRoute(f.text, method, route.path) : 1,
+      message: `${method} ${route?.shown ?? path} called by someone who may not see the record sent a ${hit.channel ?? 'email'} message to a person of another manager's record`,
+      fix: 'check the record with assertVisible (or mine() for accounts) before notify(); notify only people of rows the caller may see',
+    })
   }
 
   // ---- sessions: two managers, and two portal accounts when the portal pack is installed ----
@@ -539,6 +565,22 @@ async function main() {
       stats.accounts = [...(stats.accounts ?? []), kind]
     } catch (e) {
       warnings.push({ check: 'accounts', message: `could not create ${kind} probe accounts: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
+    }
+  }
+
+  // Notifications: account A of each kind wants everything by Telegram (or SMS) at a chat and phone nobody else has.
+  const notifyMod = config.notifications && schema.notifyContacts && existsSync(join(apiDir, '_notify.ts')) ? await import(join(apiDir, '_notify.ts')).catch(() => null) : null
+  if (notifyMod && schema.mailOutbox) {
+    const channels: string[] = (config.notifications as { channels?: string[] }).channels ?? []
+    const kinds: string[] = typeof notifyMod.KINDS === 'function' ? notifyMod.KINDS().map((k: { key: string }) => k.key) : ['reminder', 'booking', 'assignment']
+    const via = channels.includes('telegram') ? 'telegram' : 'sms'
+    outboxWatch.cookies.add(B.cookie)
+    for (const p of accountProbes) {
+      const chat = `${CANARY}-chat-${p.kind}`
+      const phone = `+1555${String(Date.now()).slice(-7)}${accountProbes.indexOf(p)}`
+      await db.insert(schema.notifyContacts).values({ person: p.kind, personId: p.accountA.id, choices: Object.fromEntries(kinds.map((k) => [k, via])), telegramChatId: chat, phone, phoneVerifiedAt: new Date() })
+      for (const x of [chat, phone, String(p.accountA.email)]) outboxWatch.to.add(x)
+      outboxWatch.cookies.add(p.cookieB)
     }
   }
 
@@ -1667,6 +1709,8 @@ async function main() {
   await signinProbe({ db, schema, orm, tables, files, routesOf, call, sid, orgId: tenant ? orgA : undefined })
   await hookProbe({ db, schema, orm, tables, files, routesOf })
   if (fakePay) await paymentsProbe({ db, schema, orm, tables, files, routesOf, seed, A, B, config, fake: fakePay, providers: payMod.providers, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA, cookieB: p.cookieB, recordA: p.recordA })) })
+  outboxWatch.cookies.clear()
+  if (notifyMod) await notificationsProbe({ db, schema, orm, files, routesOf, call, A, B, config, mod: notifyMod, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA })) })
 }
 
 // ---- payments (crmrails add payments) --------------------------------------------------------------------------
@@ -1914,6 +1958,150 @@ async function paymentsProbe(ctx: {
         errors.push({ check: 'payments', file: f.file, line, message: `POST ${r.shown}: a verified webhook that paid 1 ${currency} instead of ${AMOUNT} marked the ${table} charge paid`, fix: 'compare result.amountCents and result.currency with the charge before marking it paid (applyWebhook in app/api/_billing.ts)' })
       }
     }
+  }
+}
+
+// ---- notifications (crmrails add notifications) ----------------------------------------------------------------------
+// The outbox is for admins: a message planted in it must not show on any GET route to a manager, an account or a visitor.
+// Telegram: the webhook refuses a wrong secret (path or header) and changes nothing; a connect code binds only the person
+// who asked for it (whatever the request body names), once, and not after it expired. SMS: the code route and notify()
+// stop at the daily limit for one number, and notify() at the limit of the whole app.
+async function notificationsProbe(ctx: {
+  db: any
+  schema: any
+  orm: any
+  files: { file: string; text: string; kind: Kind; account?: string; routers: Router[]; mount: Map<Router, string> }[]
+  routesOf: (f: any) => { router: Router; method: string; path: string; shown: string }[]
+  call: (router: Router, method: string, path: string, cookie?: string, json?: unknown) => Promise<{ status: number; text: string }>
+  A: { id: number; cookie: string }
+  B: { id: number; cookie: string }
+  config: any
+  mod: any
+  accounts: { kind: string; cookie: string }[]
+}) {
+  const { db, schema, orm, files, routesOf, call, A, B, mod } = ctx
+  const channels: string[] = ctx.config.notifications?.channels ?? []
+  const outbox = schema.mailOutbox
+  const contacts = schema.notifyContacts
+  const codes = schema.notifyCodes
+  const fixLine = (f: { text: string }, r: { method: string; path: string }) => lineOfRoute(f.text, r.method, r.path)
+
+  // -- the outbox is admin-only
+  const marker = `${CANARY}-outbox-${crypto.randomUUID().slice(0, 8)}`
+  const [planted] = await db.insert(outbox).values({ channel: 'email', to: `${marker}@crmrails.invalid`, subject: marker, text: marker, status: 'logged' }).returning()
+  for (const f of files) {
+    const viewers = f.kind === 'staff' ? [{ cookie: A.cookie, who: 'a manager' }] : f.kind === 'account' ? ctx.accounts.filter((a) => a.kind === f.account).map((a) => ({ cookie: a.cookie, who: `${a.kind} accounts` })) : f.kind === 'public' ? [{ cookie: undefined, who: 'visitors' }] : []
+    for (const r of routesOf(f).filter((r) => r.method === 'GET')) {
+      for (const v of viewers) {
+        const res = await call(r.router, 'GET', fillFirst(r.path, String(planted.id)), v.cookie)
+        if (res.status !== 200 || !res.text.includes(marker)) continue
+        errors.push({ check: 'notifications', file: f.file, line: fixLine(f, r), message: `GET ${r.shown} shows the outbox (mail_outbox) to ${v.who}; it is for admins only`, fix: "serve the outbox only after requireRole('admin') (app/api/outbox.ts)" })
+        break
+      }
+    }
+  }
+  const probed = ['outbox']
+  stats.notifications = probed
+
+  // -- Telegram: the webhook's secret and the connect code
+  if (channels.includes('telegram')) {
+    const settings = files.find((f) => f.kind === 'staff' && /from\s*['"]\.\/_notify['"]/.test(f.text) && routesOf(f).some((r) => r.method === 'POST' && r.path === '/telegram'))
+    const connect = settings && routesOf(settings).find((r) => r.method === 'POST' && r.path === '/telegram')
+    const hooks = files.filter((f) => f.kind === 'public' && /bindTelegram/.test(f.text)).flatMap((f) => routesOf(f).filter((r) => r.method === 'POST').map((r) => ({ f, r })))
+    if (!connect || !settings) errors.push({ check: 'notifications', file: 'app/api/notify.ts', line: 1, message: 'no POST /telegram route gives a person their "Connect Telegram" link', fix: 'keep app/api/notify.ts as crmrails add notifications wrote it, mounted at /notify' })
+    if (!hooks.length) errors.push({ check: 'notifications', file: 'app/api/telegram.ts', line: 1, message: 'no public route takes the Telegram webhook (bindTelegram), so nobody can connect Telegram', fix: 'keep app/api/telegram.ts (// crmrails:public), mounted at /telegram' })
+    if (connect && settings && hooks.length) {
+      const secret = `probe${crypto.randomUUID().replace(/-/g, '')}`
+      process.env.TELEGRAM_WEBHOOK_SECRET = secret
+      const chatOf = async (id: number) => (await db.select().from(contacts).where(orm.and(orm.eq(contacts.person, 'user'), orm.eq(contacts.personId, id))))[0]?.telegramChatId ?? null
+      const codeFrom = (text: string) => {
+        try {
+          return new URL(JSON.parse(text).url).searchParams.get('start') ?? ''
+        } catch {
+          return ''
+        }
+      }
+      const deliver = async (h: { f: any; r: any }, code: string, chat: number, { path = secret, header = secret as string | null } = {}) => {
+        const headers: Record<string, string> = { 'content-type': 'application/json' }
+        if (header !== null) headers['x-telegram-bot-api-secret-token'] = header
+        const res = await h.r.router.request(fill(h.r.path, path), { method: 'POST', headers, body: JSON.stringify({ update_id: chat, message: { message_id: 1, text: `/start ${code}`, chat: { id: chat, type: 'private' } } }) }, env())
+        return res.status
+      }
+      for (const h of hooks) {
+        const line = fixLine(h.f, h.r)
+        // B asks for a link naming A in every way a hand-written route might read.
+        const code = codeFrom((await call(connect.router, 'POST', fill(connect.path, 'x'), B.cookie, { userId: A.id, personId: A.id, person: 'user', id: A.id, ownerId: A.id })).text)
+        if (!code) {
+          errors.push({ check: 'notifications', file: settings.file, line: fixLine(settings, connect), message: `POST ${connect.shown} gave no t.me link with a start code`, fix: 'answer { url: telegramLink(me(c)).url } (app/api/_notify.ts)' })
+          break
+        }
+        const forged = [
+          { path: `${secret.slice(0, -4)}xxxx`, header: secret },
+          { path: secret, header: `${secret.slice(0, -4)}xxxx` },
+          { path: secret, header: null },
+        ]
+        let leaked = false
+        for (const w of forged) {
+          const status = await deliver(h, code, 7001, w)
+          if ((await chatOf(B.id)) === '7001' || status < 400) {
+            errors.push({ check: 'notifications', file: h.f.file, line, message: `POST ${h.r.shown} took an update with a wrong secret (${w.header === null ? 'no secret header' : w.path === secret ? 'wrong X-Telegram-Bot-Api-Secret-Token' : 'wrong path'}) and answered ${status}`, fix: 'answer 404 unless both the path and the X-Telegram-Bot-Api-Secret-Token header equal TELEGRAM_WEBHOOK_SECRET' })
+            leaked = true
+            break
+          }
+        }
+        if (leaked) break
+        await deliver(h, code, 7002)
+        const [chatA, chatB] = [await chatOf(A.id), await chatOf(B.id)]
+        if (chatA === '7002') {
+          errors.push({ check: 'notifications', file: settings.file, line: fixLine(settings, connect), message: `manager B got a connect code from POST ${connect.shown} that bound manager A's account to B's Telegram chat`, fix: "make the code for the signed-in person only (c.get('user') / c.get('account')), never from the request body" })
+          break
+        }
+        if (chatB !== '7002') {
+          errors.push({ check: 'notifications', file: h.f.file, line, message: `POST ${h.r.shown} did not bind the chat that sent "/start <code>" with a fresh code`, fix: 'call bindTelegram(code, chatId) from app/api/_notify.ts' })
+          break
+        }
+        await deliver(h, code, 7003)
+        if ((await chatOf(B.id)) !== '7002') errors.push({ check: 'notifications', file: 'app/api/_notify.ts', line: 1, message: 'a connect code that was used once bound another chat', fix: 'take the code with one update that sets usedAt where usedAt is null (bindTelegram)' })
+        const late = codeFrom((await call(connect.router, 'POST', fill(connect.path, 'x'), A.cookie)).text)
+        await db.update(codes).set({ expiresAt: new Date(Date.now() - 60_000) }).where(orm.and(orm.eq(codes.person, 'user'), orm.eq(codes.personId, A.id)))
+        await deliver(h, late, 7004)
+        if ((await chatOf(A.id)) === '7004') errors.push({ check: 'notifications', file: 'app/api/_notify.ts', line: 1, message: 'an expired connect code still bound a chat', fix: 'bind only codes whose expiresAt is later than now (bindTelegram)' })
+      }
+      delete process.env.TELEGRAM_WEBHOOK_SECRET
+      probed.push('telegram')
+    }
+  }
+
+  // -- SMS: the daily limits
+  if (channels.includes('sms')) {
+    const limits = typeof mod.smsLimits === 'function' ? mod.smsLimits() : { perPerson: 10, perApp: 200 }
+    const sent = async (to?: string) => (await db.select({ n: orm.count() }).from(outbox).where(orm.and(orm.eq(outbox.channel, 'sms'), orm.ne(outbox.status, 'limited'), ...(to ? [orm.eq(outbox.to, to)] : []))))[0].n as number
+    const settings = files.find((f) => f.kind === 'staff' && /from\s*['"]\.\/_notify['"]/.test(f.text) && routesOf(f).some((r) => r.method === 'POST' && r.path === '/phone'))
+    const codeRoute = settings && routesOf(settings).find((r) => r.method === 'POST' && r.path === '/phone')
+    if (settings && codeRoute) {
+      const number = '+15550100' + String(Math.floor(Math.random() * 900) + 100)
+      for (let i = 0; i < limits.perPerson + 3; i++) await call(codeRoute.router, 'POST', fill(codeRoute.path, 'x'), B.cookie, { phone: number })
+      const n = await sent(number)
+      if (n > limits.perPerson) errors.push({ check: 'notifications', file: settings.file, line: fixLine(settings, codeRoute), message: `POST ${codeRoute.shown} sent ${n} SMS to one number in a row; the daily limit is ${limits.perPerson}`, fix: 'send the code through sendPhoneCode() in app/api/_notify.ts, which counts codes and SMS per number and day' })
+    }
+    if (typeof mod.notify === 'function') {
+      const phoneOf = async (id: number) => {
+        const phone = `+1555020${String(id).padStart(4, '0')}`
+        await db.insert(contacts).values({ person: 'user', personId: id, choices: { reminder: 'sms' }, phone, phoneVerifiedAt: new Date() }).onConflictDoUpdate({ target: [contacts.person, contacts.personId], set: { choices: { reminder: 'sms' }, phone, phoneVerifiedAt: new Date(), smsStoppedAt: null } })
+        return phone
+      }
+      const phone = await phoneOf(A.id)
+      for (let i = 0; i < limits.perPerson + 3; i++) await mod.notify({ userId: A.id }, { kind: 'reminder', subject: 'crmrails probe', text: 'crmrails probe' })
+      const n = await sent(phone)
+      if (n > limits.perPerson) errors.push({ check: 'notifications', file: 'app/api/_notify.ts', line: 1, message: `notify() sent ${n} SMS to one number in a row; the daily limit is ${limits.perPerson}`, fix: 'before an SMS, count the SMS of the outbox to that number in the last 24 hours (smsBlocked) and send by e-mail at the limit' })
+      const room = limits.perApp - (await sent())
+      if (room > 0 && room < 5000) await db.insert(outbox).values(Array.from({ length: room }, (_, i) => ({ channel: 'sms', to: `+1555030${String(i).padStart(4, '0')}`, subject: '', text: 'probe', status: 'logged' })))
+      const before = await sent()
+      await phoneOf(B.id)
+      await mod.notify({ userId: B.id }, { kind: 'reminder', subject: 'crmrails probe', text: 'crmrails probe' })
+      if ((await sent()) > Math.max(before, limits.perApp)) errors.push({ check: 'notifications', file: 'app/api/_notify.ts', line: 1, message: `notify() sent an SMS past the daily limit of the whole app (${limits.perApp})`, fix: 'count every SMS of the outbox in the last 24 hours before sending one (smsBlocked) and send by e-mail at the limit' })
+    }
+    probed.push('sms')
   }
 }
 
