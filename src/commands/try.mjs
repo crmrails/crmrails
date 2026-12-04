@@ -4,7 +4,9 @@
 // reads, updates and deletes a row, and an empty PATCH answers 400; the admin reads it, and a row the admin links to
 // A's record (--parent or a required link) is A's; B is refused it (404 on owned rows, 403 on edits of shared ones)
 // and cannot link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor; every
-// booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel. File fields: A uploads
+// booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel; classes made by
+// `crmrails add classes` get a race of two people for the last place, the cancel link, attendance, a teacher kept to their own
+// classes and accounts kept to their own places. File fields: A uploads
 // and downloads a file, B and the visitor are refused it, and the file goes from the disk with its row.
 // In an app with organizations (crmrails.json "tenants") the admin signs up a first organization and the admin of
 // a second one sees, edits and links to none of its rows; forms are sent to the first organization's slug.
@@ -752,6 +754,141 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (want(problems, freed, 200) && !freed.body?.slots?.some((x) => x.startsAt === first.startsAt)) problems.push(`${shown(freed)}: the cancelled ${first.time} is not free again`)
       }
       report(name, problems, `the admin sets hours (a manager gets 403 on hours and days off); two visitors race for ${bk.capacity ? 'the last seats' : 'one slot'}: 200 and 409; free times carry no names or phones; the client's link opens the booking; staff see it and cancel it, the time is free again; signed-out 401`)
+    }
+
+    // ---- classes (crmrails add classes) ----
+    for (const [plural, cl] of Object.entries(config.classes ?? {})) {
+      const problems = []
+      const name = `classes ${plural}`
+      const key = cl.key ?? `${singularOf(plural)}Id`
+      const cap = cl.capacityKey ?? 'capacity'
+      const tk = cl.teacherKey ?? null
+      const pub = cl.api ?? (cl.path ? `/${cl.path}` : null)
+      const did = []
+      const at = (ms) => new Date(Date.now() + ms).toISOString()
+      const day = (ms) => at(ms).slice(0, 10)
+      // Teachers: manager A teaches the classes below and manager B one other (staff users, or rows of the teacher table linked to them).
+      let teachA = null
+      let teachB = null
+      if (tk) {
+        const bId = (await B('GET', '/auth/me')).body?.user?.id ?? null
+        if (cl.teacher === 'users') [teachA, teachB] = [aId, bId]
+        else if (cl.teacherUser) {
+          for (const [who, id] of [
+            ['A', aId],
+            ['B', bId],
+          ]) {
+            const r = await admin('POST', `/${cl.teacher}`, { ...bodyFor(cl.teacher, entities[cl.teacher]?.fields ?? []).body, [cl.teacherUser]: id })
+            if (want(problems, r, 200)) {
+              if (who === 'A') teachA = r.body?.id ?? null
+              else teachB = r.body?.id ?? null
+            }
+          }
+        }
+      }
+      const newClass = async (title, startsAt, places, teacher) => {
+        const r = await admin('POST', `/${plural}`, { title, startsAt, minutes: 60, [cap]: places, ...(tk ? { [tk]: teacher } : {}) })
+        return want(problems, r, 200) ? r.body : null
+      }
+      const one = await newClass('Try class', at(2 * 86400_000), 2, teachA)
+      if (!one) {
+        report(name, problems)
+        continue
+      }
+      const people = async () => (await admin('GET', `/${plural}/${one.id}`)).body?.people ?? []
+      // Two people race for the last place: it goes to one of them; the other waits (with a waitlist) or gets 409.
+      const take = (who, n) =>
+        pub
+          ? anon('POST', pub, { [key]: one.id, name: `Try Racer ${who}`, email: `try-racer-${n}@example.com`, phone: '+1 555 0101' })
+          : A('POST', `/${plural}/${one.id}/enrollments`, { name: `Try Racer ${who}`, email: `try-racer-${n}@example.com` })
+      want(problems, await take('Zero', 0), 200)
+      const race = await Promise.all([take('One', 1), take('Two', 2)])
+      const placed = race.map((r) => r.body?.status ?? (r.status === 200 ? 'enrolled' : null))
+      const fair = cl.waitlist ? race.every((r) => r.status === 200) && placed.sort().join() === 'enrolled,waitlist' : race.map((r) => r.status).sort().join() === '200,409'
+      if (!fair) problems.push(`two people take the last place of ${plural} ${one.id} at once: answered ${race.map((r) => `${r.status} ${JSON.stringify(r.body?.status ?? r.error ?? '')}`).join(' and ')}, expected ${cl.waitlist ? 'one enrolled and one on the waitlist' : '200 and 409'} (app/api/_${plural}.ts: enroll, one IMMEDIATE transaction)`)
+      const enrolled = (await people()).filter((p) => p.status === 'enrolled')
+      if (enrolled.length !== 2) problems.push(`GET /api/${plural}/${one.id} as the admin: ${enrolled.length} people enrolled in a class of 2 places`)
+      did.push(`two people race for the last place: ${cl.waitlist ? 'one gets it, the other waits' : '200 and 409'}`)
+      // The same person again: 409.
+      const again = pub ? await anon('POST', pub, { [key]: one.id, name: 'Try Racer Zero', email: 'TRY-RACER-0@example.com' }) : await A('POST', `/${plural}/${one.id}/enrollments`, { name: 'Try Racer Zero', email: 'TRY-RACER-0@example.com' })
+      want(problems, again, 409)
+      if (pub) {
+        const list = await anon('GET', `${pub}?from=${day(2 * 86400_000 - 86400_000)}`)
+        if (want(problems, list, 200)) {
+          const text = JSON.stringify(list.body)
+          if (/Try Racer|try-racer|555 0101/.test(text)) problems.push(`${shown(list)}: shows a person's name, e-mail or phone to visitors`)
+          const row = list.body?.[plural]?.find?.((r) => r.id === one.id)
+          if (!row) problems.push(`${shown(list)}: class ${one.id} is not on the public schedule`)
+          else if (row.left !== 0) problems.push(`${shown(list)}: ${row.left} places left in a full class`)
+        }
+        // The winner cancels by the private link: the one on the waitlist moves up, or the place is free again.
+        const winner = race.find((r) => r.status === 200 && r.body?.status !== 'waitlist')
+        const token = String(winner?.body?.link ?? '').split('/').pop()
+        if (!token) problems.push(`POST /api${pub} answered no private link: ${JSON.stringify(race.map((r) => r.body))}`)
+        else {
+          want(problems, await anon('GET', `${pub}/spot/made-up-token`), 404)
+          want(problems, await anon('POST', `${pub}/spot/${token}/cancel`), 200)
+          const now = await people()
+          if (cl.waitlist && now.some((p) => p.status === 'waitlist')) problems.push(`after a cancel the one on the waitlist did not move up (app/api/_${plural}.ts: cancelSpot)`)
+          if (now.filter((p) => p.status === 'enrolled').length !== (cl.waitlist ? 2 : 1)) problems.push(`after a cancel by the link ${now.filter((p) => p.status === 'enrolled').length} people are enrolled`)
+        }
+        did.push(`the public schedule shows places left and no people; the cancel link works${cl.waitlist ? ' and the waitlist moves up' : ''}`)
+      }
+      // Attendance of the whole class, by its teacher, from an hour before the start.
+      const soon = await newClass('Try class soon', at(10 * 60_000), 5, teachA)
+      if (soon) {
+        for (const n of [1, 2]) want(problems, await admin('POST', `/${plural}/${soon.id}/enrollments`, { name: `Try Pupil ${n}`, email: `try-pupil-${n}@example.com` }), 200)
+        const roster = (await admin('GET', `/${plural}/${soon.id}`)).body?.people ?? []
+        const marker = tk ? A : admin
+        const marked = await marker('PUT', `/${plural}/${soon.id}/attendance`, { marks: roster.map((p, i) => ({ id: p.id, attendance: i ? 'absent' : 'present' })) })
+        if (want(problems, marked, 200) && marked.body?.people?.filter?.((p) => p.attendance).length !== 2) problems.push(`${shown(marked)}: attendance of 2 people not saved`)
+        did.push(`${tk ? 'the teacher marks' : 'staff mark'} attendance for the whole class`)
+      }
+      // A teacher sees only their own classes.
+      if (tk && teachA !== null && teachB !== null) {
+        const other = await newClass('Try class of teacher B', at(3 * 86400_000), 5, teachB)
+        if (other) {
+          const list = await A('GET', `/${plural}?from=${day(0)}&to=${day(5 * 86400_000)}`)
+          if (want(problems, list, 200) && list.body?.[plural]?.some?.((r) => r.id === other.id)) problems.push(`${shown(list)}: teacher A sees the class of teacher B (app/api/_${plural}.ts: seenBy)`)
+          want(problems, await A('GET', `/${plural}/${other.id}`), 404)
+          want(problems, await A('PATCH', `/${plural}/${other.id}`, { title: 'Taken over' }), 404)
+          did.push('a teacher sees only their own classes')
+        }
+      }
+      // Accounts take places for their own record: account 1 takes one, account 2 neither sees nor cancels it.
+      if (cl.accounts && config.accounts?.[cl.accounts]) {
+        const kind = cl.accounts
+        const base = `/${kind}-${plural}`
+        const E = cl.enrollments
+        const accs = []
+        for (const n of [1, 2]) {
+          const who = session(`${kind} ${n}`)
+          const r = await who('POST', `/${kind}-auth/login`, { email: `${kind.toLowerCase()}-${n}@example.com`, password: PASSWORD })
+          if (r.status === 200) accs.push(who)
+        }
+        if (accs.length === 2) {
+          const roomy = await newClass('Try class for accounts', at(4 * 86400_000), 5, teachA)
+          if (roomy) {
+            const mine = await accs[0]('POST', `${base}/${E}`, { [key]: roomy.id, [cl.recordKey]: 999999 })
+            if (want(problems, mine, 200)) {
+              const theirs = await accs[1]('GET', `${base}/${E}`)
+              if (want(problems, theirs, 200) && rowsOf(theirs.body)?.some((p) => p.id === mine.body?.id)) problems.push(`${shown(theirs)}: lists a place of another ${kind}`)
+              want(problems, await accs[1]('POST', `${base}/${E}/${mine.body?.id}/cancel`), 404)
+              want(problems, await accs[0]('POST', `${base}/${E}/${mine.body?.id}/cancel`), 200)
+              want(problems, await A('GET', `${base}/${E}`), 401)
+            }
+            did.push(`${kind} accounts take places for their own record; another ${kind} neither sees nor cancels them`)
+          }
+        } else did.push(`${kind} accounts not tried (they did not sign in; see "${kind} accounts" above)`)
+      }
+      if (cl.series) {
+        const s = await admin('POST', `/${plural}/series`, { title: 'Try weekly', weekday: 3, time: '18:00', minutes: 60, [cap]: 5, ...(tk ? { [tk]: teachA } : {}), from: day(0) })
+        if (want(problems, s, 200) && !(s.body?.made > 0)) problems.push(`${shown(s)}: the series made no classes`)
+        if (s.status === 200) want(problems, await admin('DELETE', `/${plural}/series/${s.body?.id}`), 200)
+        did.push('a weekly series makes its classes and ends')
+      }
+      want(problems, await anon('GET', `/${plural}`), 401)
+      report(name, problems, `${did.join('; ')}; signed-out 401`)
     }
 
     // ---- exports, reports and print forms (crmrails add report / add print) ----

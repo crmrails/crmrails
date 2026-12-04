@@ -52,7 +52,7 @@ function parseArgs(argv) {
 
 /** The table's rows as `rows` in app/db/roles.ts, from --can and --sees. */
 function rightsOf(opts, config) {
-  const entities = { ...(config.entities ?? {}), ...Object.fromEntries(Object.keys(config.bookings ?? {}).map((b) => [b, { shared: false, fields: [], booking: true }])) }
+  const entities = { ...(config.entities ?? {}), ...Object.fromEntries([...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {})].map((b) => [b, { shared: false, fields: [], booking: true }])) }
   const rights = {}
   for (const c of opts.can) {
     if (!entities[c.table]) throw new Error(`--can ${c.table}: no entity ${c.table} (made by crmrails add entity); entities: ${Object.keys(entities).join(', ') || 'none yet'}`)
@@ -80,10 +80,11 @@ const AUTH_ROLES = /export const ROLES = \[([^\]]*)\] as const/
 const VISIBLE = "user.role === 'admin' ? undefined : eq(ownerColumn, user.id)"
 const NAV = '(!p.role || p.role === user.role)'
 
-/** The staff API files a role must pass allow() in: entities, bookings, reports, print forms and the access routes of crmrails add accounts. */
+/** The staff API files a role must pass allow() in: entities, bookings, classes, reports, print forms and the access routes of crmrails add accounts. */
 export function tableFiles(config) {
   const out = Object.keys(config.entities ?? {}).map((t) => ({ file: `app/api/${t}.ts`, table: t }))
   for (const b of Object.keys(config.bookings ?? {})) out.push({ file: `app/api/${b}.ts`, table: b })
+  for (const b of Object.keys(config.classes ?? {})) out.push({ file: `app/api/${b}.ts`, table: b })
   for (const [kind, a] of Object.entries(config.accounts ?? {})) out.push({ file: `app/api/${kind}-access.ts`, table: a.record })
   // A report or a print form reads its table: a role gets it only with a right to read that table.
   for (const [name, r] of Object.entries(config.reports ?? {})) out.push({ file: `app/api/${name}Report.ts`, table: r.from })

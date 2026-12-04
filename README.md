@@ -25,6 +25,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 |---|---|
 | A CRM or sales pipeline; moving off HubSpot or Pipedrive | `create --example crm`, `import --init hubspot` ([example 2](#2-we-pay-for-hubspot-build-our-own-crm-and-move-the-data)) |
 | Booking a shared resource: salon, clinic, room, tour seats, rental by the day | `add booking` ([example 1](#1-online-booking-for-my-salon-stylists-with-their-own-schedules-clients-book-and-cancel-themselves)) |
+| Group classes on a timetable: yoga, dance, courses, with places, a waitlist and weekly series | `add classes` (`crmrails help classes`) |
 | Inventory, rent or debt ledgers, anything with a computed balance | `add entity … --ledger`, `add total --min 0` ([example 3](#3-an-inventory-app-stock-in-and-out-stock-can-never-go-negative)) |
 | A client, dealer or tenant portal: outsiders sign in and see only their own rows | `add accounts` ([recipes](#more-requests-in-a-few-lines)) |
 | An internal tool for a team (a technician sees only requests assigned to them) | `add role … --sees … --by …` |
@@ -68,7 +69,7 @@ Requires [Bun](https://bun.sh) (`npm i -g bun`) to run the app, Node 20+ for the
 
 **For AI agents**, the whole loop:
 
-1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|crm|deploy|files|import|jobs|leads|lists|owners|public|reports|roles|signin|tenants|tests|totals`.
+1. Read the app's `AGENTS.md` (about 6.5 KB: commands, generator cheat-sheet, where code goes, the rules `check` enforces). The whole framework in one file: [`llms.txt`](llms.txt). Recipes on demand: `bunx crmrails help accounts|booking|classes|crm|deploy|files|import|jobs|leads|lists|owners|public|reports|roles|signin|tenants|tests|totals`.
 2. Build with generators; each prints the routes, pages and files it wrote, and most say where business rules go.
 3. After every change: `bunx crmrails check`, then fix each item in `errors` (`file`, `line`, and `fix` or the compiler's `message`) until `"ok":true`.
 4. Before finishing: `bunx crmrails try`, then fix each `✗` until `all passed`. Do not start the server and curl it by hand; `try` does that.
@@ -192,13 +193,14 @@ On this app `check` probed 40 routes and passed 29 tests. The job runs once per 
 
 ## Generators
 
-One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. `add entity`, `add booking`, `add accounts`, `add tasks`, `add views` and `add comments` write tables, API, pages, a migration and tests; `add external` only adds columns and a migration; `add total`, `add report`, `add print`, `add bulk`, `add role`, `add embed` and `add hook` add no table of their own (code, pages or routes, and tests).
+One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. `add entity`, `add booking`, `add classes`, `add accounts`, `add tasks`, `add views` and `add comments` write tables, API, pages, a migration and tests; `add external` only adds columns and a migration; `add total`, `add report`, `add print`, `add bulk`, `add role`, `add embed` and `add hook` add no table of their own (code, pages or routes, and tests).
 
 | Command | What it builds |
 |---|---|
 | `add entity <plural> name:type[:required][:unique[:global]][:label=Text]… [--parent t] [--shared] [--ledger [--kind in,out]] [--kanban] [--flow a:b,c/b:c] [--owner-from <link>\|creator] [--assign] [--calendar <field>]` | Table + API with the owner filter and link checks + list page (search, filters, pages, CSV/Excel export) + record page + activity log + test + migration. Types: `text email int money date datetime bool enum:a,b status:a,b ref:<table> file` |
 | `add total <table>.<name> sum:<child>.<field> \| count:<child> [--where f=v] [--min n] [--max n]` | A computed value (stock, debt, invoice total); a bound checked in one transaction (409) |
 | `add booking <plural> --resource t [--service t] [--slot 30] [--hours …] [--days …] [--capacity n\|field] [--multi-day]` | Hours, days off, free slots, no double booking, seats, whole-day rentals, "anyone free", the client's cancel/move link, staff schedule, public booking page |
+| `add classes <plural> [--capacity n\|field] [--teacher t\|ref:users] [--repeat weekly] [--waitlist] [--public] [--accounts kind]` | Classes with places taken in one transaction, one place per person, weekly series, a waitlist that moves up, a public schedule with a cancel link, attendance for a whole class; a teacher sees only their classes |
 | `add form <plural> [fields] [--path <url>] [--title …] [--also <plural>]` | Public page + rate-limited endpoint that creates a row (and a linked one); keeps UTM; the new row goes to the first admin, or by `LEAD_RULES` / round-robin, and its owner gets an e-mail |
 | `add embed <form path> --allow site.com` | That form on WordPress, Webflow or any site: a script tag or an iframe, CORS allowlist |
 | `add hook <source> --to <entity>` | Incoming webhook (Typeform, Webflow forms, Google Forms, WordPress plugins, any JSON/form POST): secret URL, rate limit, repeats stored once, log for admins |
@@ -285,7 +287,7 @@ Things an agent might assume exist, but do not:
 - **Many-to-many links, links to the same table, unique pairs, bulk grid entry** (attendance for a group): written by hand. Averages and totals over two levels: by hand.
 - **Roles per field or per status move**: rights are per table and action.
 - **Booking**: no buffers between visits, no resource groups, no cancellation cut-off, no prices or payment on the public page, no e-mail to staff about a new booking; "anyone free" takes the first free resource, not the least busy.
-- **`--tenants` apps**: `add booking`, `add accounts`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
+- **`--tenants` apps**: `add booking`, `add classes`, `add accounts`, `add embed` and `add hook` are refused there; no organization switcher, no head-office view, no billing; sign-up is open to anyone until closed by hand.
 - **Import**: the HubSpot, Pipedrive, Acuity Scheduling, Zoho Inventory and Zendesk configs were written from public API docs and **not tested against live accounts**. No ready configs for Salesforce, Zoho CRM, Calendly or Freshdesk (the same JSON format can describe them). No GraphQL APIs. Imported rows skip API rules (stock floors included) and the activity log; rows deleted in the source stay.
 - **Webhook and embed examples** (Typeform, Webflow, Google Forms, WordPress) are text in `crmrails help leads`, not tested against live accounts. Forms with a link to another record (a `ref` field) cannot be embedded yet; choice lists can.
 - **Scale**: SQLite on one server; a deploy restarts the service (a few seconds of downtime); data written by a failed release in those seconds is lost on rollback.

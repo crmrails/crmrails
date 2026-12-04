@@ -4,7 +4,7 @@ The framework, not an app. `crmrails create` makes an empty app; generators add 
 
 - `src/` — the CLI (Node ESM, no dependencies). `src/rules/base.md` is the generated part of every app's AGENTS.md; keep it short.
 - `template/base/` — the empty app; `template/activity/` — the activity log the first `add entity` adds; `template/jobs/` — the scheduler the first `add reminder` / `add job` adds.
-- Generators: `src/commands/entity.mjs` (also `file` fields), `src/commands/form.mjs`, `src/commands/total.mjs`, `src/commands/booking.mjs` (multi-day templates in `booking-days.mjs`), `src/commands/jobs.mjs` (`add reminder`, `add job`), `src/commands/report.mjs`, `src/commands/print.mjs`; they record what they made in the app's `crmrails.json`. `src/lib/upgrade.mjs` adds template pieces (kit blocks, `_export.ts`) to older apps. Field syntax needs no shell quoting (`a:ref:t:required`); the older `a:ref(t)!` is still read.
+- Generators: `src/commands/entity.mjs` (also `file` fields), `src/commands/form.mjs`, `src/commands/total.mjs`, `src/commands/booking.mjs` (multi-day templates in `booking-days.mjs`), `src/commands/classes.mjs` (`add classes`: group classes with places, series, waitlist; pages in `classes-pages.mjs`; rules `src/rules/topics/classes.md`; the probe's classes section), `src/commands/jobs.mjs` (`add reminder`, `add job`), `src/commands/report.mjs`, `src/commands/print.mjs`; they record what they made in the app's `crmrails.json`. `src/lib/upgrade.mjs` adds template pieces (kit blocks, `_export.ts`) to older apps. Field syntax needs no shell quoting (`a:ref:t:required`); the older `a:ref(t)!` is still read.
 - `src/commands/crm.mjs` — `add tasks`, `add calendar`, `add views`, `add bulk`, `add comments` on entities `add entity` made (it also takes `--assign`, `--calendar`); UI pieces in `template/crm/`. Rules: `src/rules/topics/crm.md`.
 - `src/examples/<name>.mjs` — `create --example <name>`: generator commands, nothing copied.
 - `src/commands/role.mjs` — `crmrails add role`: staff roles with rights per table; the first copies `template/roles/` (`app/db/roles.ts` RIGHTS, `app/api/_roles.ts` allow/rowsOf) and wires `allow()` into every router and `rowsOf` into `visibleTo`. Rules: `src/rules/topics/roles.md`.
@@ -16,7 +16,7 @@ The framework, not an app. `crmrails create` makes an empty app; generators add 
 - `src/commands/import.mjs` — `crmrails import` (arguments, config check, resume, snapshot, report); `src/import/engine.ts` runs with bun inside the app and writes rows; `src/import/config.mjs` is the config shape, shared with `check`. `src/commands/external.mjs` — `crmrails add external`. `scripts/fake-saas.mjs` is the fake API the smoke test imports from.
 - `src/deploy/` — `crmrails ship` (sh scripts over ssh or a `local:` folder).
 - `frozen/` — old hand-written packs, installed only with `add <pack> --frozen`; not developed.
-- `scripts/smoke.mjs` — run after every change (`SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads`); it also checks UI text goes through `t()`.
+- `scripts/smoke.mjs` — run after every change (`SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|classes`); it also checks UI text goes through `t()`.
 
 Rules:
 

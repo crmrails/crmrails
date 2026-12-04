@@ -30,7 +30,7 @@ Each `add` prints what it wrote and where business rules go. `check`: one line o
 
 `add form <plural> [field...] --path <url> --title <label> [--also <plural>]` writes a public page `/#/<url>` and a rate-limited endpoint that creates a row (`--also`: and a linked row). Owners, UTM, embedding, webhooks: `crmrails help leads`.
 
-Bookings (hours, free slots, no double booking, a public page): `add booking <plural> --resource <table> [--service <table>]`; recipe: `crmrails help booking`.
+Bookings (free slots, no double booking): `add booking <plural> --resource <table>`; group classes with places: `add classes`; `crmrails help booking|classes`.
 
 Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, saved views, bulk edit, comments), `totals` (stock, debts), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees only assigned rows), `accounts` (residents, dealers see only their rows), `reports` (charts, export, print, PDF), `signin` (reset, invites, 2FA).
 

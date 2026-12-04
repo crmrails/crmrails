@@ -5,6 +5,7 @@ import { addForm } from './commands/form.mjs'
 import { addEmbed, addHook } from './commands/leads.mjs'
 import { addTotal } from './commands/total.mjs'
 import { addBooking } from './commands/booking.mjs'
+import { addClasses } from './commands/classes.mjs'
 import { addReport } from './commands/report.mjs'
 import { addPrint } from './commands/print.mjs'
 import { check } from './commands/check.mjs'
@@ -51,6 +52,11 @@ Usage:
                                      working hours, days off, free slots, no double booking (409), seats per time, whole days,
                                      services per resource, "anyone free", the client's link to cancel or move; staff schedule
                                      (a resource linked to an account sees only its own) + public booking page (crmrails help booking)
+  crmrails add classes <plural> [--capacity <n>|<field>] [--teacher <table>|ref:users] [--repeat weekly] [--waitlist] [--public] [--path schedule]
+                     [--accounts <kind>]
+                                     group classes on a timetable with places: one place per person (409 when full), weekly series,
+                                     a waitlist that moves up, a public schedule with a cancel link, attendance for a whole class,
+                                     a teacher sees only their classes, accounts book for their own record (crmrails help classes)
   crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]...
                                      a staff role beyond admin and manager (technician, doctor): rights per table (403),
                                      rows it owns, all, or assigned to it through a ref:users field (crmrails help roles)
@@ -123,6 +129,8 @@ const commands = {
           ? addTotal(rest.slice(rest.indexOf('total') + 1))
           : args[0] === 'booking'
             ? addBooking(rest.slice(rest.indexOf('booking') + 1))
+            : args[0] === 'classes'
+            ? addClasses(rest.slice(rest.indexOf('classes') + 1))
             : args[0] === 'report'
               ? addReport(rest.slice(rest.indexOf('report') + 1))
               : args[0] === 'print'

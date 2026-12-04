@@ -491,6 +491,7 @@ export async function check({ pretty = false } = {}) {
       if (p.creatorEdit?.length) parts.push(`only the creator edits ${p.creatorEdit.join(', ')}`)
       if (p.roles?.length) parts.push(`roles ${p.roles.join(', ')} held to app/db/roles.ts`)
       if (p.accounts?.length) parts.push(`${p.accounts.join(', ')} accounts kept apart from each other and from staff`)
+      if (p.classes?.length) parts.push(`${p.classes.join(', ')}: teachers kept to their own classes, visitors shown no people`)
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
       if (p.uploads?.length) parts.push(`files planted in ${p.uploads.join(', ')} and not sent to whoever may not see the row`)
       if (p.bulk?.length) parts.push(`bulk edits tried by manager B on manager A's rows: ${p.bulk.join(', ')}`)

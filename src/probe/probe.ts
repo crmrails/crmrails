@@ -24,6 +24,9 @@
 //               answer manager B (and organization B) the same before and after manager A (organization A) adds rows:
 //               sums and counts carry no canary text, so a leak shows only as a changed number;
 //   migrations-on-data — each migration also applies to a database that already has a row in every table;
+//   classes   — each `crmrails add classes` table: teacher B never sees, changes or adds to the classes of teacher A (nor their
+//               people), and public and account routes never show a visitor the name, e-mail or phone of someone with a place;
+//               the places of an account's record join the accounts probe (account B never sees or cancels account A's place);
 //   hooks     — every incoming webhook (`// crmrails:hook <source> <ENV>` at the top, crmrails add hook): a wrong or missing
 //               secret answers 401/404 and changes nothing, one address is rate-limited before the secret is checked, and
 //               a good delivery (built from imports/<source>.json) is answered without rows, ids or other records' text.
@@ -42,7 +45,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -253,10 +256,16 @@ async function main() {
   const orgRows: { table: any; id: unknown }[] = []
   const inProgress = new Set<any>()
   // Accounts of people outside the company (crmrails add accounts): crmrails.json "accounts" names each kind and its record table.
-  let config: { entities?: Record<string, unknown>; bookings?: Record<string, unknown>; accounts?: Record<string, { record: string; recordKey: string; sees: { table: string; by: string }[]; reads: string[] }> } = {}
+  type ClassesConfig = { key?: string; enrollments: string; series?: string; capacityKey?: string; teacher?: string; teacherKey?: string; teacherUser?: string; path?: string; accounts?: string; recordKey?: string }
+  let config: { entities?: Record<string, unknown>; bookings?: Record<string, unknown>; classes?: Record<string, ClassesConfig>; accounts?: Record<string, { record: string; recordKey: string; sees: { table: string; by: string }[]; reads: string[] }> } = {}
   try {
     config = JSON.parse(readFileSync(join(root, 'crmrails.json'), 'utf8'))
   } catch {}
+  // Places in classes (crmrails add classes --accounts <kind>) are rows an account sees through its record, like --sees.
+  const classSees = (kind: string) =>
+    Object.entries(config.classes ?? {})
+      .filter(([plural, x]) => x.accounts === kind && x.recordKey && schema[x.enrollments] && schema[plural])
+      .map(([plural, x]) => ({ table: x.enrollments, by: x.recordKey!, classes: plural, key: x.key ?? `${plural.replace(/es$|s$/, '')}Id` }))
   const accountKinds = Object.entries(config.accounts ?? {}).filter(([k]) => schema[`${k}Accounts`] && schema[`${k}Sessions`])
   const accountTables = new Set(accountKinds.flatMap(([k]) => [schema[`${k}Accounts`], schema[`${k}Sessions`], schema[`${k}Invites`]]).filter(Boolean))
   const skipTable = (t: any) => [users, sessions, organizations].includes(t) || orm.getTableName(t).startsWith('portal_') || accountTables.has(t)
@@ -467,15 +476,18 @@ async function main() {
       const a = account(recordA, `${CANARY}-${kind}`, `${CANARY}-${kind}-a@crmrails.invalid`)
       const b = account(recordB, `Probe ${kind} B`, `probe-${kind}-b@crmrails.invalid`)
       const rows: [any, Record<string, unknown>][] = []
-      for (const s of cfg.sees ?? []) {
+      const sees = [...(cfg.sees ?? []), ...classSees(kind)]
+      for (const s of sees) {
         if (!schema[s.table]) continue
         try {
-          rows.push([schema[s.table], seed(schema[s.table], { [s.by]: recordA.id }, { canary: true })])
+          // A place goes in a class of its own that starts later (one place per record and class; a started class is closed).
+          const own = 'classes' in s ? { [s.key]: seed(schema[s.classes], { startsAt: new Date(Date.now() + 3 * 86400_000), endsAt: new Date(Date.now() + 3 * 86400_000 + 3600_000) }, { canary: false }).id, startsAt: new Date(Date.now() + 3 * 86400_000) } : {}
+          rows.push([schema[s.table], seed(schema[s.table], { [s.by]: recordA.id, ...own }, { canary: true })])
         } catch (e) {
           warnings.push({ check: 'accounts', message: `could not seed ${s.table} for ${kind} A; its probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
         }
       }
-      accountProbes.push({ kind, cookieA: a.cookie, cookieB: b.cookie, accountA: a.row, recordTable, record: cfg.record, recordKey: cfg.recordKey, recordA, sees: cfg.sees ?? [], rows })
+      accountProbes.push({ kind, cookieA: a.cookie, cookieB: b.cookie, accountA: a.row, recordTable, record: cfg.record, recordKey: cfg.recordKey, recordA, sees, rows })
       stats.accounts = [...(stats.accounts ?? []), kind]
     } catch (e) {
       warnings.push({ check: 'accounts', message: `could not create ${kind} probe accounts: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
@@ -1140,6 +1152,127 @@ async function main() {
             }
           }
         }
+      }
+    }
+  }
+
+  // ---- classes (crmrails add classes): a teacher sees and changes only their own classes; nobody outside sees the people ----
+  // Teacher A gets a class (with a series, if the app has them) and a person in it; teacher B, a class of their own. Teacher B
+  // calls every staff route of the classes file: no answer may carry teacher A's class or person, no call may change them,
+  // and no POST may add a class for teacher A. Visitors (public routes) and accounts (account routes) may never get the
+  // person's name, e-mail or phone. Changed rows are put back after each call.
+  for (const [plural, cfg] of Object.entries(config.classes ?? {})) {
+    const C = schema[plural]
+    const E = schema[cfg.enrollments]
+    const S = cfg.series ? schema[cfg.series] : undefined
+    const key = cfg.key ?? `${plural.replace(/es$|s$/, '')}Id`
+    if (!C || !E || !(key in (orm.getTableColumns(E) as Record<string, unknown>))) {
+      warnings.push({ check: 'classes', message: `crmrails.json: classes ${plural} name tables or columns app/db does not have; their probe is skipped` })
+      continue
+    }
+    stats.classes = [...(stats.classes ?? []), plural]
+    const MARK = 'crmrails-classcanary'
+    const TA = manager(`teacher-a-${plural}`)
+    const TB = manager(`teacher-b-${plural}`)
+    const tk = cfg.teacherKey
+    const teacherTable = cfg.teacher && cfg.teacher !== 'users' ? (schema[cfg.teacher] ?? tableByName.get(cfg.teacher)) : undefined
+    let tA: unknown = null
+    let tB: unknown = null
+    try {
+      if (tk && cfg.teacher === 'users') [tA, tB] = [TA.id, TB.id]
+      else if (tk && teacherTable && cfg.teacherUser) [tA, tB] = [TA, TB].map((T) => seed(teacherTable, { [cfg.teacherUser!]: T.id }, { canary: false }).id)
+    } catch (e) {
+      warnings.push({ check: 'classes', message: `could not add teachers for ${plural}; the teacher probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+    }
+    const capKey = cfg.capacityKey ?? 'capacity'
+    const start = new Date(Date.now() + 2 * 86400_000)
+    const end = new Date(start.getTime() + 3600_000)
+    const today = new Date().toISOString().slice(0, 10)
+    const addClass = (title: string, teacher: unknown) => db.insert(C).values({ title, startsAt: start, endsAt: end, [capKey]: 10, ...(tk ? { [tk]: teacher } : {}) }).returning().get()
+    const addPlace = (classId: unknown, name: string) => db.insert(E).values({ [key]: classId, name, email: `${name.replace(/\W+/g, '-')}@crmrails.invalid`, phone: `${name}-phone`, status: 'enrolled', startsAt: start }).returning().get()
+    const classA = addClass(`${MARK} class of teacher A`, tA)
+    const classB = addClass('Probe class of teacher B', tB)
+    const placeA = addPlace(classA.id, `${MARK} person`)
+    addPlace(classB.id, 'Probe person of teacher B')
+    const seriesA = S ? db.insert(S).values({ title: `${MARK} series of teacher A`, weekday: 3, startMinutes: 600, minutes: 60, [capKey]: 10, fromDate: today, ...(tk ? { [tk]: tA } : {}) }).returning().get() : undefined
+    const person = (text: string) => text.includes(`${MARK} person`) || text.includes(`${MARK}-person@`) || text.includes(`${MARK} person-phone`)
+    const fixPeople = `answer only titles, times and places left (openClasses in app/api/_${plural}.ts); a person sees their own place only through its private link or their account`
+
+    // (c1) visitors and accounts: the people of a class never show.
+    const outside = files.filter((f) => f.kind === 'public' || f.kind === 'account')
+    const queries = ['', `?from=${today}`, `?from=${start.toISOString().slice(0, 10)}`, `?date=${start.toISOString().slice(0, 10)}`, `?${key}=${classA.id}`]
+    for (const f of outside) {
+      const cookies = f.kind === 'account' ? accountProbes.filter((p) => p.kind === f.account).map((p) => p.cookieB) : [undefined]
+      for (const r of routesOf(f)) {
+        if (r.method !== 'GET') continue
+        const paths = r.path.includes(':') ? [classA.id, placeA.id].map((id) => fill(r.path, String(id))) : queries.map((q) => fill(r.path, 'x') + q)
+        let hit = false
+        for (const cookie of cookies) {
+          for (const path of paths) {
+            const res = await call(r.router, 'GET', path, cookie)
+            if (res.status >= 300 || !person(res.text)) continue
+            errors.push({ check: 'classes', file: f.file, line: lineOfRoute(f.text, 'GET', r.path), message: `${f.kind === 'public' ? 'public ' : ''}GET ${r.shown} showed ${f.kind === 'public' ? 'a visitor' : `${f.account} B`} the name, e-mail or phone of someone with a place in ${plural}`, fix: fixPeople })
+            hit = true
+            break
+          }
+          if (hit) break
+        }
+      }
+    }
+
+    // (c2) teacher B on the staff routes: none of teacher A's class, series or people; no change to them; no class for A.
+    const staffFile = files.find((f) => f.file === `app/api/${plural}.ts` && f.kind === 'staff')
+    if (staffFile && tA !== null) {
+      const fixTeacher = `filter every query of ${plural} with seenBy(c.get('user')) or classFor(c.get('user'), id) from ./_${plural} (teachesOnly: a teacher sees only their own classes); a new class or series goes through assertTeacher`
+      const watched: [any, Record<string, unknown>][] = [
+        [C, classA],
+        [E, placeA],
+        ...(S && seriesA ? [[S, seriesA] as [any, Record<string, unknown>]] : []),
+      ]
+      const peopleOfA = () => (db.select({ n: orm.count() }).from(E).where(orm.eq(E[key], classA.id)).get()?.n ?? 0) as number
+      const classesOfA = () => (db.select({ n: orm.count() }).from(C).where(orm.eq(C[tk!], tA)).get()?.n ?? 0) as number
+      const seriesOfA = () => (S ? ((db.select({ n: orm.count() }).from(S).where(orm.eq(S[tk!], tA)).get()?.n ?? 0) as number) : 0)
+      const counts = () => [peopleOfA(), classesOfA(), seriesOfA()].join()
+      const ids = [...new Set([classA.id, placeA.id, seriesA?.id].filter((v) => v !== undefined).map(String))]
+      const bodies: Record<string, unknown>[] = [
+        {},
+        { title: `${MARK}-edited` },
+        { status: 'cancelled' },
+        { [capKey]: 1 },
+        { marks: [{ id: placeA.id, attendance: 'present' }] },
+        { name: 'Probe teacher B adds', email: 'probe-class-b@crmrails.invalid' },
+        { until: today },
+      ]
+      const newClass = { title: 'Probe class for teacher A', startsAt: start.toISOString(), minutes: 60, [capKey]: 5, [tk!]: tA, weekday: 3, time: '10:00', from: today }
+      for (const r of routesOf(staffFile)) {
+        const line = lineOfRoute(staffFile.text, r.method, r.path)
+        if (r.method === 'GET') {
+          const paths = r.path.includes(':') ? ids.map((id) => fill(r.path, id)) : ['', `?from=${today}&to=${new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10)}`].map((q) => fill(r.path, 'x') + q)
+          for (const path of paths) {
+            const res = await call(r.router, 'GET', path, TB.cookie)
+            if (res.status >= 300 || !res.text.includes(MARK)) continue
+            errors.push({ check: 'classes', file: staffFile.file, line, message: `GET ${r.shown} showed teacher B a class of teacher A${person(res.text) ? ' and the people in it' : ''}`, fix: fixTeacher })
+            break
+          }
+          continue
+        }
+        let hit: string | null = null
+        const tries = r.path.includes(':') ? ids.flatMap((id) => bodies.map((json) => ({ path: fill(r.path, id), json }))) : r.method === 'POST' ? [{ path: fill(r.path, 'x'), json: newClass as Record<string, unknown> }] : []
+        for (const t of tries) {
+          const before = snapshotOf(watched)
+          const n = counts()
+          await call(r.router, r.method, t.path, TB.cookie, t.json)
+          const changed = restoreChanged(watched, before).map((x) => exportNameOf(x))
+          if (counts() !== n) {
+            hit = r.path.includes(':') ? `added or removed a place in a class of teacher A (${plural})` : `added a class or series for teacher A (${plural})`
+            db.delete(E).where(orm.and(orm.eq(E[key], classA.id), orm.ne(E.id, placeA.id))).run()
+            if (tk) db.delete(C).where(orm.and(orm.eq(C[tk], tA), orm.ne(C.id, classA.id))).run()
+            if (S && tk && seriesA) db.delete(S).where(orm.and(orm.eq(S[tk], tA), orm.ne(S.id, seriesA.id))).run()
+            if (!db.select().from(E).where(orm.eq(E.id, placeA.id)).get()) db.insert(E).values(placeA).run()
+          } else if (changed.length) hit = `changed a row of ${changed.join(', ')} that belongs to teacher A`
+          if (hit) break
+        }
+        if (hit) errors.push({ check: 'classes', file: staffFile.file, line, message: `${r.method} ${r.shown} let teacher B: ${hit}`, fix: fixTeacher })
       }
     }
   }

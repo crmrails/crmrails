@@ -13,6 +13,7 @@ import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { an, findTable, labelOf, lit, localeKeys, singularOf, tr } from './entity.mjs'
 import { ZONE, bookingAsEntity } from './booking.mjs'
+import { classesAsEntity } from './classes.mjs'
 
 const JOBS_DIR = join(FRAMEWORK_ROOT, 'template', 'jobs')
 
@@ -128,8 +129,9 @@ function parseReminder(argv, root, config) {
   if (!m) throw new Error(`"${o.args[0]}": write <table>.<date field>, e.g. matters.deadline\n${REMINDER_USAGE}`)
   const [, table, fieldName] = m
   // A booking table (crmrails add booking) reminds its client: appointments.startsAt --to clientEmail --when status=booked.
-  const ent = config.entities?.[table] ?? bookingAsEntity(config, table)
-  if (!ent) throw new Error(`${table}: not an entity made by crmrails add entity or add booking (have: ${[...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {})].join(', ') || 'none'})`)
+  // So does the places table of crmrails add classes: classEnrollments.startsAt --to email --when status=enrolled.
+  const ent = config.entities?.[table] ?? bookingAsEntity(config, table) ?? classesAsEntity(config, table)
+  if (!ent) throw new Error(`${table}: not an entity made by crmrails add entity, add booking or add classes (have: ${[...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {}), ...Object.values(config.classes ?? {}).map((x) => x.enrollments)].join(', ') || 'none'})`)
   if (!findTable(root, table)) throw new Error(`${table}: no table "export const ${table} = sqliteTable(" in app/db`)
   const field = ent.fields.find((f) => f.name === fieldName || f.key === fieldName)
   if (!field) throw new Error(`${table} has no field "${fieldName}" (fields: ${ent.fields.map((f) => f.name).join(', ')})`)
@@ -412,7 +414,7 @@ function scheduleText(j) {
   return `every month on day ${j.day ?? 1}${at}`
 }
 
-function jobFile(j, startsAt) {
+export function jobFile(j, startsAt) {
   const L = []
   L.push(`// Job ${j.name}: ${scheduleText(j)} (APP_TZ). Written by \`crmrails add job\`; listed in app/jobs/index.ts. Put the work in run().`)
   L.push(`// It runs once per scheduled moment, also across restarts; if the app was off, the latest missed moment runs once when it is back.`)
@@ -433,7 +435,7 @@ function jobFile(j, startsAt) {
   return L.join('\n') + '\n'
 }
 
-function jobTest(j) {
+export function jobTest(j) {
   return `// Job ${j.name}: tests written by \`crmrails add job\`. crmrails check runs them. The scheduler gets a clock of its own.
 // Add a test of what run() does (rows it adds, mail it sends) next to this one.
 import { expect, test } from 'bun:test'

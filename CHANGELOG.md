@@ -2,6 +2,11 @@
 
 ## 0.3.1 — unreleased
 
+### Group classes on a timetable (`add classes`)
+
+- `crmrails add classes <plural> [--capacity <n>|<field>] [--teacher <table>|ref:users] [--repeat weekly] [--waitlist] [--public] [--path schedule] [--accounts <kind>]`: a class (one session) with a start, an end, places and an optional teacher; places taken in one IMMEDIATE transaction (409 when full, one place per person and class as a unique pair, a cancelled place comes back); nobody joins or cancels a started or cancelled class; `--waitlist` moves the first person up when a place frees (and e-mails them); `--repeat weekly` series make their classes 8 weeks ahead (a daily job adds the next ones), each class stays editable and keeps its own changes; attendance for a whole class at once; `--public` gives a schedule page with places left and a rate-limited form with a honeypot that answers a private cancel link; `--accounts <kind>` lets accounts take and cancel places for their own record. A teacher (a staff user, or a row of a `--shared` table linked to one) sees and changes only their own classes. `add reminder <singular>Enrollments.startsAt --to email` reminds the people. Recipe: `crmrails help classes`; AGENTS.md points to it (the bookings line no longer shows `[--service <table>]`, which is in `help booking`).
+- check: teacher B calls every route of the classes file with teacher A's class, place and series and must not see, change or add to them; public and account routes must not return the name, e-mail or phone of someone with a place; the places of an account's record join the accounts probe. `try` races two people for the last place, cancels by the link, marks attendance as the teacher, and keeps a teacher and accounts to their own.
+
 ### Fixed
 
 - check: planted rows with date or datetime columns also get copies dated yesterday, a month, 40 days and a year ago, tomorrow, in 3 days and next month (reports add such rows too), so a hand-written route that filters by a date relative to now (overdue, the next 7 days) and drops the owner filter is caught; it passed before, because every planted date was now.
