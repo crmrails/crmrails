@@ -223,7 +223,7 @@ export async function addRole(argv, { root = findRoot() } = {}) {
   out.unshift(
     `added role ${opts.name}: ${said.join('; ')}${closed.length ? `; 403 on ${closed.join(', ')}` : ''}`,
     `  files  app/db/roles.ts (RIGHTS: edit it to change what the role may do)${fresh ? ', app/api/_roles.ts (allow, rowsOf; wired into every router and visibleTo)' : ''}, ${testRel}`,
-    `  team   an admin gives the role on the Team page (POST /api/users with role: '${opts.name}'); the role sees only the pages of its tables`,
+    `  team   an admin invites people with the role from the Team page (POST /api/users/invites with role: '${opts.name}'); the role sees only the pages of its tables`,
   )
   if (unwired.length) out.push(`  by hand: ${unwired.join(', ')} have no generated .use('*', requireUser); add allow('<table>') from ./_roles to their routers`)
   out.push(`snapshot: ${snap}`)

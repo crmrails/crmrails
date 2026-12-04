@@ -15,6 +15,7 @@ Residents, dealers, customers, students: they sign in to a small cabinet of thei
 - `--sees <table> [--by <link>]`: rows whose link to the record is theirs. `--create <table>`: they add rows too; the server sets the link (their record) and the owner (the record's owner), never the body.
 - `--reads <table>`: a `--shared` table, every row, read-only (stock, a price list). Owned tables are refused.
 - Sign-in: staff invite from the "<Kind> access" tab of the record page (a link, e-mailed and shown once, works once, 7 days). `--signup`: anyone may sign up; a new record is made from their name.
+- Forgot password: "Forgot your password?" on their sign-in page calls `POST /api/<kind>-auth/forgot { email }` (the same answer for any address); an account gets a link to `/#/<kind>/join/<token>` (30 minutes, once) that sets a new password and ends its other sessions. A new staff invite to the same e-mail does the same. Passwords go through `hashPassword` / `verifyPassword` from `app/api/_password.ts`.
 
 Separate from staff: their own tables (`<kind>Accounts`, sessions, invites), cookie `<kind>_sid`, guard `requireAccount` in `app/api/_<kind>.ts`. Their routes are `app/api/<kind>.ts`, first line `// crmrails:account <kind>`, every query `mine(c.get('account'), <table>.<link>)`; the `*Fields` objects there are what they see of a row. Pages: `/#/<kind>/<table>`, shell `app/ui/<Kind>Shell.tsx`.
 

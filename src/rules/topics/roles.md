@@ -9,7 +9,7 @@
 - `--can <table>:read`: GET only; `:write`: also add, change, delete. Rows: the ones the person owns; `:all`: every row.
 - `--sees <table> --by <field>`: the rows whose `<field>` (a `ref:users` field, e.g. `assignee:ref:users`) is the person. Read only, unless `--can <table>:write` too.
 - A table the role is not given answers 403, and its pages leave the role's navigation. A table added later: 403 until you add it.
-- An admin gives the role on the Team page (`POST /api/users` with `role`).
+- An admin invites a person with the role from the Team page (`POST /api/users/invites` with `role`); they set their password from the link.
 
 What it writes: `ROLES` in `app/db/auth.ts`; `RIGHTS` in `app/db/roles.ts`, where rights change later; `app/api/_roles.ts` with `allow('<table>')` and `rowsOf`; `app/test/role-<name>.test.ts`. Every generated router starts `.use('*', requireUser, allow('<table>'))`, and `visibleTo` asks `rowsOf` which rows a role sees. A hand-written router of a table does the same.
 

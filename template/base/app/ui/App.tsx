@@ -90,7 +90,7 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
           ))}
         <div className="nav-foot">
           <div className="muted">
-            {user.name} · {t(user.role)}
+            <a href="#/account">{user.name}</a> · {t(user.role)}
           </div>
           <Button variant="ghost" onClick={signOut}>
             {t('Sign out')}
@@ -107,10 +107,15 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
 }
 
 function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
-  const [form, setForm] = useState({ name: '', email: '', password: '' })
+  const [form, setForm] = useState({ name: '', email: '', password: '', code: '' })
+  // Two-factor sign-in: the server asks for a code from the authenticator app (or a recovery code) after the password.
+  const [needsCode, setNeedsCode] = useState(false)
   const action = useAction(async () => {
     if (setup) await call(client.api.auth.setup.$post({ json: form }))
-    else await call(client.api.auth.login.$post({ json: { email: form.email, password: form.password } }))
+    else {
+      const res = await call(client.api.auth.login.$post({ json: { email: form.email, password: form.password, code: needsCode ? form.code : undefined } }))
+      if (res.needsCode) return setNeedsCode(true)
+    }
     onDone()
   })
   const submit = (e: FormEvent) => {
@@ -133,8 +138,14 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           <Field label={t('Password')}>
             <Input type="password" value={form.password} onChange={set('password')} minLength={8} required />
           </Field>
+          {needsCode && (
+            <Field label={t('Code from the authenticator app, or a recovery code')}>
+              <Input value={form.code} onChange={set('code')} autoComplete="one-time-code" autoFocus required />
+            </Field>
+          )}
           <ErrorText error={action.error} />
           <Button disabled={action.busy}>{setup ? t('Create and sign in') : t('Sign in')}</Button>
+          {!setup && <a href="#/forgot">{t('Forgot your password?')}</a>}
         </form>
       </Card>
     </div>

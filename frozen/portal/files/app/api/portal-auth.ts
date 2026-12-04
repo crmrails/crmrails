@@ -10,6 +10,7 @@ import { contacts, portalAccounts, portalInvites, portalSessions, users } from '
 import { rateLimit } from './_guard'
 import { body } from './_validate'
 import { PORTAL_COOKIE, accountFromSession, hashToken, portalCookieOptions, startPortalSession } from './_portal'
+import { hashPassword, verifyPassword } from './_password'
 
 const password = z.string().min(8)
 
@@ -30,7 +31,7 @@ export const portalAuthRoutes = new Hono()
     if (!invite) throw new HTTPException(410, { message: 'this invite link was already used or has expired; ask for a new one' })
     const contact = db.select().from(contacts).where(eq(contacts.id, invite.contactId)).get()
     if (!contact?.email) throw new HTTPException(410, { message: 'this invite is no longer valid; ask for a new one' })
-    const passwordHash = await Bun.password.hash(password)
+    const passwordHash = await hashPassword(password)
     const accountId = db.transaction((tx) => {
       tx.update(portalInvites).set({ usedAt: new Date() }).where(eq(portalInvites.tokenHash, invite.tokenHash)).run()
       const existing = tx.select({ id: portalAccounts.id }).from(portalAccounts).where(eq(portalAccounts.contactId, contact.id)).get()
@@ -51,7 +52,7 @@ export const portalAuthRoutes = new Hono()
   .post('/login', rateLimit({ max: 10, windowSec: 300 }), body(z.object({ email: z.email().toLowerCase(), password })), async (c) => {
     const { email, password } = c.req.valid('json')
     const account = db.select().from(portalAccounts).where(eq(portalAccounts.email, email)).get()
-    if (!account || !(await Bun.password.verify(password, account.passwordHash))) throw new HTTPException(401, { message: 'wrong email or password' })
+    if (!account || !(await verifyPassword(password, account.passwordHash))) throw new HTTPException(401, { message: 'wrong email or password' })
     setCookie(c, PORTAL_COOKIE, startPortalSession(account.id), portalCookieOptions)
     return c.json({ ok: true })
   })
@@ -70,7 +71,7 @@ export const portalAuthRoutes = new Hono()
     }
     const owner = db.select({ id: users.id }).from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).get()
     if (!owner) throw new HTTPException(403, { message: 'the portal is not open yet' })
-    const passwordHash = await Bun.password.hash(password)
+    const passwordHash = await hashPassword(password)
     const accountId = db.transaction((tx) => {
       const contact = tx.insert(contacts).values({ name, email, ownerId: owner.id, notes: 'signed up in the portal' }).returning({ id: contacts.id }).get()
       return tx.insert(portalAccounts).values({ contactId: contact.id, email, passwordHash }).returning({ id: portalAccounts.id }).get().id

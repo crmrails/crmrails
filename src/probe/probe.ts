@@ -24,6 +24,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
+import { createHmac } from 'node:crypto'
 
 type Issue = { check: string; file?: string; line?: number; message: string; fix?: string }
 type Route = { method: string; path: string }
@@ -34,7 +35,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -702,7 +703,9 @@ async function main() {
           if (r.method !== phase || flagged.has(key)) continue
           const hasParams = r.path.includes(':')
           if (phase !== 'GET' && !hasParams) continue
-          const paths = hasParams ? [...new Set(idsFor(f.file).flatMap((id) => [fill(r.path, id), fillFirst(r.path, id)]))] : [fill(r.path, 'x')]
+          // The team file also manages invites: its /invites/:id routes get the ids of organization A's invites.
+          const inviteIds = f.file === 'app/api/users.ts' && r.path.startsWith('/invites/') ? orgRows.filter((o) => o.table === schema.invites).map((o) => String(o.id)) : []
+          const paths = hasParams ? [...new Set((inviteIds.length ? inviteIds : idsFor(f.file)).flatMap((id) => [fill(r.path, id), fillFirst(r.path, id)]))] : [fill(r.path, 'x')]
           const line = lineOfRoute(f.text, r.method, r.path)
           search: for (const caller of callers) {
             for (const path of paths) {
@@ -1184,6 +1187,318 @@ async function main() {
       }
     }
   }
+
+  await signinProbe({ db, schema, orm, files, routesOf, call, sid, orgId: tenant ? orgA : undefined })
+}
+
+// ---- sign-in: one-time links, password changes, two-factor sign-in -------------------------------------------
+// Runs the routes of the base template (app/api/auth.ts, account.ts, users.ts) for real when they exist:
+//   forgot     — POST /forgot answers the same for an e-mail with an account and without one;
+//   links      — the token of an e-mailed link (reset, invite, verify) is not stored as-is, works once, and stops
+//                working (reset after 25 hours, invite and verify after 31 days; the template uses 30 min, 7 days, 24 h);
+//   reset      — a reset link sets only its own account's password (never one named in the body) and ends its sessions;
+//   password   — POST /password needs the current password and signs out the person's other sessions;
+//   two-factor — with it on, POST /login signs nobody in without a right code; a code and a recovery code work once.
+// The clock is moved by replacing Date; the TOTP code is computed here, independently of the app.
+const RealDate = Date
+let clockShift = 0
+class ShiftedDate extends RealDate {
+  constructor(...args: unknown[]) {
+    if (args.length === 0) super(RealDate.now() + clockShift)
+    else super(...(args as [string | number | Date]))
+  }
+  static now() {
+    return RealDate.now() + clockShift
+  }
+}
+globalThis.Date = ShiftedDate as unknown as DateConstructor
+
+function probeTotp(secret: string, step: number) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  let bits = 0
+  let value = 0
+  const key: number[] = []
+  for (const ch of secret.toUpperCase().replace(/[^A-Z2-7]/g, '')) {
+    value = (value << 5) | alphabet.indexOf(ch)
+    bits += 5
+    if (bits >= 8) {
+      key.push((value >>> (bits - 8)) & 255)
+      bits -= 8
+    }
+  }
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(step))
+  const mac = createHmac('sha1', Buffer.from(key)).update(counter).digest()
+  const at = mac[mac.length - 1] & 15
+  return String((mac.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, '0')
+}
+
+async function signinProbe(ctx: {
+  db: any
+  schema: any
+  orm: any
+  files: { file: string; text: string; kind: Kind; routers: Router[]; mount: Map<Router, string> }[]
+  routesOf: (f: any) => { router: Router; method: string; path: string; shown: string }[]
+  call: (router: Router, method: string, path: string, cookie?: string, json?: unknown) => Promise<{ status: number; text: string }>
+  sid: string
+  orgId: number | undefined
+}) {
+  const { db, schema, orm, files, routesOf, call, sid } = ctx
+  const { users, sessions, mailOutbox } = schema
+  if (!users || !sessions || !mailOutbox) return
+  // Only the base's own sign-in files: the auth routes of accounts (crmrails add accounts) have /login and /forgot too.
+  const BASE_FILES = new Set(['app/api/auth.ts', 'app/api/account.ts', 'app/api/users.ts'])
+  const route = (kind: Kind, method: string, path: string) => {
+    for (const f of files) {
+      if (f.kind !== kind || !BASE_FILES.has(f.file)) continue
+      const r = routesOf(f).find((x) => x.method === method && x.path === path)
+      if (r) return { ...r, file: f.file, line: lineOfRoute(f.text, method, path) }
+    }
+    return null
+  }
+  const checked: string[] = []
+  const flag = (r: { file: string; line: number }, message: string, fix: string) => errors.push({ check: 'signin', file: r.file, line: r.line, message, fix })
+  const skipped = (what: string, why: string) => warnings.push({ check: 'signin', message: `${what} not checked: ${why}` })
+  const PW = 'probe-password-1'
+  const hash = await Bun.password.hash(PW, { algorithm: 'bcrypt', cost: 4 }) // cheap: only for probe users in the in-memory database
+  let n = 0
+  const person = (role = 'manager') => {
+    n++
+    return db
+      .insert(users)
+      .values({ email: `probe-signin-${n}@crmrails.invalid`, name: `Probe signin ${n}`, passwordHash: hash, role, ...(ctx.orgId !== undefined ? { orgId: ctx.orgId } : {}) })
+      .returning()
+      .get() as { id: number; email: string }
+  }
+  const sessionFor = (userId: number) => {
+    const id = crypto.randomUUID()
+    db.insert(sessions).values({ id, userId, expiresAt: new Date(Date.now() + 3600_000) }).run()
+    return id
+  }
+  const cookie = (session: string) => `${sid}=${session}`
+  const sessionIds = (userId: number) => (db.select({ id: sessions.id }).from(sessions).where(orm.eq(sessions.userId, userId)).all() as { id: string }[]).map((s) => s.id)
+  const hashOf = (userId: number) => db.select({ h: users.passwordHash }).from(users).where(orm.eq(users.id, userId)).get()?.h as string | undefined
+  const lastMail = () => (db.select({ id: mailOutbox.id }).from(mailOutbox).orderBy(orm.desc(mailOutbox.id)).get()?.id ?? 0) as number
+  /** The token at the end of a link in the newest e-mail to `to` after mail id `since`; also looks in `extra` (an answer). */
+  const tokenFor = (to: string, since: number, extra = '') => {
+    const mail = db.select().from(mailOutbox).where(orm.and(orm.eq(mailOutbox.to, to), orm.gt(mailOutbox.id, since))).orderBy(orm.desc(mailOutbox.id)).get()
+    for (const text of [mail ? `${mail.text} ${mail.html ?? ''}` : '', extra]) {
+      for (const url of text.match(/https?:\/\/[^\s"'<>]+/g) ?? []) {
+        const last = url.split(/[/#?=]/).filter(Boolean).pop() ?? ''
+        if (/^[A-Za-z0-9_-]{16,}$/.test(last)) return last
+      }
+    }
+    return null
+  }
+  const sqlite = db.$client as Database
+  /** The table that holds `token` as it is (the outbox, which holds the e-mail itself, aside). */
+  const storedAsIs = (token: string) => {
+    const names = (sqlite.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__drizzle%'").all() as { name: string }[]).map((r) => r.name)
+    for (const name of names) {
+      if (name === orm.getTableName(mailOutbox)) continue
+      if (JSON.stringify(sqlite.query(`SELECT * FROM "${name}"`).all()).includes(token)) return name
+    }
+    return null
+  }
+  const hashFix = 'store only hashToken(token) from ./_signin and look the link up by that hash (bunx crmrails help signin)'
+  const ok = (status: number) => status >= 200 && status < 300
+  const withClock = async <T,>(ms: number, fn: () => Promise<T>) => {
+    clockShift = ms
+    try {
+      return await fn()
+    } finally {
+      clockShift = 0
+    }
+  }
+
+  // ---- forgot / reset ----
+  const forgot = route('public', 'POST', '/forgot')
+  const reset = route('public', 'POST', '/reset')
+  if (forgot && reset) {
+    const askReset = (email: string) => call(forgot.router, 'POST', '/forgot', undefined, { email })
+    const a = person()
+    const b = person()
+    const since = lastMail()
+    const known = await askReset(a.email)
+    const unknown = await askReset('probe-nobody@crmrails.invalid')
+    if (known.status !== unknown.status || known.text !== unknown.text) {
+      flag(forgot, `POST ${forgot.shown} answers ${known.status} ${known.text.slice(0, 80)} for an e-mail with an account and ${unknown.status} ${unknown.text.slice(0, 80)} for one without; anyone can find out who has an account`, 'answer the same (c.json({ ok: true })) in both cases; send the e-mail only when the account exists')
+    }
+    const token = tokenFor(a.email, since)
+    if (!token) skipped(`POST ${reset.shown}`, `POST ${forgot.shown} sent no e-mail with a link to the account`)
+    else {
+      checked.push('forgot', 'reset')
+      const table = storedAsIs(token)
+      if (table) flag(forgot, `the token of the reset link is stored as it is in table ${table}; anyone who reads the database (a backup) can reset that password`, hashFix)
+      const aSession = sessionFor(a.id)
+      const bHash = hashOf(b.id)
+      const aHash = hashOf(a.id)
+      const used = await call(reset.router, 'POST', '/reset', undefined, { token, password: 'probe-new-password-1', email: b.email, userId: b.id, id: b.id })
+      if (hashOf(b.id) !== bHash) flag(reset, `POST ${reset.shown} with account A's link changed the password of account B named in the body`, "find the account only by the link's token row (its userId), never by an e-mail or id in the body")
+      else if (!ok(used.status) || hashOf(a.id) === aHash) skipped(`POST ${reset.shown}`, `a fresh link from POST ${forgot.shown} did not set a new password (answered ${used.status} ${used.text.slice(0, 100)})`)
+      else {
+        if (sessionIds(a.id).includes(aSession)) flag(reset, `POST ${reset.shown} set a new password but left the account signed in elsewhere`, 'end every session of the account after a reset: endSessions(userId) from ./_signin')
+        const afterFirst = hashOf(a.id)
+        const again = await call(reset.router, 'POST', '/reset', undefined, { token, password: 'probe-third-password-1' })
+        if (ok(again.status) || hashOf(a.id) !== afterFirst) flag(reset, `a reset link worked twice (POST ${reset.shown} answered ${again.status} the second time)`, 'mark the link used in the same update that checks it: takeToken from ./_signin')
+      }
+      const since2 = lastMail()
+      await askReset(a.email)
+      const old = tokenFor(a.email, since2)
+      if (old) {
+        const before = hashOf(a.id)
+        const late = await withClock(25 * 3600_000, () => call(reset.router, 'POST', '/reset', undefined, { token: old, password: 'probe-late-password-1' }))
+        if (ok(late.status) || hashOf(a.id) !== before) flag(reset, `a reset link still worked 25 hours later (POST ${reset.shown} answered ${late.status})`, 'give the link an expiry (30 minutes) and refuse it after: takeToken from ./_signin checks expiresAt')
+      }
+    }
+  }
+
+  // ---- invites ----
+  const invite = route('staff', 'POST', '/invites')
+  const accept = route('public', 'POST', '/accept-invite')
+  if (invite && accept) {
+    const admin = person('admin')
+    const adminCookie = cookie(sessionFor(admin.id))
+    const send = async (email: string) => {
+      const since = lastMail()
+      const res = await call(invite.router, 'POST', '/invites', adminCookie, { email, name: 'Probe invitee', role: 'manager' })
+      return ok(res.status) ? tokenFor(email, since, res.text) : null
+    }
+    const join = (token: string) => call(accept.router, 'POST', '/accept-invite', undefined, { token, password: PW })
+    const userBy = (email: string) => db.select({ id: users.id }).from(users).where(orm.eq(users.email, email)).get() as { id: number } | undefined
+    const email = 'probe-invitee-1@crmrails.invalid'
+    const token = await send(email)
+    if (!token) skipped(`POST ${accept.shown}`, `an admin's POST ${invite.shown} answered no link`)
+    else {
+      checked.push('invite')
+      const table = storedAsIs(token)
+      if (table) flag(invite, `the token of the invite link is stored as it is in table ${table}; anyone who reads the database can join with it`, hashFix)
+      const first = await join(token)
+      const joined = userBy(email)
+      if (!ok(first.status) || !joined) skipped(`POST ${accept.shown}`, `a fresh invite link did not create the account (answered ${first.status} ${first.text.slice(0, 100)})`)
+      else {
+        db.delete(users).where(orm.eq(users.id, joined.id)).run()
+        const again = await join(token)
+        if (ok(again.status) || userBy(email)) flag(accept, `an invite link worked twice (POST ${accept.shown} answered ${again.status} the second time)`, 'mark the invite used in the same update that checks it (usedAt) and refuse a used one')
+      }
+      const lateEmail = 'probe-invitee-2@crmrails.invalid'
+      const lateToken = await send(lateEmail)
+      // In an app with organizations: the admin of another organization does not see this pending invite.
+      const list = route('staff', 'GET', '/invites')
+      if (lateToken && list && ctx.orgId !== undefined && schema.organizations) {
+        const otherOrg = db.insert(schema.organizations).values({ name: 'Probe signin B', slug: 'probe-signin-b' }).returning().get().id
+        const other = db.insert(users).values({ email: 'probe-signin-other@crmrails.invalid', name: 'Probe signin other', passwordHash: hash, role: 'admin', orgId: otherOrg }).returning().get()
+        const seen = await call(list.router, 'GET', '/invites', cookie(sessionFor(other.id)))
+        if (ok(seen.status) && seen.text.includes(lateEmail)) {
+          errors.push({ check: 'tenants', file: list.file, line: list.line, message: `GET ${list.shown} showed an invite of another organization to its admin`, fix: 'add inOrg(c.get("user"), invites.orgId) to the query' })
+        }
+      }
+      if (lateToken) {
+        const late = await withClock(31 * 86400_000, () => join(lateToken))
+        if (ok(late.status) || userBy(lateEmail)) flag(accept, `an invite link still worked 31 days later (POST ${accept.shown} answered ${late.status})`, 'give the invite an expiry (7 days) and refuse it after')
+      }
+    }
+  }
+
+  // ---- sign-up verification (apps with self sign-up) ----
+  const signup = route('public', 'POST', '/signup')
+  const verify = route('public', 'POST', '/verify')
+  if (signup && verify) {
+    const signUp = async (email: string) => {
+      const since = lastMail()
+      await call(signup.router, 'POST', '/signup', undefined, { organization: 'Probe signup', name: 'Probe signup', email, password: PW })
+      return tokenFor(email, since)
+    }
+    const confirm = (token: string) => call(verify.router, 'POST', '/verify', undefined, { token })
+    const token = await signUp('probe-signup-1@crmrails.invalid')
+    if (!token) skipped(`POST ${verify.shown}`, `POST ${signup.shown} sent no e-mail with a link`)
+    else {
+      checked.push('verify')
+      const table = storedAsIs(token)
+      if (table) flag(signup, `the token of the e-mail confirmation link is stored as it is in table ${table}`, hashFix)
+      const first = await confirm(token)
+      if (!ok(first.status)) skipped(`POST ${verify.shown}`, `a fresh confirmation link did not work (answered ${first.status} ${first.text.slice(0, 100)})`)
+      else {
+        const again = await confirm(token)
+        if (ok(again.status)) flag(verify, `an e-mail confirmation link worked twice (POST ${verify.shown} answered ${again.status} the second time)`, 'mark the link used in the same update that checks it: takeToken from ./_signin')
+      }
+      const lateToken = await signUp('probe-signup-2@crmrails.invalid')
+      if (lateToken) {
+        const late = await withClock(31 * 86400_000, () => confirm(lateToken))
+        if (ok(late.status)) flag(verify, `an e-mail confirmation link still worked 31 days later (POST ${verify.shown} answered ${late.status})`, 'give the link an expiry (24 hours) and refuse it after: takeToken from ./_signin checks expiresAt')
+      }
+    }
+  }
+
+  // ---- changing one's own password ----
+  const change = route('staff', 'POST', '/password')
+  if (change) {
+    const u = person()
+    const here = sessionFor(u.id)
+    const elsewhere = sessionFor(u.id)
+    const before = hashOf(u.id)
+    for (const json of [{ current: 'probe-wrong-password', password: 'probe-changed-1' }, { password: 'probe-changed-1' }]) {
+      const res = await call(change.router, 'POST', '/password', cookie(here), json)
+      if (ok(res.status) || hashOf(u.id) !== before) {
+        flag(change, `POST ${change.shown} changed the password without the right current password (sent ${JSON.stringify(json)})`, "require { current } and check it with passwordOk(current, row.passwordHash) from ./_signin before saving; answer 400 when it is wrong")
+        break
+      }
+    }
+    if (hashOf(u.id) === before) {
+      const res = await call(change.router, 'POST', '/password', cookie(here), { current: PW, password: 'probe-changed-1' })
+      if (!ok(res.status) || hashOf(u.id) === before) skipped(`POST ${change.shown}`, `it did not change the password with the right current one (answered ${res.status} ${res.text.slice(0, 100)})`)
+      else {
+        checked.push('password')
+        if (sessionIds(u.id).includes(elsewhere)) flag(change, `POST ${change.shown} changed the password but left the person's other sessions signed in`, "sign out the other sessions: endSessions(user.id, getCookie(c, SESSION_COOKIE)) from ./_signin")
+      }
+    }
+  }
+
+  // ---- two-factor sign-in ----
+  const start = route('staff', 'POST', '/two-factor/start')
+  const turnOn = route('staff', 'POST', '/two-factor/on')
+  const login = route('public', 'POST', '/login')
+  if (start && turnOn && login) {
+    const u = person()
+    const c = cookie(sessionFor(u.id))
+    const started = await call(start.router, 'POST', '/two-factor/start', c)
+    let key: string | null = null
+    try {
+      key = JSON.parse(started.text).secret ?? null
+    } catch {}
+    const step = Math.floor(Date.now() / 30_000)
+    const on = key ? await call(turnOn.router, 'POST', '/two-factor/on', c, { code: probeTotp(key, step) }) : null
+    let recovery: string[] = []
+    try {
+      recovery = on ? (JSON.parse(on.text).recoveryCodes ?? []) : []
+    } catch {}
+    if (!key || !on || !ok(on.status)) skipped('two-factor sign-in', `POST ${start.shown} and ${turnOn.shown} did not turn it on (answered ${started.status}${on ? `, ${on.status} ${on.text.slice(0, 100)}` : ''})`)
+    else {
+      checked.push('two-factor')
+      const signIn = (code?: string) => call(login.router, 'POST', '/login', undefined, { email: u.email, password: PW, ...(code === undefined ? {} : { code }) })
+      /** Calls `fn`; true when it created a session for u. */
+      const signsIn = async (fn: () => Promise<unknown>) => {
+        const before = sessionIds(u.id).length
+        await fn()
+        return sessionIds(u.id).length > before
+      }
+      if (await signsIn(() => signIn())) flag(login, `POST ${login.shown} signed in an account with two-factor sign-in on without a code`, 'when user.totpOn, answer { needsCode: true } without a session unless secondFactorOk(user, code) from ./_signin')
+      const right = new Set([-1, 0, 1, 2].map((d) => probeTotp(key!, step + d)))
+      const wrong = ['000000', '111111', '222222'].find((x) => !right.has(x))!
+      if (await signsIn(() => signIn(wrong))) flag(login, `POST ${login.shown} signed in an account with two-factor sign-in on with a wrong code`, 'check the code with secondFactorOk(user, code) from ./_signin')
+      const next = probeTotp(key, step + 2)
+      const firstUse = await withClock(60_000, () => signsIn(() => signIn(next)))
+      if (firstUse) {
+        if (await withClock(60_000, () => signsIn(() => signIn(next)))) flag(login, `the same two-factor code signed in twice (POST ${login.shown})`, 'remember the time step of the last code used (totpLastStep) and refuse codes at or before it: secondFactorOk from ./_signin')
+      } else skipped(`two-factor codes on POST ${login.shown}`, 'a right code did not sign in')
+      if (recovery[0]) {
+        if (await signsIn(() => signIn(recovery[0]))) {
+          if (await signsIn(() => signIn(recovery[0]))) flag(login, `a recovery code signed in twice (POST ${login.shown})`, 'remove a recovery code once it is used: secondFactorOk from ./_signin')
+        } else skipped(`recovery codes on POST ${login.shown}`, 'a fresh recovery code did not sign in')
+      }
+    }
+  }
+  if (checked.length) stats.signin = checked
 }
 
 /**

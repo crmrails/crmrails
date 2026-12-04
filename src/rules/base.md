@@ -32,7 +32,7 @@ Each `add` prints what it wrote (routes, JSON fields, pages, files) and where bu
 
 Bookings (hours, free slots, no double booking, a public page): `add booking <plural> --resource <table> [--service <table>]`; recipe: `crmrails help booking`.
 
-Recipes, `crmrails help <topic>`: `totals` (warehouse, stock, debts, sums), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees only requests assigned to them), `accounts` (residents, dealers see only their rows), `reports` (charts, CSV/Excel export, print forms, PDF).
+Recipes, `crmrails help <topic>`: `totals` (a warehouse: stock, debts), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees only assigned requests), `accounts` (residents, dealers see only their rows), `reports` (charts, CSV/Excel export, print forms, PDF), `signin` (reset, invites, 2FA: links expire and work once).
 
 ## Where things go
 

@@ -149,7 +149,7 @@ function apiGuards(root, { probed }) {
 }
 
 // Tables that belong to the whole app, not to one organization.
-const ORG_FREE_TABLES = new Set(['sessions', 'organizations', 'mailOutbox', 'jobRuns', 'remindersSent'])
+const ORG_FREE_TABLES = new Set(['sessions', 'organizations', 'mailOutbox', 'jobRuns', 'remindersSent', 'authTokens'])
 
 /** In an app with organizations (crmrails.json "tenants"): every table in app/db has orgId, or its rows are shared by every organization. */
 function tenantTables(root, config) {
@@ -464,6 +464,7 @@ export async function check({ pretty = false } = {}) {
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
       if (p.uploads?.length) parts.push(`files planted in ${p.uploads.join(', ')} and not sent to whoever may not see the row`)
       if (p.reports?.length) parts.push(`reports compared for manager B before and after manager A adds rows: ${p.reports.join(', ')}`)
+      if (p.signin?.length) parts.push(`sign-in misuse tried on ${p.signin.join(', ')}`)
       console.log(`  probe: ${parts.join('; ')}`)
     }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)

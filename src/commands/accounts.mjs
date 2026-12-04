@@ -11,6 +11,7 @@ import { insertAtMarker } from '../lib/packs.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
+import { ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { LIST_MAX, cellOf, fileHref, findTable, formFields, formParts, isChoice, labelOf, linkQueries, lit, localeKeys, pageImports, sampleOf, tr, used, zodOf } from './entity.mjs'
 
 const USAGE = `usage: crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup] [--title <label>]
@@ -174,6 +175,9 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   }
   for (const e of [...sees, ...reads]) written[`app/ui/pages/${K}${e.Plural}.tsx`] = cabinetPage(a, e)
   for (const [rel, text] of Object.entries(written)) writeFileSync(join(root, rel), text)
+  // Apps made before the sign-in basics get the password helpers the auth routes use.
+  ensureTemplateFiles(root, ['app/api/_password.ts'])
+  ensureRussian(root, ['Set a new password', 'Hello, {name}. To set a new password, open this link within 30 minutes: {link} If you did not ask for it, ignore this message.', 'Forgot your password?', 'If this e-mail has an account, a link to set a new password is on its way. It works for 30 minutes.'])
 
   const inserts = [
     { file: 'app/db/schema.ts', marker: 'schema', line: `export * from './${k}Accounts'` },
@@ -406,13 +410,14 @@ function authFile(a) {
   body.push(`      .where(and(eq(${k}Invites.tokenHash, hashToken(token)), isNull(${k}Invites.usedAt), gt(${k}Invites.expiresAt, new Date())))`)
   body.push(`      .get()`)
   body.push(`    if (!invite) throw new HTTPException(410, { message: 'this invite link was already used or has expired; ask for a new one' })`)
-  body.push(`    const passwordHash = await Bun.password.hash(password)`)
+  body.push(`    const passwordHash = await hashPassword(password)`)
   body.push(`    const accountId = db.transaction((tx) => {`)
   body.push(`      tx.update(${k}Invites).set({ usedAt: new Date() }).where(eq(${k}Invites.tokenHash, invite.tokenHash)).run()`)
   body.push(`      const existing = tx.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email)).get()`)
-  body.push(`      // A new invite for an e-mail that has an account: a new password, and the ${words(rec.singular)} of the invite.`)
+  body.push(`      // A new invite or a forgot-password link for an e-mail that has an account: a new password, the ${words(rec.singular)} of the link, and every other session ends.`)
   body.push(`      if (existing) {`)
   body.push(`        tx.update(${k}Accounts).set({ passwordHash, ${R}: invite.${R} }).where(eq(${k}Accounts.id, existing.id)).run()`)
+  body.push(`        tx.delete(${k}Sessions).where(eq(${k}Sessions.accountId, existing.id)).run()`)
   body.push(`        return existing.id`)
   body.push(`      }`)
   body.push(`      return tx.insert(${k}Accounts).values({ ${R}: invite.${R}, email: invite.email, name: invite.name, passwordHash }).returning({ id: ${k}Accounts.id }).get().id`)
@@ -420,10 +425,26 @@ function authFile(a) {
   body.push(`    setCookie(c, COOKIE, startSession(accountId), cookieOptions)`)
   body.push(`    return c.json({ ok: true })`)
   body.push(`  })`)
+  body.push(`  // Forgot password: the same answer for any address; an account gets a one-time link (30 minutes) to /join, which sets a new password.`)
+  body.push(`  .post('/forgot', rateLimit({ max: 5, windowSec: 600 }), body(z.object({ email: z.email().toLowerCase() })), (c) => {`)
+  body.push(`    const { email } = c.req.valid('json')`)
+  body.push(`    const account = db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email)).get()`)
+  body.push(`    if (account) {`)
+  body.push(`      const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')`)
+  body.push(`      db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}: account.${R}, email, name: account.name, expiresAt: new Date(Date.now() + 30 * 60_000) }).run()`)
+  body.push(`      const link = \`\${(process.env.APP_URL ?? new URL(c.req.url).origin).replace(/\\/$/, '')}/#/${k}/join/\${token}\``)
+  body.push(`      sendMail({`)
+  body.push(`        to: email,`)
+  body.push(`        subject: t('Set a new password'),`)
+  body.push(`        text: t('Hello, {name}. To set a new password, open this link within 30 minutes: {link} If you did not ask for it, ignore this message.', { name: account.name, link }),`)
+  body.push(`      })`)
+  body.push(`    }`)
+  body.push(`    return c.json({ ok: true })`)
+  body.push(`  })`)
   body.push(`  .post('/login', rateLimit({ max: 10, windowSec: 300 }), body(z.object({ email: z.email().toLowerCase(), password })), async (c) => {`)
   body.push(`    const { email, password } = c.req.valid('json')`)
   body.push(`    const account = db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email)).get()`)
-  body.push(`    if (!account || !(await Bun.password.verify(password, account.passwordHash))) throw new HTTPException(401, { message: 'wrong email or password' })`)
+  body.push(`    if (!account || !(await verifyPassword(password, account.passwordHash))) throw new HTTPException(401, { message: 'wrong email or password' })`)
   body.push(`    setCookie(c, COOKIE, startSession(account.id), cookieOptions)`)
   body.push(`    return c.json({ ok: true })`)
   body.push(`  })`)
@@ -442,7 +463,7 @@ function authFile(a) {
     body.push(`      throw new HTTPException(409, { message: 'this email already has an account; sign in instead' })`)
     body.push(`    }`)
     body.push(`    const owner = teamOwner()`)
-    body.push(`    const passwordHash = await Bun.password.hash(password)`)
+    body.push(`    const passwordHash = await hashPassword(password)`)
     body.push(`    const accountId = db.transaction((tx) => {`)
     body.push(`      const linked = tx.insert(${rec.plural}).values({ ${label.key}: name, ${owner}: owner }).returning({ id: ${rec.plural}.id }).get()`)
     body.push(`      return tx.insert(${k}Accounts).values({ ${R}: linked.id, email, name, passwordHash }).returning({ id: ${k}Accounts.id }).get().id`)
@@ -462,6 +483,9 @@ function authFile(a) {
   L.push(`import { rateLimit } from './_guard'`)
   L.push(`import { body } from './_validate'`)
   L.push(`import { COOKIE, accountFromSession, cookieOptions, hashToken, startSession } from './_${k}'`)
+  L.push(`import { hashPassword, verifyPassword } from './_password'`)
+  L.push(`import { sendMail } from './_mail'`)
+  L.push(`import { t } from '../i18n'`)
   return L.join('\n') + '\n\n' + code + '\n'
 }
 
@@ -734,6 +758,12 @@ function SignIn({ signup, onDone }: { signup: boolean; onDone: () => void }) {
     @send
     onDone()
   })
+  // Forgot password: a one-time link to the e-mail (30 minutes); the answer is the same whether the account exists or not.
+  const [sent, setSent] = useState(false)
+  const forgot = useAction(async () => {
+    await call(client.api['@k-auth'].forgot.$post({ json: { email: form.email } }))
+    setSent(true)
+  })
   const submit = (e: FormEvent) => {
     e.preventDefault()
     action.run()
@@ -756,6 +786,13 @@ function SignIn({ signup, onDone }: { signup: boolean; onDone: () => void }) {
           </Field>
           <ErrorText error={action.error} />
           <Button disabled={action.busy}>{mode === 'signup' ? t('Create an account') : t('Sign in')}</Button>
+          {mode === 'login' && (
+            <Button type="button" variant="ghost" disabled={!form.email || forgot.busy} onClick={() => forgot.run()}>
+              {t('Forgot your password?')}
+            </Button>
+          )}
+          {sent && <p className="muted">{t('If this e-mail has an account, a link to set a new password is on its way. It works for 30 minutes.')}</p>}
+          <ErrorText error={forgot.error} />
           {signup && (
             <Button type="button" variant="ghost" onClick={() => setMode(mode === 'signup' ? 'login' : 'signup')}>
               {mode === 'signup' ? t('I have an account') : t('Create an account')}
@@ -770,7 +807,7 @@ function SignIn({ signup, onDone }: { signup: boolean; onDone: () => void }) {
   const send = signup
     ? `if (mode === 'signup') await call(client.api['${k}-auth'].signup.$post({ json: form }))\n    else await call(client.api['${k}-auth'].login.$post({ json: { email: form.email, password: form.password } }))`
     : `// No sign-up for ${words(k)}s (crmrails add accounts without --signup): staff send invite links.\n    if (mode === 'login') await call(client.api['${k}-auth'].login.$post({ json: { email: form.email, password: form.password } }))`
-  return text.replace('  // @signup\n', '').replace('@send', send)
+  return text.replace('  // @signup\n', '').replace('@send', send).replace("'@k-auth'", `'${k}-auth'`)
 }
 
 function joinPage({ k, K }) {
@@ -1071,14 +1108,29 @@ function testFile(a) {
   T.push(`  expect((await send(joined.cookie.split(';')[0], 'GET', '${ownPath}')).status).toBe(200)`)
   T.push(`  expect((await send('', 'POST', '/${k}-auth/join', { token, password: 'secret-123' })).status).toBe(410)`)
   T.push(`})`)
+  T.push('')
+  T.push(`test('a forgotten password: the same answer for any e-mail; the link sets a new password once and ends the other sessions', async () => {`)
+  T.push(`  const a = ${k}(seed(${rec.plural}).id)`)
+  T.push(`  const unknown = await send('', 'POST', '/${k}-auth/forgot', { email: 'nobody-${k}@example.test' })`)
+  T.push(`  const known = await send('', 'POST', '/${k}-auth/forgot', { email: a.account.email })`)
+  T.push(`  expect([known.status, known.body]).toEqual([unknown.status, unknown.body])`)
+  T.push(`  const mail = db.select().from(mailOutbox).where(eq(mailOutbox.to, a.account.email)).orderBy(desc(mailOutbox.id)).get()`)
+  T.push(`  const token = String(mail?.text.match(/#\\/${k}\\/join\\/([\\w-]+)/)?.[1])`)
+  T.push(`  const joined = await send('', 'POST', '/${k}-auth/join', { token, password: 'new-secret-123' })`)
+  T.push(`  expect(joined.status).toBe(200)`)
+  T.push(`  expect((await a.request('GET', '${ownPath}')).status).toBe(401)`)
+  T.push(`  expect((await send('', 'POST', '/${k}-auth/login', { email: a.account.email, password: 'new-secret-123' })).status).toBe(200)`)
+  T.push(`  expect((await send('', 'POST', '/${k}-auth/join', { token, password: 'other-secret-123' })).status).toBe(410)`)
+  T.push(`})`)
   const code = T.join('\n')
   const H = []
   H.push(`// ${K} accounts: tests written by \`crmrails add accounts\`. crmrails check runs them, and its probe calls every`)
   H.push(`// route as another ${words(k)} and as staff. Add the rules of what ${words(k)}s may do here.`)
   H.push(`import { expect, test } from 'bun:test'`)
   H.push(`import { db } from '../db/client'`)
+  H.push(`import { desc, eq } from 'drizzle-orm'`)
   if (F) H.push(`import { mkdirSync, writeFileSync } from 'node:fs'`, `import { join } from 'node:path'`, `import { UPLOADS_DIR } from '../api/_files'`)
-  const tables = [...new Set([rec.plural, ...(S ? [S.plural] : []), ...(F ? [F.e.plural] : []), ...(S?.create ? S.input.filter((f) => f.type === 'ref' && f.required).map((f) => f.ref) : []), `${k}Accounts`, `${k}Sessions`])]
+  const tables = [...new Set([rec.plural, ...(S ? [S.plural] : []), ...(F ? [F.e.plural] : []), ...(S?.create ? S.input.filter((f) => f.type === 'ref' && f.required).map((f) => f.ref) : []), `${k}Accounts`, `${k}Sessions`, 'mailOutbox'])]
   H.push(`import { ${tables.join(', ')} } from '../db/schema'`)
   H.push(`import { api } from '../api'`)
   H.push(`import { COOKIE } from '../api/_${k}'`)

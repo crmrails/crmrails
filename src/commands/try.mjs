@@ -1,6 +1,6 @@
 // crmrails try: run the app for real and use it the way people will, then stop it.
 // Starts `bun server.ts` on a free port with a temporary database (data.db is never touched), signs up an admin,
-// adds managers A and B, and for every entity made by `crmrails add entity`: A creates, lists (a page of one, a search),
+// invites managers A and B (each sets a password from the one-time link), and for every entity made by `crmrails add entity`: A creates, lists (a page of one, a search),
 // reads, updates and deletes a row, and an empty PATCH answers 400; the admin reads it, and a row the admin links to
 // A's record (--parent or a required link) is A's; B is refused it (404 on owned rows, 403 on edits of shared ones)
 // and cannot link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor; every
@@ -175,9 +175,21 @@ export async function tryApp({ root = findRoot() } = {}) {
       [A, 'a'],
       [B, 'b'],
     ]) {
-      want(team, await admin('POST', '/users', { email: `manager-${n}@example.com`, password: PASSWORD, name: `Manager ${n.toUpperCase()}`, role: 'manager' }), 200)
+      // An invite answers its one-time link; the manager sets a password with it and is signed in.
+      const invited = await admin('POST', '/users/invites', { email: `manager-${n}@example.com`, name: `Manager ${n.toUpperCase()}`, role: 'manager' })
+      const token = want(team, invited, 200) ? String(invited.body?.link ?? '').split('/').pop() : ''
+      if (invited.status === 200 && !token) team.push(`${shown(invited)}: the answer has no link (app/api/users.ts)`)
+      if (token) {
+        want(team, await who('POST', '/auth/accept-invite', { token, password: PASSWORD }), 200)
+        const reused = await anon('POST', '/auth/accept-invite', { token, password: PASSWORD })
+        if (reused.status >= 200 && reused.status < 300) team.push(`${shown(reused)}: an invite link worked twice`)
+      }
       want(team, await who('POST', '/auth/login', { email: `manager-${n}@example.com`, password: PASSWORD }), 200)
     }
+    // Manager A changes their password: the current one is required.
+    want(team, await A('POST', '/account/password', { current: 'not-the-password', password: PASSWORD + '-2' }), 400)
+    want(team, await A('POST', '/account/password', { current: PASSWORD, password: PASSWORD }), 200)
+    want(team, await anon('POST', '/auth/forgot', { email: 'manager-a@example.com' }), 200)
     want(team, await A('GET', '/users'), 403)
     const aId = (await A('GET', '/auth/me')).body?.user?.id ?? null
     want(team, await A('GET', '/users/names'), 200)
@@ -202,7 +214,7 @@ export async function tryApp({ root = findRoot() } = {}) {
         else want(team, r, 404)
       }
     }
-    report('team', team, tenants ? "sign-up makes an organization and its admin; the admin adds managers; only the admin manages the team; another organization's admin sees none of them" : 'the first account is admin; the admin adds managers; only the admin manages the team')
+    report('team', team, tenants ? "sign-up makes an organization and its admin; the admin invites managers, who set their passwords from the link once; only the admin manages the team; another organization's admin sees none of them" : 'the first account is admin; the admin invites managers, who set their passwords from the link once; only the admin manages the team')
     if (team.length) return finish()
 
     // ---- entities ----
@@ -430,7 +442,10 @@ export async function tryApp({ root = findRoot() } = {}) {
       const problems = []
       const R = session(`the ${role}`)
       const email = `${role.toLowerCase()}@example.com`
-      want(problems, await admin('POST', '/users', { email, password: PASSWORD, name: `Try ${role}`, role }), 200)
+      // Invited like everyone on the team: the role sets a password from the one-time link.
+      const invited = await admin('POST', '/users/invites', { email, name: `Try ${role}`, role })
+      const token = want(problems, invited, 200) ? String(invited.body?.link ?? '').split('/').pop() : ''
+      if (token) want(problems, await R('POST', '/auth/accept-invite', { token, password: PASSWORD }), 200)
       want(problems, await R('POST', '/auth/login', { email, password: PASSWORD }), 200)
       const me = (await R('GET', '/auth/me')).body?.user
       if (!me?.id) {

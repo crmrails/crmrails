@@ -1,7 +1,7 @@
 // Organizations: `crmrails create <dir> --tenants`, or `crmrails add tenants` in an app without entities yet.
 // Replaces a few base files with their tenant versions (template/tenants/base): an organizations table, orgId on
-// users, sign-up that creates an organization and its admin, a team limited to one organization, visibleTo/inOrg
-// that filter by organization first. From then on `add entity`, `add form` and `import` write orgId too.
+// users and invites, sign-up that creates an organization and its admin (and e-mails a link that confirms the address),
+// a team limited to one organization, visibleTo/inOrg that filter by organization first. From then on `add entity`, `add form` and `import` write orgId too.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TEMPLATE_DIR, TENANTS_DIR } from '../lib/paths.mjs'
@@ -20,6 +20,12 @@ const RU = {
   person: 'сотрудник',
   organization: 'организация',
   'nobody can take this yet: the organization has no people': 'Принять это пока некому: в организации нет сотрудников',
+  'Confirm your e-mail': 'Подтвердите почту',
+  'Hello, {name}. To confirm this e-mail address, open this link within 24 hours: {link}': 'Здравствуйте, {name}. Чтобы подтвердить этот адрес, откройте ссылку в течение 24 часов: {link}',
+  'Confirm your e-mail: we sent a link to {email}.': 'Подтвердите почту: мы отправили ссылку на {email}.',
+  'Send the link again': 'Отправить ссылку ещё раз',
+  'Sent again.': 'Отправлено ещё раз.',
+  'Hello, {name}. {who} invited you to {organization}. To set your password and sign in, open this link within 7 days: {link}': 'Здравствуйте, {name}. {who} приглашает вас в {organization}. Чтобы задать пароль и войти, откройте эту ссылку в течение 7 дней: {link}',
 }
 
 const lit = (s) => `'${s.replace(/'/g, "\\'")}'`
