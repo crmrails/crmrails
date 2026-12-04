@@ -207,7 +207,7 @@ export function themeCss(theme) {
   if (Object.keys(fam.light).length) light['focus-ring'] = fam.light.accent
   const dark = { ...fam.dark }
   if (Object.keys(fam.dark).length) dark['focus-ring'] = fam.dark.accent
-  const knobs = [`--accent ${t.accent}`, `--neutral ${t.neutral}`, `--font ${t.font}`, `--radius ${t.radius}`, `--density ${t.density}`, `--mode ${t.mode}`].join(' ')
+  const knobs = [`--accent "${t.accent}"`, `--neutral ${t.neutral}`, `--font ${/\s/.test(t.font) ? `"${t.font}"` : t.font}`, `--radius ${t.radius}`, `--density ${t.density}`, `--mode ${t.mode}`].join(' ')
   return [
     '/* The app\'s theme, written by `crmrails theme` (also stored in crmrails.json "theme").',
     `   Made with: crmrails theme ${knobs}`,
