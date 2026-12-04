@@ -429,6 +429,7 @@ export async function check({ pretty = false } = {}) {
       parts.push(p.seeded.length ? `managers kept apart on ${p.seeded.join(', ')}` : 'no tables with an owner, so no manager-vs-manager read test')
       if (p.creatorEdit?.length) parts.push(`only the creator edits ${p.creatorEdit.join(', ')}`)
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
+      if (p.reports?.length) parts.push(`reports compared for manager B before and after manager A adds rows: ${p.reports.join(', ')}`)
       console.log(`  probe: ${parts.join('; ')}`)
     }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)

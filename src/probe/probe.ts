@@ -9,6 +9,9 @@
 //               an owned table, nor of a shared (staff-only) table unless app/db marks it `// crmrails:public-read: <table>`;
 //               they are called bare and with ?date=<today>&<link>Id=<seeded row> for every link column;
 //   empty edits — a PATCH/PUT with the body {} on manager A's own row answers 4xx, never a server error;
+//   reports   — GET routes of report files (`// crmrails:report` at the top, or a file named like report/dashboard/stats)
+//               answer manager B (and organization B) the same before and after manager A (organization A) adds rows:
+//               sums and counts carry no canary text, so a leak shows only as a changed number;
 //   migrations-on-data — each migration also applies to a database that already has a row in every table.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -24,7 +27,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; reports: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
 let probeIp = 0
 const env = () => ({ ip: `crmrails-probe-${++probeIp}` })
@@ -64,6 +67,18 @@ export function publicReadTables(dbDir: string): Set<string> {
     }
   }
   return out
+}
+
+/** A report file: `// crmrails:report` among the comment lines at the top, or a name that says it counts things. */
+export function isReportFile(file: string, text: string): boolean {
+  const head: string[] = []
+  for (const line of text.split('\n')) {
+    const t = line.trim()
+    if (!t) continue
+    if (!t.startsWith('//')) break
+    head.push(t)
+  }
+  return /\/\/\s*crmrails:report\b/.test(head.join('\n')) || /report|dashboard|stat|analytic|summar/i.test(file.split('/').pop() ?? '')
 }
 
 /** Comment lines at the top of the file: that is where crmrails:public / crmrails:portal must be. */
@@ -712,6 +727,95 @@ async function main() {
             break
           }
         }
+      }
+    }
+  }
+
+  // ---- reports: a sum or a count has no canary text; a leak shows as a number that moves ----
+  // Every GET route of a report file without :params is called as manager B (and, with organizations, as an admin and a
+  // manager of organization B), twice: an answer that changes by itself (the time) is not compared. Then manager A adds
+  // rows to one owned table at a time (each enum value, both booleans, numbers 7, now as every date); if B's answer
+  // changes, the report counts rows B may not see. Organizations: then rows of organization A in its shared tables.
+  const reportRoutes = files.filter((f) => f.kind === 'staff' && isReportFile(f.file, f.text)).flatMap((f) => routesOf(f).filter((r) => r.method === 'GET' && !r.path.includes(':')).map((r) => ({ f, r })))
+  if (reportRoutes.length) {
+    stats.reports = reportRoutes.map(({ r }) => r.shown)
+    const viewers: { cookie: string; as: string; owned: boolean }[] = [{ cookie: B.cookie, as: 'manager B', owned: true }]
+    if (tenant) {
+      viewers.push({ cookie: manager('rx', { role: 'admin', orgId: orgB }).cookie, as: 'the admin of another organization', owned: false })
+      viewers.push({ cookie: manager('ry', { orgId: orgB }).cookie, as: 'a manager of another organization', owned: false })
+    }
+    const answer = async (r: (typeof reportRoutes)[number]['r'], cookie: string) => {
+      const res = await call(r.router, 'GET', fill(r.path, 'x'), cookie)
+      return res.status < 300 ? res.text : null
+    }
+    const pairs = reportRoutes.flatMap((x) => viewers.map((v) => ({ ...x, v })))
+    const look = async () => {
+      const out: (string | null)[] = []
+      for (const p of pairs) out.push(await answer(p.r, p.v.cookie))
+      return out
+    }
+    const [first, second] = [await look(), await look()]
+    let baseline = first.map((a, i) => (a === second[i] ? a : null))
+    const flagged = new Set<string>()
+    /** Rows that manager A (organization A) adds to table t: one per enum value and per boolean value. */
+    const addRows = (t: any, owner: Record<string, unknown>) => {
+      const cols = orm.getTableColumns(t) as Record<string, any>
+      const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
+      const fks = new Set(sqliteCore.getTableConfig(t).foreignKeys.map((fk: any) => keyOf.get(fk.reference().columns[0])))
+      const base: Record<string, unknown> = { ...owner }
+      for (const [key, c] of Object.entries(cols)) {
+        if (key in base || c.primary || fks.has(key)) continue
+        if (c.enumValues?.length) base[key] = c.enumValues[0]
+        else if (c.dataType === 'boolean') base[key] = true
+        else if (c.dataType === 'date') base[key] = new Date()
+        else if (c.dataType === 'number') base[key] = 7
+        else if (c.dataType === 'string') base[key] = `${CANARY}-${orm.getTableName(t)}`
+      }
+      const variants = [base]
+      for (const [key, c] of Object.entries(cols)) {
+        if (!(key in base) || key in owner) continue
+        if (c.enumValues?.length) for (const v of c.enumValues.slice(1)) variants.push({ ...base, [key]: v })
+        if (c.dataType === 'boolean') variants.push({ ...base, [key]: false })
+      }
+      let added = 0
+      for (const v of variants.slice(0, 24)) {
+        // Text gets a new suffix per row, so a unique column does not refuse the second one.
+        const row = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === 'string' && cols[k]?.dataType === 'string' && !cols[k]?.enumValues?.length ? `${x}-${crypto.randomUUID().slice(0, 8)}` : x]))
+        try {
+          seed(t, row, { canary: false })
+          added++
+        } catch {}
+      }
+      return added
+    }
+    const compare = async (table: string, onlyOrg: boolean, fix: string) => {
+      const now = await look()
+      pairs.forEach((p, i) => {
+        const key = `${p.f.file} ${p.r.path} ${p.v.as}`
+        if (baseline[i] === null || now[i] === baseline[i] || flagged.has(key) || (onlyOrg && p.v.owned)) return
+        flagged.add(key)
+        if ([...flagged].some((k) => k !== key && k.startsWith(`${p.f.file} ${p.r.path} `))) return
+        errors.push({
+          check: p.v.owned ? 'ownership' : 'tenants',
+          file: p.f.file,
+          line: lineOfRoute(p.f.text, 'GET', p.r.path),
+          message: `report GET ${p.r.shown} changed for ${p.v.as} when ${p.v.owned ? 'manager A' : 'organization A'} added rows to ${table}: it counts rows they may not see`,
+          fix,
+        })
+      })
+      baseline = now
+    }
+    for (const [exp, t] of tables) {
+      if (skipTable(t) || !('ownerId' in orm.getTableColumns(t))) continue
+      if (!addRows(t, { ownerId: A.id, ...(hasOrg(t) ? { orgId: orgA } : {}) })) continue
+      await compare(exp, false, `filter the query that reads ${exp} with visibleTo(c.get('user'), ${exp}.ownerId) from ./_owned, as the list of ${exp} does (bunx crmrails help reports)`)
+    }
+    if (tenant) {
+      for (const [exp, t] of tables) {
+        if (skipTable(t) || 'ownerId' in orm.getTableColumns(t) || !hasOrg(t)) continue
+        const cols = orm.getTableColumns(t) as Record<string, unknown>
+        if (!addRows(t, { orgId: orgA, ...('createdBy' in cols ? { createdBy: A.id } : {}), ...('userId' in cols ? { userId: A.id } : {}) })) continue
+        await compare(exp, true, `filter the query that reads ${exp} with inOrg(c.get('user'), ${exp}.orgId) from ./_owned (bunx crmrails help reports)`)
       }
     }
   }

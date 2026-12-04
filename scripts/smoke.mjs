@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|reports runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -118,6 +118,7 @@ try {
   if (runs('totals')) await totalsSection()
   if (runs('booking')) await bookingSection()
   if (runs('tenants')) await tenantsSection()
+  if (runs('reports')) await reportsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -212,7 +213,7 @@ async function mainSection() {
   ok(readFileSync(join(app, 'app', 'ui', 'pages', 'ContactCard.tsx'), 'utf8').includes("{ key: 'cars', title: t('Cars'), content: <CarsOfContact contactId={r.id} /> },"), 'add entity --parent contacts adds a Cars tab to the contact page')
   ok(cli('add', 'entity', 'cars', 'make:text').status !== 0, 'add entity refuses a name that exists')
   const carsApi = join(app, 'app', 'api', 'cars.ts')
-  const carsOriginal = edit(carsApi, '      visibleTo(user, cars.ownerId),\n', '')
+  const carsOriginal = edit(carsApi, '    visibleTo(user, cars.ownerId),\n', '')
   const leaky = JSON.parse(cli('check').stdout)
   ok(!leaky.ok && leaky.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/cars.ts' && e.message.includes('GET /cars') && e.fix.includes('cars.ownerId')), `a list without visibleTo is flagged as ownership (${JSON.stringify(leaky.errors)})`)
   writeFileSync(carsApi, carsOriginal)
@@ -235,7 +236,7 @@ async function mainSection() {
   const parentCheck = JSON.parse(cli('check').stdout)
   ok(parentCheck.ok && !parentCheck.errors.some((e) => e.check === 'ownership') && parentCheck.probe.seeded.includes('bookings') && !parentCheck.probe.seeded.includes('services'), `a shared parent of owned rows is not a leak (${JSON.stringify(parentCheck.errors)})`)
   const bookingsApi = join(app, 'app', 'api', 'bookings.ts')
-  const bookingsOriginal = edit(bookingsApi, '      visibleTo(user, bookings.ownerId),\n', '')
+  const bookingsOriginal = edit(bookingsApi, '    visibleTo(user, bookings.ownerId),\n', '')
   const bookingsLeak = JSON.parse(cli('check').stdout)
   ok(bookingsLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/bookings.ts' && e.fix.includes('bookings.ownerId')), `a child list without visibleTo is flagged with bookings.ownerId (${JSON.stringify(bookingsLeak.errors)})`)
   writeFileSync(bookingsApi, bookingsOriginal)
@@ -746,7 +747,7 @@ async function crmSection() {
 
   // Leak probe on the generated CRM, and the flow test catching a move it should refuse.
   const dealsApi = join(capp, 'app', 'api', 'deals.ts')
-  const dealsOriginal = edit(dealsApi, '      visibleTo(user, deals.ownerId),\n', '')
+  const dealsOriginal = edit(dealsApi, '    visibleTo(user, deals.ownerId),\n', '')
   const leak = JSON.parse(ccli('check').stdout)
   ok(leak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.fix.includes('deals.ownerId')), `the deals list without visibleTo is flagged (${JSON.stringify(leak.errors.map((e) => e.message))})`)
   writeFileSync(dealsApi, dealsOriginal)
@@ -1168,7 +1169,7 @@ async function trySection() {
 
   // A leak: the list forgets the owner filter.
   const carsApi = join(tapp, 'app', 'api', 'cars.ts')
-  const carsOriginal = edit(carsApi, '      visibleTo(user, cars.ownerId),\n', '')
+  const carsOriginal = edit(carsApi, '    visibleTo(user, cars.ownerId),\n', '')
   const leak = tcli('try')
   ok(leak.status === 1 && leak.stdout.includes('✗ cars:') && leak.stdout.includes("GET /api/cars as manager B: lists manager A's row") && leak.stdout.includes('visibleTo(user, cars.ownerId)') && leak.stdout.trim().endsWith('1 failed'), `try fails on a list that shows another manager's rows, and says where (${leak.stdout.trim()})`)
   writeFileSync(carsApi, carsOriginal)
@@ -1502,7 +1503,7 @@ async function tenantsSection() {
     `try passes in a tenant app with two organizations (${tried.stdout.trim()})`,
   )
   const toolsApiTry = join(tapp, 'app', 'api', 'tools.ts')
-  const toolsBeforeTry = edit(toolsApiTry, '      inOrg(user, tools.orgId),\n', '')
+  const toolsBeforeTry = edit(toolsApiTry, '    inOrg(user, tools.orgId),\n', '')
   const triedLeak = tcli('try')
   ok(triedLeak.status === 1 && triedLeak.stdout.includes('✗ tools:') && triedLeak.stdout.includes("GET /api/tools as another organization's admin: lists a row of another organization") && triedLeak.stdout.includes('inOrg(user, tools.orgId)'), `try fails on a shared list without inOrg, and says where (${triedLeak.stdout.trim()})`)
   writeFileSync(toolsApiTry, toolsBeforeTry)
@@ -1574,7 +1575,7 @@ async function tenantsSection() {
 
   // The probe as another organization: a removed organization filter fails the check.
   const toolsApi = join(tapp, 'app', 'api', 'tools.ts')
-  const toolsOriginal = edit(toolsApi, '      inOrg(user, tools.orgId),\n', '')
+  const toolsOriginal = edit(toolsApi, '    inOrg(user, tools.orgId),\n', '')
   const noOrgList = checkOf()
   ok(noOrgList.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/tools.ts' && e.message.includes('GET /tools returned a row of another organization') && e.fix.includes('inOrg(c.get("user"), tools.orgId)')), `a shared list without inOrg is flagged (${brief(noOrgList)})`)
   writeFileSync(toolsApi, toolsOriginal)
@@ -1657,4 +1658,207 @@ async function tenantsSection() {
   ok(crmCheck.ok && crmCheck.tests.failed === 0 && ['companies', 'contacts', 'deals'].every((t) => crmCheck.probe.orgSeeded?.includes(t)) && !crmCheck.warnings.some((w) => w.check === 'i18n'), `create --tenants --example crm --lang ru passes check (${JSON.stringify({ errors: crmCheck.errors, warnings: crmCheck.warnings?.slice(0, 3) })})`)
   const crmTry = spawnSync('node', [CLI, 'try'], { cwd: join(base, 'crm'), encoding: 'utf8' })
   ok(crmTry.status === 0 && crmTry.stdout.trim().endsWith('all passed'), `try passes on the tenant crm example (${crmTry.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+}
+
+/** The files of a zip whose entries are stored (as _export.ts writes .xlsx), each checked against its CRC-32. */
+function unzipStored(buf) {
+  const files = {}
+  let at = 0
+  while (buf.readUInt32LE(at) === 0x04034b50) {
+    const method = buf.readUInt16LE(at + 8)
+    const crc = buf.readUInt32LE(at + 14)
+    const size = buf.readUInt32LE(at + 18)
+    const nameLen = buf.readUInt16LE(at + 26)
+    const extra = buf.readUInt16LE(at + 28)
+    const name = buf.subarray(at + 30, at + 30 + nameLen).toString('utf8')
+    const data = buf.subarray(at + 30 + nameLen + extra, at + 30 + nameLen + extra + size)
+    if (method !== 0 || crc32(data) !== crc) throw new Error(`zip entry ${name}: method ${method}, crc ${crc32(data) === crc ? 'ok' : 'wrong'}`)
+    files[name] = data.toString('utf8')
+    at += 30 + nameLen + extra + size
+  }
+  return files
+}
+
+// ---- add report, list export, add print: numbers per owner, a leaking report caught, files that follow filters and access ----
+async function reportsSection() {
+  const rapp = join(work, 'reports')
+  const rcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: rapp, encoding: 'utf8' })
+  const file = (rel) => join(rapp, rel)
+  const checkOf = (r = rcli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`))
+  ok(spawnSync('node', [CLI, 'create', 'reports'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for reports')
+  const help = rcli('help', 'reports')
+  const agents = readFileSync(file('AGENTS.md'), 'utf8')
+  ok(help.status === 0 && ['add report sales', '// crmrails:report', 'format=csv|xlsx', 'add print invoices', 'Save as PDF'].every((x) => help.stdout.includes(x)) && agents.includes('crmrails help reports') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help reports prints the recipe; AGENTS.md has one line pointing to it (${Buffer.byteLength(agents)} bytes)`)
+
+  const made = [
+    rcli('add', 'entity', 'clients', 'name:text:required'),
+    rcli('add', 'entity', 'deals', 'title:text:required', 'amount:money', 'stage:status:new,won,lost', 'closedOn:date', 'client:ref:clients:required'),
+    rcli('add', 'entity', 'lines', 'label:text:required', 'qty:int', 'amount:money:required', '--parent', 'deals'),
+  ]
+  const sales = rcli('add', 'report', 'sales', '--from', 'deals', '--group', 'closedOn:month', '--sum', 'amount', '--where', 'stage=won')
+  const more = [rcli('add', 'report', 'pipeline', '--from', 'deals', '--group', 'stage', '--count'), rcli('add', 'report', 'byClient', '--from', 'deals', '--group', 'client', '--sum', 'amount', '--chart', 'bar')]
+  const print = rcli('add', 'print', 'deals', '--template', 'invoice', '--lines', 'lines')
+  ok(made.every((r) => r.status === 0) && more.every((r) => r.status === 0), `entities and two more reports (${[...made, ...more].map((r) => r.stderr.trim()).join(' ')})`)
+  ok(
+    sales.status === 0 && ['GET /api/reports/sales?from=YYYY-MM-DD&to=YYYY-MM-DD', 'owner filter', '/#/reports/sales', 'app/test/sales-report.test.ts'].every((x) => sales.stdout.includes(x)) && sales.stdout.trim().split('\n').length <= 8,
+    `add report prints the route, the access rule, the page and the test (${(sales.stdout + sales.stderr).trim()})`,
+  )
+  ok(print.status === 0 && ['GET /api/print/deals/invoice/:id', 'ISSUER', 'app/ui/pages/DealCard.tsx'].every((x) => print.stdout.includes(x)) && readFileSync(file('app/ui/pages/DealCard.tsx'), 'utf8').includes('/api/print/deals/invoice/'), `add print writes the route and a Print button on the record page (${(print.stdout + print.stderr).trim()})`)
+  const salesApi = readFileSync(file('app/api/salesReport.ts'), 'utf8')
+  ok(salesApi.startsWith('// crmrails:report\n') && salesApi.includes('visibleTo(user, deals.ownerId)') && salesApi.includes("periodOf(deals.closedOn, 'month')") && readFileSync(file('app/ui/pages/SalesReport.tsx'), 'utf8').includes('<Chart'), 'the report file is marked for the check, keeps the owner filter, groups by month; its page draws a Chart')
+  const refusals = [
+    [rcli('add', 'report', 'x', '--from', 'nope', '--group', 'stage', '--count'), 'was not made by crmrails add entity'],
+    [rcli('add', 'report', 'x', '--from', 'deals', '--group', 'amount', '--count'), 'money amounts are summed'],
+    [rcli('add', 'report', 'x', '--from', 'deals', '--group', 'stage', '--sum', 'title'), 'only int and money fields add up'],
+    [rcli('add', 'report', 'x', '--from', 'deals', '--group', 'stage:month', '--count'), 'not a date'],
+    [rcli('add', 'report', 'x', '--from', 'deals', '--group', 'stage', '--count', '--sum', 'amount'), 'pick one'],
+    [rcli('add', 'report', 'sales', '--from', 'deals', '--group', 'stage', '--count'), 'already exists'],
+    [rcli('add', 'print', 'deals', '--template', 'invoice'), 'already exists'],
+  ]
+  ok(refusals.every(([r, msg]) => r.status === 1 && r.stderr.includes(msg)), `add report and add print refuse what they cannot make (${refusals.map(([r]) => r.stderr.trim()).join(' | ')})`)
+
+  const green = checkOf()
+  ok(green.ok && green.tests.failed === 0 && ['/reports/sales', '/reports/pipeline', '/reports/byClient'].every((r) => green.probe.reports?.includes(r)), `check is green; the probe compares the three reports for manager B (${JSON.stringify({ errors: green.errors, tests: green.tests, reports: green.probe.reports })})`)
+  const tried = rcli('try')
+  ok(tried.status === 0 && ['✓ exports: ', '✓ report sales: ', '✓ report pipeline: ', '✓ print deals.invoice: '].every((x) => tried.stdout.includes(x)) && tried.stdout.trim().endsWith('all passed'), `try calls the exports, the reports and the print form (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓ ') || /export|report|print/.test(l)).join(' | ')})`)
+
+  // Over HTTP: two managers and the admin.
+  const RPORT = await freePort()
+  await startServer({}, { cwd: rapp, port: RPORT })
+  try {
+    const boss = session(RPORT)
+    const m1 = session(RPORT)
+    const m2 = session(RPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
+    for (const n of ['m1', 'm2']) await boss('POST', '/users', { email: `${n}@example.com`, password: 'secret123', name: n, role: 'manager' })
+    await m1('POST', '/auth/login', { email: 'm1@example.com', password: 'secret123' })
+    await m2('POST', '/auth/login', { email: 'm2@example.com', password: 'secret123' })
+    const acme = (await m1('POST', '/clients', { name: 'Acme' })).body
+    const zeta = (await m2('POST', '/clients', { name: 'Zeta' })).body
+    const deal = async (who, client, title, amountCents, closedOn, stage) => {
+      const d = (await who('POST', '/deals', { title, amountCents, closedOn, clientId: client.id })).body
+      if (stage !== 'new') await who('PATCH', `/deals/${d.id}`, { stage })
+      return d
+    }
+    const first = await deal(m1, acme, 'Roof repair', 100000, '2026-03-05', 'won')
+    await deal(m1, acme, 'Gutter, small', 50000, '2026-03-20', 'won')
+    await deal(m1, acme, 'Paint', 30000, '2026-04-02', 'won')
+    await deal(m1, acme, 'Lost bid', 999900, '2026-03-07', 'lost')
+    await deal(m2, zeta, 'Zeta secret deal', 200000, '2026-03-10', 'won')
+    const year = '?from=2026-01-01&to=2026-12-31'
+    const s1 = (await m1('GET', `/reports/sales${year}`)).body
+    const s2 = (await m2('GET', `/reports/sales${year}`)).body
+    const sb = (await boss('GET', `/reports/sales${year}`)).body
+    const month = (b, key) => b.rows?.find((r) => r.key === key)?.value
+    ok(s1.total === 180000 && month(s1, '2026-03') === 150000 && month(s1, '2026-04') === 30000 && month(s1, '2026-07') === 0 && s1.rows.length === 12 && s2.total === 200000 && sb.total === 380000, `sales by month: each manager's own won deals, every month of the year, the admin's all (${JSON.stringify({ m1: s1, m2: s2.total, boss: sb.total })})`)
+    ok((await m1('GET', '/reports/sales?from=2026-03-01&to=2026-03-31')).body.total === 150000 && (await m1('GET', '/reports/sales?from=2026-13-01')).status === 400 && (await session(RPORT)('GET', '/reports/sales')).status === 401, 'the period narrows the sum; a bad day is 400; signed-out 401')
+    const pipe = (await m1('GET', '/reports/pipeline')).body
+    const byClient = (await boss('GET', '/reports/byClient')).body
+    ok(pipe.rows?.map((r) => `${r.key}:${r.value}`).join() === 'new:0,won:3,lost:1' && pipe.total === 4 && byClient.rows?.map((r) => r.label).join() === 'Acme,Zeta', `pipeline counts by stage in the stages' order; by client shows the clients' names (${JSON.stringify({ pipe, byClient })})`)
+
+    // Export: the list's filters and its owner filter, as CSV and as .xlsx.
+    const csvIds = async (who, query) => {
+      const text = (await who('GET', `/deals/export?format=csv${query}`)).body
+      return String(text).replace(/^﻿/, '').trim().split('\r\n')
+    }
+    const all = await csvIds(m1, '')
+    const won = await csvIds(m1, '&stage=won')
+    const found = await csvIds(m1, '&q=Gutter')
+    ok(all[0] === 'ID,Title,Amount,Stage,Closed on,Client,Added' && all.length === 5 && !all.join().includes('Zeta') && won.length === 4 && found.length === 2 && found[1].includes('"Gutter, small",500.00,won,2026-03-20,Acme'), `the CSV holds the manager's own rows, follows the stage and search filters, quotes commas (${JSON.stringify({ all, won: won.length, found })})`)
+    const xres = await fetch(`http://localhost:${RPORT}/api/deals/export?format=xlsx&stage=won`, { headers: { cookie: '' } })
+    ok(xres.status === 401, 'the export answers 401 without a session')
+    const login = await fetch(`http://localhost:${RPORT}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'm1@example.com', password: 'secret123' }) })
+    const cookie = login.headers.get('set-cookie').split(';')[0]
+    const xlsx = await fetch(`http://localhost:${RPORT}/api/deals/export?format=xlsx&stage=won`, { headers: { cookie } })
+    let sheet = ''
+    let parts = []
+    try {
+      const zipped = unzipStored(Buffer.from(await xlsx.arrayBuffer()))
+      parts = Object.keys(zipped)
+      sheet = zipped['xl/worksheets/sheet1.xml'] ?? ''
+    } catch (e) {
+      sheet = String(e.message)
+    }
+    ok(
+      xlsx.headers.get('content-type')?.includes('spreadsheetml') && parts.includes('xl/workbook.xml') && parts.includes('[Content_Types].xml') && (sheet.match(/<row /g) ?? []).length === 4 && sheet.includes('Roof repair') && !sheet.includes('Lost bid') && !sheet.includes('Zeta'),
+      `the .xlsx is a valid stored zip with one sheet: the title row and the manager's 3 won deals (${parts.join(' ')} ${sheet.slice(0, 200)})`,
+    )
+
+    // Print form: the record, its lines and their total, for the owner and the admin only.
+    await m1('POST', '/lines', { dealId: first.id, label: 'Shingles <premium>', qty: 3, amountCents: 45000 })
+    await m1('POST', '/lines', { dealId: first.id, label: 'Labour', qty: 1, amountCents: 12000 })
+    const page = await m1('GET', `/print/deals/invoice/${first.id}`)
+    const html = String(page.body)
+    ok(page.status === 200 && html.startsWith('<!doctype html>') && ['@media print', '@page { size: A4', 'Invoice No. ' + first.id, 'Roof repair', 'Acme', 'Shingles &lt;premium&gt;', '$570.00', 'Issued by', 'window.print()'].every((x) => html.includes(x)), `the invoice page shows the deal, its client, the escaped lines and their total, with print CSS (${html.slice(0, 200)})`)
+    ok((await m2('GET', `/print/deals/invoice/${first.id}`)).status === 404 && (await boss('GET', `/print/deals/invoice/${first.id}`)).status === 200, "another manager gets 404 on the invoice; the admin prints it")
+  } finally {
+    await stopServer()
+  }
+
+  // A report that forgets the owner filter, broken on purpose: the probe catches it, and so does the generated test.
+  const salesPath = file('app/api/salesReport.ts')
+  const salesOriginal = edit(salesPath, '          visibleTo(user, deals.ownerId),\n', '')
+  const leak = checkOf()
+  ok(
+    !leak.ok && leak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/salesReport.ts' && e.line > 1 && e.message.includes('report GET /reports/sales changed for manager B') && e.fix.includes('visibleTo')) && leak.errors.some((e) => e.check === 'tests' && e.file?.includes('sales-report.test.ts')),
+    `a report without visibleTo is flagged by the probe and by its test (${brief(leak)})`,
+  )
+  writeFileSync(salesPath, salesOriginal)
+
+  // A report written by hand, marked // crmrails:report: counted over every deal, it is caught; with visibleTo it passes.
+  const indexPath = file('app/api/index.ts')
+  const indexOriginal = readFileSync(indexPath, 'utf8')
+  writeFileSync(indexPath, indexOriginal.replace('// crmrails:imports', "import { numbersRoutes } from './numbers'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/numbers', numbersRoutes)\n  // crmrails:routes"))
+  const numbers = (filter) =>
+    `// crmrails:report\nimport { Hono } from 'hono'\nimport { count } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { deals } from '../db/schema'\nimport { requireUser, type Env } from './_guard'\nimport { visibleTo } from './_owned'\n\nexport const numbersRoutes = new Hono<Env>()\n  .use('*', requireUser)\n  .get('/', (c) => c.json({ deals: db.select({ n: count() }).from(deals).where(${filter}).get()?.n ?? 0 }))\n`
+  writeFileSync(file('app/api/numbers.ts'), numbers('undefined'))
+  const handLeak = checkOf()
+  writeFileSync(file('app/api/numbers.ts'), numbers("visibleTo(c.get('user'), deals.ownerId)"))
+  const handFixed = checkOf()
+  ok(
+    handLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/numbers.ts' && e.message.includes('report GET /numbers changed for manager B when manager A added rows to deals')) && handFixed.ok,
+    `a hand-written report marked // crmrails:report is compared too: a count of every deal is caught, the filtered one passes (${brief(handLeak)} ${brief(handFixed)})`,
+  )
+  rmSync(file('app/api/numbers.ts'))
+  writeFileSync(indexPath, indexOriginal)
+
+  // The export with the owner filter taken out: the probe finds another manager's row in the file.
+  const dealsPath = file('app/api/deals.ts')
+  const dealsOriginal = edit(dealsPath, '.where(listWhere(user, f)).orderBy(desc(deals.id)).limit(EXPORT_MAX)', '.where(undefined).orderBy(desc(deals.id)).limit(EXPORT_MAX)')
+  const exportLeak = checkOf()
+  ok(exportLeak.errors.some((e) => e.check === 'ownership' && e.file === 'app/api/deals.ts' && e.message.includes('GET /deals/export returned a row owned by another manager')), `an export that skips listWhere is flagged (${brief(exportLeak)})`)
+  writeFileSync(dealsPath, dealsOriginal)
+  ok(checkOf().ok, 'putting everything back makes check green')
+
+  // Organizations, in Russian: reports and print forms of a tenant app keep organizations apart and are translated.
+  const tbase = join(work, 'rep-ten')
+  mkdirSync(tbase, { recursive: true })
+  const tapp = join(tbase, 'app')
+  const tcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: tapp, encoding: 'utf8' })
+  const steps = [
+    spawnSync('node', [CLI, 'create', 'app', '--tenants', '--lang', 'ru'], { cwd: tbase, encoding: 'utf8' }),
+    tcli('add', 'entity', 'tools', 'name:text:required:label=Название', 'kind:enum:hand,power:label=Вид', 'price:money:label=Цена', '--shared', '--title', 'Инструменты'),
+    tcli('add', 'entity', 'orders', 'title:text:required:label=Заказ', 'amount:money:label=Сумма', '--title', 'Заказы'),
+    tcli('add', 'report', 'toolKinds', '--from', 'tools', '--group', 'kind', '--sum', 'price', '--title', 'Инструменты по видам'),
+    tcli('add', 'report', 'orderDays', '--from', 'orders', '--group', 'createdAt:day', '--count', '--title', 'Заказы по дням'),
+    tcli('add', 'print', 'orders', '--template', 'work-order'),
+  ]
+  ok(steps.every((r) => r.status === 0), `a Russian tenant app with a shared and an owned report and a print form (${steps.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const tGreen = checkOf(tcli('check'))
+  const myWarnings = tGreen.warnings.filter((w) => w.check === 'i18n' && /Report|Print|kit\.tsx|locales/.test(w.file ?? '') && !/'(Kind|hand|power|Price|Title|Amount|Name|tool|order)'/.test(w.message))
+  ok(tGreen.ok && tGreen.tests.failed === 0 && tGreen.probe.reports?.length === 2 && !myWarnings.length, `check is green; reports and print texts are translated (${JSON.stringify({ errors: tGreen.errors, reports: tGreen.probe.reports, warnings: myWarnings })})`)
+  const kindsPath = join(tapp, 'app', 'api', 'toolKindsReport.ts')
+  const kindsOriginal = edit(kindsPath, '          inOrg(user, tools.orgId),\n', '')
+  const orgLeak = checkOf(tcli('check'))
+  ok(orgLeak.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/toolKindsReport.ts' && e.message.includes('organization A added rows to tools') && e.fix.includes('inOrg')), `a shared report without inOrg is flagged for another organization (${brief(orgLeak)})`)
+  writeFileSync(kindsPath, kindsOriginal)
+  const tTry = tcli('try')
+  ok(tTry.status === 0 && tTry.stdout.includes('✓ report toolKinds: ') && tTry.stdout.includes("✓ print orders.work-order: A's row prints as HTML for paper; B gets 404; another organization's admin 404"), `try on the tenant app (${tTry.stdout.trim().split('\n').filter((l) => !l.startsWith('✓ ') || /report|print/.test(l)).join(' | ')})`)
 }
