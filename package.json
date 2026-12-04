@@ -44,6 +44,7 @@
     "llm"
   ],
   "license": "MIT",
+  "author": "crmrails (https://crmrails.com)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/crmrails/crmrails.git"
