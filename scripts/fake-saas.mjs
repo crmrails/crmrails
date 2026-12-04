@@ -5,6 +5,7 @@
 //   GET /v1/deals?cursor=&limit=           cursor      → { items, next_cursor }
 //   GET /v1/projects?page=                 next link   → [ ... ] with a Link: <…>; rel="next" header
 //   GET /v1/users                          the source's users → [{ id, email }]
+//   GET /v1/tasks?page=&per_page=          tasks of deals with a responsible user → { tasks } (an empty page ends the list)
 //   POST /v1/items/search                  { filter: { active: true }, page: { number, size } } → { data, has_more }
 //   GET /hook/$FAKE_HOOK_TOKEN/deals/:id/comments   a token in the path (a Bitrix24 webhook) → { comments }
 //   POST /oauth/token                      grant_type=refresh_token, client_id, client_secret, refresh_token (form);
@@ -46,6 +47,8 @@ const data = {
     { id: 502, email: 'oleg@example.com' },
     { id: 503, email: 'gone@example.com' },
   ],
+  // Tasks of deals d1-d6: odd ones are Anna's (501), even ones Oleg's (502); t3 is done.
+  '/v1/tasks': range(6).map((i) => ({ id: `t${i}`, text: `Task ${i}`, deal_id: `d${i}`, responsible_user_id: i % 2 ? 501 : 502, complete_till: 1767225600 + i * 86400, is_completed: i === 3 })),
   // Item 10 is archived: only a request with filter.active = true leaves it out.
   '/v1/items/search': range(10).map((i) => ({ id: `it_${i}`, name: `Item ${i}`, sku: `SKU-${i}`, active: i !== 10 })),
   '/v1/projects': range(7).map((i) => ({ id: `p${i}`, name: `Project ${i}`, budget: 1000 * i + 0.99, start: `2026-0${i}-15`, company: `org_${i}` })),
@@ -155,6 +158,10 @@ const server = createServer((req, res) => {
   if (path === '/v1/people') {
     const per = Number(url.searchParams.get('per_page') ?? 5)
     return send(res, 200, { results: rows.slice((page - 1) * per, page * per), page })
+  }
+  if (path === '/v1/tasks') {
+    const per = Number(url.searchParams.get('per_page') ?? 4)
+    return send(res, 200, { tasks: rows.slice((page - 1) * per, page * per) })
   }
   if (path === '/v1/deals') {
     const at = Number(Buffer.from(url.searchParams.get('cursor') ?? 'MA==', 'base64').toString())

@@ -1,5 +1,5 @@
 {
-  "about": "Bitrix24 REST through an incoming webhook, written from its public docs (https://apidocs.bitrix24.ru). Not tested against a live portal: check the field names (custom fields are UF_CRM_...) and the stage ids (STAGE_ID, with C<n>: for other pipelines) with --dry-run. In .env: BITRIX24_DOMAIN=yourcompany.bitrix24.ru and BITRIX24_WEBHOOK=<user id>/<webhook code> from the webhook URL https://yourcompany.bitrix24.ru/rest/<user id>/<webhook code>/; the webhook needs crm and user scopes. Lists answer 50 rows per call, the next start comes in \"next\".",
+  "about": "Bitrix24 REST through an incoming webhook, written from its public docs (https://apidocs.bitrix24.ru). Not tested against a live portal: check the field names (custom fields are UF_CRM_...) and the stage ids (STAGE_ID, with C<n>: for other pipelines) with --dry-run. In .env: BITRIX24_DOMAIN=yourcompany.bitrix24.ru and BITRIX24_WEBHOOK=<user id>/<webhook code> from the webhook URL https://yourcompany.bitrix24.ru/rest/<user id>/<webhook code>/; the webhook needs crm and user scopes. Lists answer 50 rows per call, the next start comes in \"next\". tasks are the deal to-dos (crm.activity.list, PROVIDER_ID CRM_TODO; portals that keep them as tasks: PROVIDER_ID TASKS, or tasks.task.list) for crmrails add tasks --on deals; dealComments is the table of crmrails add comments deals (crmrails help crm).",
   "source": "bitrix24",
   "baseUrl": "https://{BITRIX24_DOMAIN}/rest/{BITRIX24_WEBHOOK}",
   "rateLimit": { "perSecond": 2 },
@@ -47,7 +47,21 @@
         "ownerId": { "path": "ASSIGNED_BY_ID", "usersFrom": { "method": "POST", "endpoint": "/user.get.json", "items": "result", "id": "ID", "email": "EMAIL" } }
       }
     },
-    "comments": {
+    "tasks": {
+      "method": "POST",
+      "endpoint": "/crm.activity.list.json",
+      "body": { "order": { "ID": "ASC" }, "filter": { "OWNER_TYPE_ID": 2, "PROVIDER_ID": "CRM_TODO" }, "select": ["ID", "SUBJECT", "DEADLINE", "COMPLETED", "OWNER_ID", "RESPONSIBLE_ID"] },
+      "items": "result",
+      "id": "ID",
+      "fields": {
+        "title": "SUBJECT",
+        "due": { "path": "DEADLINE", "transform": "date" },
+        "status": { "path": "COMPLETED", "map": { "Y": "done", "N": "open" }, "default": "open" },
+        "dealId": { "ref": "deals", "path": "OWNER_ID" },
+        "ownerId": { "path": "RESPONSIBLE_ID", "usersFrom": { "method": "POST", "endpoint": "/user.get.json", "items": "result", "id": "ID", "email": "EMAIL" } }
+      }
+    },
+    "dealComments": {
       "method": "POST",
       "endpoint": "/crm.timeline.comment.list.json",
       "forEach": "deals",
@@ -57,7 +71,8 @@
       "fields": {
         "body": "COMMENT",
         "dealId": { "ref": "deals", "path": "$parent" },
-        "createdAt": { "path": "CREATED", "transform": "date" }
+        "createdAt": { "path": "CREATED", "transform": "date" },
+        "createdBy": { "path": "AUTHOR_ID", "usersFrom": { "method": "POST", "endpoint": "/user.get.json", "items": "result", "id": "ID", "email": "EMAIL" } }
       }
     }
   }

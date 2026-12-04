@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { addEntity } from '../commands/entity.mjs'
 import { addForm } from '../commands/form.mjs'
+import { addBulk, addCalendar, addComments, addTasks, addViews } from '../commands/crm.mjs'
 import * as crm from './crm.mjs'
 
 export const EXAMPLES = { crm }
@@ -15,7 +16,7 @@ export async function buildExample(root, name, lang) {
   const { steps, ru } = EXAMPLES[name]
   const commands = []
   for (const [kind, ...argv] of steps) {
-    const run = kind === 'entity' ? addEntity : addForm
+    const run = { entity: addEntity, form: addForm, tasks: addTasks, calendar: addCalendar, views: addViews, bulk: addBulk, comments: addComments }[kind]
     await run(argv, { root, snapshot: false, migrate: false, quiet: true })
     commands.push(`bunx crmrails add ${kind} ${argv.map(quote).join(' ')}`)
   }

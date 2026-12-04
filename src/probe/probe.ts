@@ -16,6 +16,8 @@
 //               the rows of account A's record); no GET route sends its bytes to manager B (owned rows), a visitor (public
 //               routes), another customer (portal routes), a staff role outside its rows or account B (account routes);
 //   empty edits — a PATCH/PUT with the body {} on manager A's own row answers 4xx, never a server error;
+//   bulk      — routes ending in /bulk (crmrails add bulk), called by manager B with the ids of manager A's rows, change none of
+//               them; comments on records (// crmrails:comments: in app/db) carry the canary of the record they belong to;
 //   reports   — GET routes of report files (`// crmrails:report` at the top, or a file named like report/dashboard/stats)
 //               answer manager B (and organization B) the same before and after manager A (organization A) adds rows:
 //               sums and counts carry no canary text, so a leak shows only as a changed number;
@@ -38,7 +40,7 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -259,9 +261,21 @@ async function main() {
   const hasOrg = (t: any) => tenant && 'orgId' in (orm.getTableColumns(t) as Record<string, unknown>)
   const publicRead = publicReadTables(join(root, 'app', 'db'))
   const isPublicRead = (t: any) => publicRead.has(orm.getTableName(t)) || tables.some(([exp, tt]) => tt === t && publicRead.has(exp))
+  // Comments on records (crmrails add comments): `// crmrails:comments: dealComments.dealId` in app/db marks a table whose
+  // rows belong to the row their link points at. When that row is owned, they carry the canary like owned rows: manager B
+  // must not read or delete the comments of manager A's deal.
+  const commentParents = new Map<any, any>()
+  for (const spec of markedTables(join(root, 'app', 'db'), 'comments')) {
+    const [name, key] = spec.split('.')
+    const t = schema[name] ?? tableByName.get(name)
+    const col = t && key ? (orm.getTableColumns(t) as Record<string, any>)[key] : undefined
+    const fk = col ? sqliteCore.getTableConfig(t).foreignKeys.find((f: any) => f.reference().columns[0] === col) : undefined
+    const parent = fk?.reference().foreignTable
+    if (parent && 'ownerId' in (orm.getTableColumns(parent) as Record<string, unknown>)) commentParents.set(t, parent)
+  }
   const isOwnedTable = (t: any) => {
     const cols = orm.getTableColumns(t) as Record<string, unknown>
-    return 'ownerId' in cols || ('contactId' in cols && !('createdBy' in cols))
+    return 'ownerId' in cols || ('contactId' in cols && !('createdBy' in cols)) || commentParents.has(t)
   }
 
   function seed(table: any, overrides: Record<string, unknown> = {}, { canary = isOwnedTable(table) }: { canary?: boolean } = {}): Record<string, unknown> {
@@ -357,7 +371,7 @@ async function main() {
     }
   }
 
-  const owned = tables.filter(([, t]) => 'ownerId' in orm.getTableColumns(t) && !skipTable(t))
+  const owned = tables.filter(([, t]) => ('ownerId' in orm.getTableColumns(t) || commentParents.has(t)) && !skipTable(t))
   for (const [, t] of owned) {
     try {
       seed(t)
@@ -618,11 +632,17 @@ async function main() {
     return hit ? exportOf(hit) : undefined
   }
   const contactsExport = exportOf('contacts')
+  const exportNameOfTable = (t: any) => tables.find(([, tt]) => tt === t)?.[0] ?? orm.getTableName(t)
   /** A fix that names only columns that exist. */
   const leakFix = (kind: Kind, exp: string | undefined) => {
     const cols = exp ? (orm.getTableColumns(schema[exp]) as Record<string, unknown>) : {}
     if (exp && kind === 'portal' && 'contactId' in cols) return `filter the query (or join) that reads ${exp} with mine(c.get('account'), ${exp}.contactId) from ./_portal`
     if (exp && kind === 'staff' && 'ownerId' in cols) return `add visibleTo(c.get("user"), ${exp}.ownerId) to the query (or join) that reads ${exp}`
+    const parent = exp ? commentParents.get(schema[exp]) : undefined
+    if (parent && kind === 'staff') {
+      const p = exportNameOfTable(parent)
+      return `read the ${p} row with visibleTo(c.get("user"), ${p}.ownerId) first (404 when it is not there), then its ${exp}`
+    }
     if (exp && kind === 'staff' && 'contactId' in cols && contactsExport) return `join ${contactsExport} and add visibleTo(c.get("user"), ${contactsExport}.ownerId) to the query that reads ${exp}`
     return kind === 'portal'
       ? "filter every query of this file with mine(c.get('account'), <table>.contactId) from ./_portal, on the customer's table it reads"
@@ -1061,6 +1081,46 @@ async function main() {
             }
           }
         }
+      }
+    }
+  }
+
+  // ---- bulk routes (crmrails add bulk): POST or PATCH <…>/bulk with { ids, set } or { ids, delete: true } ----
+  // Manager B sends the ids of manager A's rows (the file's own table first, then every planted id) with each kind of
+  // change: delete, a new owner, every other value of each enum column, an edited text. If one of A's rows changes, the
+  // route edits rows B may not see. Changed rows are put back after each call, so one leak does not hide the next.
+  const bulk = files.filter((f) => f.kind === 'staff').flatMap((f) => routesOf(f).filter((r) => (r.method === 'POST' || r.method === 'PATCH') && /\/bulk$/.test(r.path)).map((r) => ({ f, r })))
+  if (bulk.length && watchedCanaries.length) {
+    stats.bulk = bulk.map(({ r }) => r.shown)
+    const planted = [...new Set(canaryIds.map(Number).filter((n) => Number.isInteger(n)))]
+    for (const { f, r } of bulk) {
+      const own = tableFor(f.file)
+      const t = own ? schema[own] : undefined
+      const row = t ? seeded.get(t) : undefined
+      const sets: Record<string, unknown>[] = [{ ownerId: B.id }]
+      for (const [k, c] of Object.entries(t ? (orm.getTableColumns(t) as Record<string, any>) : {})) {
+        const other = c.enumValues?.find((v: string) => v !== row?.[k])
+        if (other) sets.push({ [k]: other })
+      }
+      sets.push(...patchBodies(f.file).filter((b) => Object.keys(b).length))
+      const idSets = [...(row && canaryRows.includes(row) ? [[Number(row.id)]] : []), planted]
+      const bodies = idSets.flatMap((ids) => [{ ids, delete: true }, ...sets.map((set) => ({ ids, set })), ...sets.map((set) => ({ ids, ...set }))])
+      for (const json of bodies) {
+        const before = snapshotOf(watchedCanaries)
+        await call(r.router, r.method, fill(r.path, 'x'), B.cookie, json)
+        const hit = restoreChanged(watchedCanaries, before).map(exportNameOf)[0]
+        if (!hit) continue
+        const owner = 'ownerId' in (orm.getTableColumns(schema[hit] ?? {}) as Record<string, unknown>)
+        errors.push({
+          check: 'ownership',
+          file: f.file,
+          line: lineOfRoute(f.text, r.method, r.path),
+          message: `${r.method} ${r.shown} let manager B change manager A's rows (table ${hit}) by sending their ids`,
+          fix: owner
+            ? `select the rows with and(inArray(${hit}.id, ids), visibleTo(c.get('user'), ${hit}.ownerId)), answer 404 for the whole batch when one is missing, and change or delete each with visibleRow(user, id)`
+            : `read each row with the filter of GET /:id (and its owned parent) and refuse the whole batch when one is not this user's to change`,
+        })
+        break
       }
     }
   }

@@ -18,6 +18,7 @@ import { addTenants } from './commands/tenants.mjs'
 import { addRole } from './commands/role.mjs'
 import { addAccounts } from './commands/accounts.mjs'
 import { addJob, addReminder } from './commands/jobs.mjs'
+import { addBulk, addCalendar, addComments, addTasks, addViews } from './commands/crm.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -30,7 +31,7 @@ Usage:
                                      --tenants: organizations, each with its own users and data)
   crmrails add tenants               organizations in an app that has no entities yet
   crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban]
-                     [--flow a:b,c/b:c] [--owner-from <link>|creator]
+                     [--flow a:b,c/b:c] [--owner-from <link>|creator] [--assign] [--calendar <date field>]
                                      table + API + list page (search, filters, pages) + record page + test; types: text email int
                                      money date datetime bool enum:a,b status:a,b ref:<table> file  (e.g. client:ref:clients:required
                                      make:text:label=Марка contract:file:types=pdf photos:file:many:max=5mb)
@@ -60,6 +61,13 @@ Usage:
                                      an e-mail through the outbox, once per row and date, sent by the scheduler in the app (APP_TZ)
   crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
                                      recurring work (monthly charges, clean-ups) run once per scheduled moment, with a test
+  crmrails add tasks --on <plural>[,<plural>] [--remind 1h]
+                                     tasks with a due moment and an assignee on records: a tab with a form on their pages,
+                                     /#/my-tasks (overdue, due today), a calendar; --remind e-mails the assignee (crmrails help crm)
+  crmrails add calendar <plural>.<date field>   a month calendar of any entity with a date
+  crmrails add views <plural>...     saved views on list pages: named filters (status, owner, dates) per person
+  crmrails add bulk <plural>...      tick rows on a list page: change status or owner (admins), delete; every row or none
+  crmrails add comments <plural>...  comments and the change history on record pages, seen by whoever may see the record
   crmrails add report <name> --from <table> --group <field>[:day|week|month] (--sum <field> | --count) [--where f=v] [--chart bar|line]
                                      sums or counts by a field or by period: API (owner filter), page with a period
                                      filter and an SVG chart, test (crmrails help reports)
@@ -97,6 +105,9 @@ const lang = optionValue('--lang') ?? 'en'
 optionValue('--example')
 const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
+// The daily tools of a CRM (src/commands/crm.mjs).
+const CRM = { tasks: addTasks, calendar: addCalendar, views: addViews, bulk: addBulk, comments: addComments }
+
 const commands = {
   create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants') }),
   add: () =>
@@ -128,7 +139,9 @@ const commands = {
                       ? addReminder(rest.slice(rest.indexOf('reminder') + 1))
                       : args[0] === 'job'
                         ? addJob(rest.slice(rest.indexOf('job') + 1))
-                        : add(args[0], { frozen: flags.has('--frozen') }),
+                        : Object.hasOwn(CRM, args[0] ?? '')
+                          ? CRM[args[0]](rest.slice(rest.indexOf(args[0]) + 1))
+                          : add(args[0], { frozen: flags.has('--frozen') }),
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),

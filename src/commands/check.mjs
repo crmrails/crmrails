@@ -493,6 +493,7 @@ export async function check({ pretty = false } = {}) {
       if (p.accounts?.length) parts.push(`${p.accounts.join(', ')} accounts kept apart from each other and from staff`)
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
       if (p.uploads?.length) parts.push(`files planted in ${p.uploads.join(', ')} and not sent to whoever may not see the row`)
+      if (p.bulk?.length) parts.push(`bulk edits tried by manager B on manager A's rows: ${p.bulk.join(', ')}`)
       if (p.reports?.length) parts.push(`reports compared for manager B before and after manager A adds rows: ${p.reports.join(', ')}`)
       if (p.signin?.length) parts.push(`sign-in misuse tried on ${p.signin.join(', ')}`)
       if (p.hooks?.length) parts.push(`webhooks ${p.hooks.join(', ')}: secret, rate limit and answer checked`)

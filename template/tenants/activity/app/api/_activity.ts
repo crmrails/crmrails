@@ -1,4 +1,5 @@
-// The activity log of the user's organization: logActivity(user, 'car', row.id, 'updated', 'Lada → sold') after a change.
+// The activity log of the user's organization: logActivity(user, 'car', row.id, 'updated', 'Lada → sold') after a change;
+// changesOf(before, row) says what an edit changed.
 import { db } from '../db/client'
 import { activities } from '../db/schema'
 import type { SessionUser } from './_guard'
@@ -7,4 +8,30 @@ type Action = (typeof activities.$inferInsert)['action']
 
 export function logActivity(user: Pick<SessionUser, 'id' | 'orgId'>, entity: string, entityId: number, action: Action, summary: string) {
   db.insert(activities).values({ userId: user.id, orgId: user.orgId, entity, entityId, action, summary }).run()
+}
+
+/**
+ * What an edit changed, for the log: changesOf(before, row) → ': stage lead → won, amount 100.00 → 250.00'
+ * ('' when nothing did). Cents show as units, links and people as #id, moments in UTC; files are left out.
+ */
+export function changesOf(before: Record<string, unknown>, after: Record<string, unknown>): string {
+  const skip = ['id', 'createdAt', 'updatedAt', 'orgId', 'externalSource', 'externalId']
+  const show = (key: string, v: unknown) => {
+    if (v === null || v === undefined || v === '') return '—'
+    if (v instanceof Date) return v.toISOString().slice(0, 16).replace('T', ' ').replace(/ 00:00$/, '')
+    if (typeof v === 'number' && key.endsWith('Cents')) return (v / 100).toFixed(2)
+    if (typeof v === 'number' && key.endsWith('Id')) return `#${v}`
+    const text = String(v)
+    return text.length > 40 ? text.slice(0, 39) + '…' : text
+  }
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(after)) {
+    if (skip.includes(key) || (typeof value === 'object' && value !== null && !(value instanceof Date))) continue
+    const was = show(key, before[key])
+    const now = show(key, value)
+    if (was === now) continue
+    const name = key.replace(/(Cents|Id)$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+    parts.push(`${name} ${was} → ${now}`)
+  }
+  return parts.length ? `: ${parts.join(', ')}` : ''
 }
