@@ -248,6 +248,8 @@ node scripts/smoke.mjs   # empty app, generators, the crm example, frozen packs,
 
 ## Roadmap
 
+What judges named as missing, with priorities: [`BACKLOG.md`](BACKLOG.md).
+
 - **Publish the measurements' scripts** so anyone can rerun the judges and the Haiku benchmark; add a "30th day" benchmark: ten changes in a row on the same app, counting breakages, leaks and lost data.
 - Generators: many-to-many links, unique pairs (a student once per lesson), bulk entry (attendance for a group), bounds per row (seats, capacity), a public "status by number and code" page, `site` (public pages beyond forms).
 - Release 0.3 on npm.
