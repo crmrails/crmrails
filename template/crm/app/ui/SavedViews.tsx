@@ -3,7 +3,7 @@
 // Views live in the saved_views table (app/api/views.ts): only the person who saved one sees, uses or deletes it.
 import { useState } from 'react'
 import { client, call } from './api'
-import { Button, ErrorText, Input, Select, useAction, useQuery } from './kit'
+import { Button, ErrorText, Icon, useAction, useQuery } from './kit'
 import { t } from '../i18n'
 
 export function SavedViews<F extends Record<string, string>>({ page, filter, empty, onPick }: { page: string; filter: F; empty: F; onPick: (filter: F) => void }) {
@@ -32,17 +32,26 @@ export function SavedViews<F extends Record<string, string>>({ page, filter, emp
     views.reload()
   })
   return (
-    <div className="row">
-      <Select value={picked} onChange={(e) => pick(e.target.value)} options={[{ value: '', label: t('All rows') }, ...(views.data ?? []).map((v) => ({ value: v.id, label: v.name }))]} />
+    <div className="cr-row" style={{ width: '100%' }}>
+      <div className="cr-views" role="group" aria-label={t('Saved views')}>
+        {[{ id: '', name: t('All rows') }, ...(views.data ?? [])].map((v) => (
+          <button key={v.id} type="button" aria-pressed={picked === String(v.id)} onClick={() => pick(String(v.id))}>
+            {v.name}
+          </button>
+        ))}
+      </div>
       {picked && (
-        <Button type="button" variant="ghost" onClick={() => remove.run()}>
+        <Button type="button" variant="ghost" size="sm" icon="trash-2" onClick={() => remove.run()}>
           {t('Delete view')}
         </Button>
       )}
-      <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('Name these filters')} />
-      <Button type="button" variant="ghost" disabled={!name.trim() || save.busy} onClick={() => save.run()}>
-        {t('Save view')}
-      </Button>
+      <span className="cr-row" style={{ marginLeft: 'auto', gap: 'var(--space-1)' }}>
+        <input className="cr-input cr-input--sm" style={{ width: 180 }} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('Name these filters')} aria-label={t('Name these filters')} />
+        <Button type="button" variant="secondary" size="sm" disabled={!name.trim() || save.busy} onClick={() => save.run()}>
+          <Icon name="plus" />
+          {t('Save view')}
+        </Button>
+      </span>
       <ErrorText error={views.error ?? save.error ?? remove.error} />
     </div>
   )

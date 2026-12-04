@@ -324,22 +324,28 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
   P.push('')
   P.push(`  if (sent) {`)
   P.push(`    return (`)
-  P.push(`      <Card title={t('Thank you!')}>`)
-  P.push(`        <p>{t('We got your request and will contact you soon.')}</p>`)
-  P.push(`      </Card>`)
+  P.push(`      <div className="cr-narrow">`)
+  P.push(`        <Card>`)
+  P.push(`          <EmptyState icon="circle-check" title={t('Thank you!')}>`)
+  P.push(`            {t('We got your request and will contact you soon.')}`)
+  P.push(`          </EmptyState>`)
+  P.push(`        </Card>`)
+  P.push(`      </div>`)
   P.push(`    )`)
   P.push(`  }`)
   P.push(`  return (`)
+  P.push(`    <div className="cr-narrow">`)
   P.push(`    <Card title={${tr(title)}}>`)
-  P.push(`      <form onSubmit={submit} className="stack">`)
+  P.push(`      <form onSubmit={submit} className="cr-form">`)
   if (picks.length) P.push(`        <ErrorText error={options.error} />`)
   P.push(...inputs)
   P.push(`        {/* Honeypot: invisible to people; bots fill it and are ignored. */}`)
   P.push(`        <input name="website" value={form.website} onChange={set('website')} tabIndex={-1} autoComplete="off" style={{ position: 'absolute', left: '-9999px' }} aria-hidden="true" />`)
   P.push(`        <ErrorText error={send.error} />`)
-  P.push(`        <Button disabled={send.busy}>{t('Send')}</Button>`)
+  P.push(`        <Button size="lg" busy={send.busy}>{t('Send')}</Button>`)
   P.push(`      </form>`)
   P.push(`    </Card>`)
+  P.push(`    </div>`)
   P.push(`  )`)
   P.push(`}`)
   const pageCode = P.join('\n')
@@ -349,7 +355,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
     `import { client, call } from '../api'`,
     ...(tenants ? [`import { useParams } from '../App'`] : []),
     ...(leads ? [`import { pageSource } from '../leadSource'`] : []),
-    `import { ${used(pageCode, ['Button', 'Card', 'ErrorText', 'Field', 'Input', 'Select', 'useAction', 'useQuery']).join(', ')} } from '../kit'`,
+    `import { ${used(pageCode, ['Button', 'Card', 'EmptyState', 'ErrorText', 'Field', 'Input', 'Select', 'useAction', 'useQuery']).join(', ')} } from '../kit'`,
     `import { t } from '../../i18n'`,
     ...(enums.length ? [`import { ${enums.join(', ')} } from '../../db/${opts.plural}'`] : []),
   ]

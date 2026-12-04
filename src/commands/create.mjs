@@ -7,10 +7,11 @@ import { EXAMPLES, buildExample } from '../examples/index.mjs'
 import { hasBun, run } from '../lib/run.mjs'
 import { generateMigration } from './db.mjs'
 import { writeTenantFiles } from './tenants.mjs'
+import { applyTheme, nextTheme } from './theme.mjs'
 
 export const LANGS = ['en', 'ru']
 
-export async function create(dir, { install = true, lang = 'en', example = null, tenants = false } = {}) {
+export async function create(dir, { install = true, lang = 'en', example = null, tenants = false, theme = {} } = {}) {
   if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm] [--tenants]')
   if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')}`)
   if (example !== null && !EXAMPLES[example]) throw new Error(`--example ${example}: examples are ${Object.keys(EXAMPLES).join(', ')}`)
@@ -31,6 +32,8 @@ export async function create(dir, { install = true, lang = 'en', example = null,
   if (lang !== 'en') setLanguage(root, lang)
   if (tenants) writeTenantFiles(root)
   saveConfig(root, { version: VERSION, lang, packs: [], entities: {}, ...(tenants ? { tenants: true } : {}) })
+  // The look: app/ui/crmrails.css from this crmrails, and the theme options given to create (crmrails theme later).
+  applyTheme(root, nextTheme(root, theme))
   renderAgents(root)
   const lines = [`created ${dir} (crmrails ${VERSION}${lang !== 'en' ? `, interface in ${lang}` : ''}): ${tenants ? 'organizations (sign-up creates one and its admin), roles, team' : 'sign-in, roles, team'}${example ? '' : '; no business tables yet'}`]
   // The example is built by the same generators an agent runs; their commands are listed in AGENTS.md.

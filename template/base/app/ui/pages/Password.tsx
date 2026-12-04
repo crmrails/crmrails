@@ -2,16 +2,12 @@
 // and an invited person setting their password (/invite/:token). No signed-in user here.
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { client, call } from '../api'
-import { Button, Card, ErrorText, Field, Input, useAction } from '../kit'
+import { AuthCard, Button, ErrorText, Field, Input, useAction } from '../kit'
 import { useParams } from '../App'
 import { t } from '../../i18n'
 
 function Centered({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="center">
-      <Card title={title}>{children}</Card>
-    </div>
-  )
+  return <AuthCard title={title}>{children}</AuthCard>
 }
 
 export function ForgotPassword() {
@@ -28,17 +24,17 @@ export function ForgotPassword() {
   return (
     <Centered title={t('Forgot password')}>
       {sent ? (
-        <div className="stack">
+        <div className="cr-stack">
           <p>{t('If this e-mail has an account, a link to set a new password is on its way. It works for 30 minutes.')}</p>
           <a href="#/">{t('Back to sign-in')}</a>
         </div>
       ) : (
-        <form onSubmit={submit} className="stack">
+        <form onSubmit={submit} className="cr-stack">
           <Field label={t('Email')}>
             <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
           </Field>
           <ErrorText error={action.error} />
-          <Button disabled={action.busy}>{t('Send the link')}</Button>
+          <Button busy={action.busy}>{t('Send the link')}</Button>
           <a href="#/">{t('Back to sign-in')}</a>
         </form>
       )}
@@ -56,7 +52,7 @@ function NewPassword({ busy, error, button, onSave }: { busy: boolean; error: st
     if (form.password === form.again) onSave(form.password)
   }
   return (
-    <form onSubmit={submit} className="stack">
+    <form onSubmit={submit} className="cr-stack">
       <Field label={t('New password')}>
         <Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} minLength={8} autoComplete="new-password" required />
       </Field>
@@ -64,7 +60,7 @@ function NewPassword({ busy, error, button, onSave }: { busy: boolean; error: st
         <Input type="password" value={form.again} onChange={(e) => setForm({ ...form, again: e.target.value })} minLength={8} autoComplete="new-password" required />
       </Field>
       <ErrorText error={mismatch ? t('The passwords do not match') : error} />
-      <Button disabled={busy}>{button}</Button>
+      <Button busy={busy}>{button}</Button>
     </form>
   )
 }
@@ -79,7 +75,7 @@ export function ResetPassword() {
   return (
     <Centered title={t('New password')}>
       {done ? (
-        <div className="stack">
+        <div className="cr-stack">
           <p>{t('The password is changed. Sign in with the new one.')}</p>
           <a href="#/">{t('Sign in')}</a>
         </div>
@@ -98,7 +94,7 @@ export function AcceptInvite() {
   })
   return (
     <Centered title={t('Welcome to the team')}>
-      <p className="muted">{t('Choose a password to finish setting up your account.')}</p>
+      <p className="cr-muted">{t('Choose a password to finish setting up your account.')}</p>
       <NewPassword busy={action.busy} error={action.error} button={t('Set the password and sign in')} onSave={(p) => action.run(p)} />
     </Centered>
   )

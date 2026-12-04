@@ -1,0 +1,7 @@
+/* The app's theme, written by `crmrails theme` (also stored in crmrails.json "theme").
+   Made with: crmrails theme --accent #2b54d6 --neutral cool --font Geist --radius default --density comfortable --mode auto
+   The accent family is derived so text keeps WCAG AA contrast; `crmrails check` warns if values here fail it.
+   Neutral tone, radius, density and mode are attributes on <html> in index.html. */
+:root {
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}

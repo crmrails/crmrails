@@ -1,6 +1,6 @@
 // A month of rows that have a date (crmrails add calendar): <MonthCalendar month={month} onMonth={setMonth} kind="datetime" items={...} />.
 // The pages that use it read the entity's own list (GET /api/<plural>?<field>From=…&<field>To=…), owner filter included.
-import { Button } from './kit'
+import { Button, Icon } from './kit'
 import { LOCALE, t } from '../i18n'
 
 export type CalendarItem = { id: number | string; at: string | number | Date; label: string; href: string; note?: string }
@@ -40,40 +40,46 @@ export function MonthCalendar({ month, onMonth, items, kind, more = false }: { m
   const today = dayKey(new Date())
   const shift = (n: number) => onMonth(new Date(month.getFullYear(), month.getMonth() + n, 1))
   return (
-    <div className="stack">
-      <div className="row">
-        <Button type="button" variant="ghost" onClick={() => shift(-1)} aria-label={t('Previous month')}>
-          ←
+    <div className="cr-stack">
+      <div className="cr-row">
+        <Button type="button" variant="secondary" size="sm" onClick={() => shift(-1)} aria-label={t('Previous month')}>
+          <Icon name="chevron-left" />
         </Button>
-        <strong>{month.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' })}</strong>
-        <Button type="button" variant="ghost" onClick={() => shift(1)} aria-label={t('Next month')}>
-          →
+        <Button type="button" variant="secondary" size="sm" onClick={() => shift(1)} aria-label={t('Next month')}>
+          <Icon name="chevron-right" />
         </Button>
-        <Button type="button" variant="ghost" onClick={() => onMonth(new Date())}>
+        <h2 className="cr-h2" style={{ minWidth: 160 }}>
+          {month.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric' })}
+        </h2>
+        <Button type="button" variant="ghost" size="sm" onClick={() => onMonth(new Date())}>
           {t('Today')}
         </Button>
       </div>
-      {more && <p className="muted">{t('This month has more rows than are shown; narrow the list with its filters')}</p>}
-      <div className="calendar">
-        {days.slice(0, 7).map((d) => (
-          <div key={`head-${d.getDay()}`} className="calendar-head">
-            {d.toLocaleDateString(LOCALE, { weekday: 'short' })}
-          </div>
-        ))}
-        {days.map((d) => {
-          const key = dayKey(d)
-          return (
-            <div key={key} className={`calendar-day${d.getMonth() !== month.getMonth() ? ' other' : ''}${key === today ? ' today' : ''}`}>
-              <div className="muted">{d.getDate()}</div>
-              {(byDay.get(key) ?? []).map((item) => (
-                <a key={item.id} href={item.href} className="calendar-item">
-                  {item.label}
-                  {item.note && <span className="muted"> · {item.note}</span>}
-                </a>
-              ))}
+      {more && <p className="cr-muted">{t('This month has more rows than are shown; narrow the list with its filters')}</p>}
+      <div className="cr-cal-wrap">
+        <div className="cr-cal">
+          {days.slice(0, 7).map((d) => (
+            <div key={`head-${d.getDay()}`} className="cr-cal__dow">
+              {d.toLocaleDateString(LOCALE, { weekday: 'short' })}
             </div>
-          )
-        })}
+          ))}
+          {days.map((d) => {
+            const key = dayKey(d)
+            return (
+              <div key={key} className={`cr-cal__cell${d.getMonth() !== month.getMonth() ? ' cr-cal__cell--out' : ''}`}>
+                <span className="cr-cal-day" aria-current={key === today ? 'date' : undefined}>
+                  {d.getDate()}
+                </span>
+                {(byDay.get(key) ?? []).map((item) => (
+                  <a key={item.id} href={item.href} className="cr-event" title={item.note ? `${item.label} · ${item.note}` : item.label}>
+                    {item.label}
+                    {item.note && <span> · {item.note}</span>}
+                  </a>
+                ))}
+              </div>
+            )
+          })}
+        </div>
       </div>
     </div>
   )

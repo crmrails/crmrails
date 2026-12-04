@@ -123,19 +123,13 @@ export function addImport(text, from, names) {
   return lines.join('\n')
 }
 
-/** The template UI file app/ui/<name>.tsx and the styles the crm pieces share, when the app does not have them yet. */
+/** The template UI file app/ui/<name>.tsx, when the app does not have it yet (its styles are in app/ui/crmrails.css). */
 function ensureUi(root, name) {
   const added = []
   const rel = `app/ui/${name}.tsx`
   if (!existsSync(join(root, rel))) {
     copyFileSync(join(CRM_DIR, rel), join(root, rel))
     added.push(rel)
-  }
-  const css = join(root, 'app', 'ui', 'styles.css')
-  const text = readFileSync(css, 'utf8')
-  if (!text.includes('.calendar-day')) {
-    writeFileSync(css, text.trimEnd() + '\n' + readFileSync(join(CRM_DIR, 'styles.css'), 'utf8'))
-    added.push('app/ui/styles.css')
   }
   return added
 }
@@ -209,7 +203,7 @@ export async function addCalendar(argv, { root = findRoot(), snapshot = true, qu
   P.push(`// The rows come from GET /api/${plural} (${f.key}From / ${f.key}To), so everyone sees only the rows the list shows them.`)
   P.push(`import { useState } from 'react'`)
   P.push(`import { client, call } from '../api'`)
-  P.push(`import { Card, ErrorText, link, useQuery } from '../kit'`)
+  P.push(`import { Card, ErrorText, Icon, PageHeader, link, useQuery } from '../kit'`)
   P.push(`import { MonthCalendar, monthRange } from '../Calendar'`)
   P.push(`import { t } from '../../i18n'`)
   P.push('')
@@ -219,17 +213,21 @@ export async function addCalendar(argv, { root = findRoot(), snapshot = true, qu
   P.push(`  const rows = useQuery(() => call(client.api.${plural}.$get({ query: { ${f.key}From: range.from, ${f.key}To: range.to, limit: '500' } })), [range.from])`)
   P.push(`  const items = (rows.data?.rows ?? []).flatMap((r) => (r.${f.key} ? [{ id: r.id, at: r.${f.key}, label: ${label}, href: link('/${plural}/:id', { id: r.id })${note} }] : []))`)
   P.push(`  return (`)
-  P.push(`    <Card`)
-  P.push(`      title={${title} + ' · ' + t('Calendar')}`)
-  P.push(`      actions={`)
-  P.push(`        <a className="btn btn-ghost" href={link('/${plural}')}>`)
-  P.push(`          {t('List')}`)
-  P.push(`        </a>`)
-  P.push(`      }`)
-  P.push(`    >`)
+  P.push(`    <div className="cr-stack">`)
+  P.push(`      <PageHeader`)
+  P.push(`        title={${title} + ' · ' + t('Calendar')}`)
+  P.push(`        actions={`)
+  P.push(`          <a className="cr-btn" href={link('/${plural}')}>`)
+  P.push(`            <Icon name="list" />`)
+  P.push(`            {t('List')}`)
+  P.push(`          </a>`)
+  P.push(`        }`)
+  P.push(`      />`)
   P.push(`      <ErrorText error={rows.error} />`)
-  P.push(`      <MonthCalendar month={month} onMonth={setMonth} kind="${f.type}" items={items} more={(rows.data?.total ?? 0) > items.length} />`)
-  P.push(`    </Card>`)
+  P.push(`      <Card>`)
+  P.push(`        <MonthCalendar month={month} onMonth={setMonth} kind="${f.type}" items={items} more={(rows.data?.total ?? 0) > items.length} />`)
+  P.push(`      </Card>`)
+  P.push(`    </div>`)
   P.push(`  )`)
   P.push(`}`)
   write(root, file, P.join('\n') + '\n')
@@ -261,11 +259,13 @@ export async function addCalendar(argv, { root = findRoot(), snapshot = true, qu
   // A link to it from the list page, next to the export links.
   let linked = false
   const listText = read(root, e.list, null)
-  const anchor = `            <a className="btn btn-ghost" href={exportLink('/api/${plural}/export'`
-  if (listText?.includes(anchor) && !listText.includes(`link('/${plural}-calendar')`)) {
+  // The export link of a list page as crmrails writes it now, or as earlier versions did.
+  const anchor = [`            <a className="cr-btn" href={exportLink('/api/${plural}/export'`, `            <a className="btn btn-ghost" href={exportLink('/api/${plural}/export'`].find((a) => listText?.includes(a))
+  if (anchor && !listText.includes(`link('/${plural}-calendar')`)) {
     const at = listText.indexOf(anchor)
-    const block = [`            <a className="btn btn-ghost" href={link('/${plural}-calendar')}>`, `              {t('Calendar')}`, `            </a>`].join('\n') + '\n'
-    write(root, e.list, addImport(listText.slice(0, at) + block + listText.slice(at), '../kit', ['link']))
+    const themed = anchor.includes('cr-btn')
+    const block = [`            <a className="${themed ? 'cr-btn' : 'btn btn-ghost'}" href={link('/${plural}-calendar')}>`, ...(themed ? [`              <Icon name="calendar" />`] : []), `              {t('Calendar')}`, `            </a>`].join('\n') + '\n'
+    write(root, e.list, addImport(listText.slice(0, at) + block + listText.slice(at), '../kit', themed ? ['Icon', 'link'] : ['link']))
     linked = true
   }
   ensureRussian(root, CALENDAR_RU)
@@ -412,11 +412,12 @@ export async function addViews(argv, { root = findRoot(), snapshot = true, migra
   if (!o.args.length) throw new Error(usage.views)
   const config = loadConfig(root)
   const list = o.args.map((p) => entityOf(root, config, p, usage.views))
-  const anchor = '        <div className="row">\n'
+  // The filter row of a list page: the toolbar crmrails writes now, or the row of earlier versions.
+  const anchors = ['      <div className="cr-toolbar">\n', '        <div className="row">\n']
   for (const e of list) {
     const text = read(root, e.list, null)
     if (text === null) throw new Error(`${e.list} is missing`)
-    if (!text.includes('useState(noFilter)') || !text.includes(anchor)) throw byHand(e.list, 'filter row (const [filter, setFilter] = useState(noFilter) and <div className="row"> with the filters)', `put <SavedViews page="${e.plural}" filter={filter} empty={noFilter} onPick={(f) => { setFilter(f); setOffset(0) }} /> (from '../SavedViews') above the filters by hand`)
+    if (!text.includes('useState(noFilter)') || !anchors.some((a) => text.includes(a))) throw byHand(e.list, 'filter row (const [filter, setFilter] = useState(noFilter) and <div className="cr-row"> with the filters)', `put <SavedViews page="${e.plural}" filter={filter} empty={noFilter} onPick={(f) => { setFilter(f); setOffset(0) }} /> (from '../SavedViews') above the filters by hand`)
   }
   const snap = snapshot ? takeSnapshot(root, `before add views ${o.args.join(' ')}`) : null
   const written = []
@@ -436,16 +437,10 @@ export async function addViews(argv, { root = findRoot(), snapshot = true, migra
   for (const e of list) {
     let text = read(root, e.list, '')
     if (text.includes('<SavedViews ')) continue
+    const anchor = anchors.find((a) => text.includes(a))
     const at = text.indexOf(anchor) + anchor.length
-    text = text.slice(0, at) + `          <SavedViews
-            page="${e.plural}"
-            filter={filter}
-            empty={noFilter}
-            onPick={(f) => {
-              setFilter(f)
-              setOffset(0)
-            }}
-          />\n` + text.slice(at)
+    const pad = ' '.repeat(anchor.indexOf('<') + 2)
+    text = text.slice(0, at) + [`<SavedViews`, `  page="${e.plural}"`, `  filter={filter}`, `  empty={noFilter}`, `  onPick={(f) => {`, `    setFilter(f)`, `    setOffset(0)`, `  }}`, `/>`].map((l) => pad + l).join('\n') + '\n' + text.slice(at)
     write(root, e.list, addImport(text, '../SavedViews', ['SavedViews']))
     done.push(e.plural)
   }
@@ -463,7 +458,7 @@ export async function addViews(argv, { root = findRoot(), snapshot = true, migra
 
 // ---------------------------------------------------------------------------- add bulk
 
-const BULK_RU = ['{n} selected', 'Select the page', 'Clear', 'Set status…', 'Hand to…', 'Delete {n} rows?', 'some of these rows are not yours or are gone; nothing was changed', 'only an admin hands rows to another person', 'nothing to change: send set or delete']
+const BULK_RU = ['{n} selected', 'Select', 'Select the page', 'Clear', 'Set status…', 'Hand to…', 'Delete {n} rows?', 'some of these rows are not yours or are gone; nothing was changed', 'only an admin hands rows to another person', 'nothing to change: send set or delete']
 
 /** Entities whose rows take their owner from a row of `plural` (crmrails.json ownerFrom): they move with it to a new owner. */
 function followers(config, plural) {
@@ -682,7 +677,7 @@ export async function addBulk(argv, { root = findRoot(), snapshot = true, quiet 
     if (e.owned && !api.includes('const visibleRow = ')) throw byHand(e.api, 'visibleRow()', 'it is what the bulk route filters by; add the route by hand (crmrails help crm)')
     if (!e.owned && !api.includes('function editable(')) throw byHand(e.api, 'editable()', 'it is what the bulk route checks each row with; add the route by hand (crmrails help crm)')
     const page = read(root, e.list, null)
-    if (page === null || !page.includes('  const [form, setForm] = useState(empty)\n') || !page.includes('        <ErrorText error={rows.error')) throw byHand(e.list, 'generated list (useState(empty), <ErrorText error={rows.error…)', 'add the checkboxes and <BulkBar> by hand')
+    if (page === null || !page.includes('  const [form, setForm] = useState(empty)\n') || !/\n +<ErrorText error=\{rows\.error/.test(page)) throw byHand(e.list, 'generated list (useState(empty), <ErrorText error={rows.error…)', 'add the checkboxes and <BulkBar> by hand')
   }
   const snap = snapshot ? takeSnapshot(root, `before add bulk ${o.args.join(' ')}`) : null
   ensureChangesOf(root)
@@ -705,16 +700,24 @@ export async function addBulk(argv, { root = findRoot(), snapshot = true, quiet 
     ]
     page = page.replace('  const [form, setForm] = useState(empty)\n', `  const [form, setForm] = useState(empty)\n${state.join('\n')}\n`)
     const owners = e.owned && page.includes('const me = useUser()') && page.includes('const usersList = ')
-    const bar = [`        <BulkBar`, `          count={picked.length}`]
-    if (St) bar.push(`          statuses={${e.statusConst}.map((v) => ({ value: v, label: t(v) }))}`, `          onStatus={(v) => bulk.run({ set: { ${St.key}: v as ${statusType(e)} } })}`)
-    if (owners) bar.push(`          owners={me.role === 'admin' ? (usersList.data ?? []).map((u) => ({ value: u.id, label: u.name })) : undefined}`, `          onOwner={(id) => bulk.run({ set: { ownerId: id } })}`)
-    bar.push(`          onAll={() => setPicked((rows.data?.rows ?? []).map((r) => r.id))}`, `          onClear={() => setPicked([])}`, `          onDelete={() => bulk.run({ delete: true })}`, `          error={bulk.error}`, `          busy={bulk.busy}`, `        />`)
-    const errAt = page.indexOf('        <ErrorText error={rows.error')
-    page = page.slice(0, errAt) + bar.join('\n') + '\n' + page.slice(errAt)
-    const table = '        <Table\n          rows={rows.data?.rows}\n          columns={[\n'
-    const card = page.match(/\n( +)<div key=\{r\.id\} className="kanban-card"[^\n]*\n/)
-    if (page.includes(table)) page = page.replace(table, `${table}            { key: 'pick', title: '', render: (r) => <input type="checkbox" checked={picked.includes(r.id)} onChange={() => tick(r.id)} /> },\n`)
-    else if (card) page = page.replace(card[0], `${card[0]}${card[1]}  <input type="checkbox" checked={picked.includes(r.id)} onChange={() => tick(r.id)} />\n`)
+    const err = page.match(/\n( +)<ErrorText error=\{rows\.error/)
+    const pad = err[1]
+    const bar = [`<BulkBar`, `  count={picked.length}`]
+    if (St) bar.push(`  statuses={${e.statusConst}.map((v) => ({ value: v, label: t(v) }))}`, `  onStatus={(v) => bulk.run({ set: { ${St.key}: v as ${statusType(e)} } })}`)
+    if (owners) bar.push(`  owners={me.role === 'admin' ? (usersList.data ?? []).map((u) => ({ value: u.id, label: u.name })) : undefined}`, `  onOwner={(id) => bulk.run({ set: { ownerId: id } })}`)
+    bar.push(`  onAll={() => setPicked((rows.data?.rows ?? []).map((r) => r.id))}`, `  onClear={() => setPicked([])}`, `  onDelete={() => bulk.run({ delete: true })}`, `  error={bulk.error}`, `  busy={bulk.busy}`, `/>`)
+    const errAt = err.index + 1
+    page = page.slice(0, errAt) + bar.map((l) => pad + l).join('\n') + '\n' + page.slice(errAt)
+    // In the list page's own component (not the tabs below it): a card of the board, or the first column of the table
+    // (crmrails writes the table's props, then columns={[).
+    const start = Math.max(0, page.indexOf(`export function ${e.list.split("/").pop().replace(".tsx", "")}()`))
+    const end = page.indexOf('\nexport function', start + 1)
+    let main = page.slice(start, end < 0 ? page.length : end)
+    const card = main.match(/\n( +)<div key=\{r\.id\} className="(?:cr-kcard|kanban-card)"[^\n]*\n/)
+    const table = main.match(/\n( +)<Table\n(?:\1  [^\n]*\n)*?\1  columns=\{\[\n/)
+    if (card) main = main.replace(card[0], `${card[0]}${card[1]}  <input type="checkbox" aria-label={t('Select')} checked={picked.includes(r.id)} onChange={() => tick(r.id)} />\n`)
+    else if (table) main = main.replace(table[0], `${table[0]}${table[1]}    { key: 'pick', title: '', render: (r) => <input type="checkbox" aria-label={t('Select')} checked={picked.includes(r.id)} onChange={() => tick(r.id)} /> },\n`)
+    page = page.slice(0, start) + main + (end < 0 ? '' : page.slice(end))
     page = addImport(page, '../BulkBar', ['BulkBar'])
     if (St) page = addImport(page, `../../db/${e.plural}`, [e.statusConst])
     page = addImport(page, '../kit', ['useAction'])
@@ -971,7 +974,7 @@ function myTasksPage(on, config) {
   L.push(`import { useState, type FormEvent } from 'react'`)
   L.push(`import { client, call } from '../api'`)
   L.push(`import { useUser } from '../App'`)
-  L.push(`import { Button, Card, ErrorText, Field, Input, Select, Table, dateTime, fromLocalInput, link, useAction, useQuery } from '../kit'`)
+  L.push(`import { Button, ErrorText, Field, Icon, Input, PageHeader, Select, Table, dateTime, fromLocalInput, link, useAction, useQuery } from '../kit'`)
   L.push(`import { t } from '../../i18n'`)
   L.push('')
   L.push(`const emptyTask = { title: '', due: '', ownerId: '' }`)
@@ -1004,7 +1007,7 @@ function myTasksPage(on, config) {
   L.push(`          key: 'done',`)
   L.push(`          title: '',`)
   L.push(`          render: (r) => (`)
-  L.push(`            <Button variant="ghost" disabled={done.busy} onClick={() => done.run(r.id)}>`)
+  L.push(`            <Button variant="secondary" size="sm" icon="check" disabled={done.busy} onClick={() => done.run(r.id)}>`)
   L.push(`              {t('Done')}`)
   L.push(`            </Button>`)
   L.push(`          ),`)
@@ -1013,19 +1016,25 @@ function myTasksPage(on, config) {
   L.push(`    />`)
   L.push(`  )`)
   L.push(`  return (`)
-  L.push(`    <div className="stack">`)
-  L.push(`      <ErrorText error={due.error ?? done.error} />`)
-  L.push(`      <Card title={t('Overdue')}>{table(part(true))}</Card>`)
-  L.push(`      <Card`)
-  L.push(`        title={t('Due today')}`)
+  L.push(`    <div className="cr-stack">`)
+  L.push(`      <PageHeader`)
+  L.push(`        title={t('My tasks')}`)
   L.push(`        actions={`)
-  L.push(`          <a className="btn btn-ghost" href={link('/tasks-calendar')}>`)
+  L.push(`          <a className="cr-btn" href={link('/tasks-calendar')}>`)
+  L.push(`            <Icon name="calendar" />`)
   L.push(`            {t('Calendar')}`)
   L.push(`          </a>`)
   L.push(`        }`)
-  L.push(`      >`)
+  L.push(`      />`)
+  L.push(`      <ErrorText error={due.error ?? done.error} />`)
+  L.push(`      <section className="cr-section">`)
+  L.push(`        <h2 className="cr-h2">{t('Overdue')}</h2>`)
+  L.push(`        {table(part(true))}`)
+  L.push(`      </section>`)
+  L.push(`      <section className="cr-section">`)
+  L.push(`        <h2 className="cr-h2">{t('Due today')}</h2>`)
   L.push(`        {table(part(false))}`)
-  L.push(`      </Card>`)
+  L.push(`      </section>`)
   L.push(`    </div>`)
   L.push(`  )`)
   L.push(`}`)
@@ -1052,7 +1061,7 @@ function myTasksPage(on, config) {
     L.push(`  }`)
     L.push(`  const set = (k: keyof typeof emptyTask) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })`)
     L.push(`  return (`)
-    L.push(`    <div className="stack">`)
+    L.push(`    <div className="cr-stack">`)
     L.push(`      <ErrorText error={rows.error ?? flip.error} />`)
     L.push(`      <Table`)
     L.push(`        rows={rows.data?.rows}`)
@@ -1063,7 +1072,7 @@ function myTasksPage(on, config) {
     L.push(`          { key: 'ownerId', title: t('Assignee'), render: (r) => team.data?.find((u) => u.id === r.ownerId)?.name ?? '' },`)
     L.push(`        ]}`)
     L.push(`      />`)
-    L.push(`      <form onSubmit={submit} className="grid">`)
+    L.push(`      <form onSubmit={submit} className="cr-form-grid">`)
     L.push(`        <Field label={t('New task')}>`)
     L.push(`          <Input value={form.title} onChange={set('title')} required />`)
     L.push(`        </Field>`)
@@ -1074,7 +1083,7 @@ function myTasksPage(on, config) {
     L.push(`          <Select value={form.ownerId} onChange={set('ownerId')} options={[{ value: '', label: t('Me') }, ...(team.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} />`)
     L.push(`        </Field>`)
     L.push(`        <ErrorText error={add.error} />`)
-    L.push(`        <Button disabled={add.busy}>{t('Add')}</Button>`)
+    L.push(`        <Button icon="plus" busy={add.busy}>{t('Add')}</Button>`)
     L.push(`      </form>`)
     L.push(`    </div>`)
     L.push(`  )`)

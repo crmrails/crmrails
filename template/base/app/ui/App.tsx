@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useState, type FormEvent } from 'react'
 import { client, call } from './api'
 import { pages } from './pages'
-import { Button, Card, ErrorText, Field, Input, findPage, useAction, useQuery } from './kit'
+import { AppShell, AuthCard, Button, ErrorText, Field, Input, Loading, PublicFrame, findPage, iconFor, useAction, useQuery } from './kit'
 import type { SessionUser } from '../api/_guard'
 import { t } from '../i18n'
 // crmrails:app-imports
@@ -38,9 +38,9 @@ export function App() {
     const Public = open.page.component
     return (
       <ParamsContext.Provider value={open.params}>
-        <div className="public">
+        <PublicFrame>
           <Public />
-        </div>
+        </PublicFrame>
       </ParamsContext.Provider>
     )
   }
@@ -57,7 +57,7 @@ function SignedIn() {
     return () => window.removeEventListener('crmrails:signed-out', me.reload)
   }, [me.reload])
 
-  if (!me.data) return <div className="center muted">{me.error ?? t('Loading…')}</div>
+  if (!me.data) return <Loading error={me.error} />
   if (!me.data.user) return <SignIn setup={me.data.needsSetup} onDone={me.reload} />
   return (
     <UserContext.Provider value={me.data.user}>
@@ -76,33 +76,16 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
     await call(client.api.auth.logout.$post())
     onSignOut()
   }
+  const nav = visible
+    .filter((p) => !p.hidden && !p.path.includes(':'))
+    // A record page ('/contacts/:id') highlights its list page ('/contacts').
+    .map((p) => ({ href: `#${p.path}`, label: p.title, icon: p.icon ?? iconFor(p.path), current: p === page || (p.path !== '/' && path.startsWith(p.path + '/')) }))
   return (
-    <div className="shell">
-      <nav className="nav">
-        <div className="brand">{t('CRM')}</div>
-        {visible
-          .filter((p) => !p.hidden && !p.path.includes(':'))
-          .map((p) => (
-            // A record page ('/contacts/:id') highlights its list page ('/contacts').
-            <a key={p.path} href={`#${p.path}`} className={p === page || (p.path !== '/' && path.startsWith(p.path + '/')) ? 'active' : ''}>
-              {p.title}
-            </a>
-          ))}
-        <div className="nav-foot">
-          <div className="muted">
-            <a href="#/account">{user.name}</a> · {t(user.role)}
-          </div>
-          <Button variant="ghost" onClick={signOut}>
-            {t('Sign out')}
-          </Button>
-        </div>
-      </nav>
-      <main className="main">
-        <ParamsContext.Provider value={hit.params}>
-          <Current key={path} />
-        </ParamsContext.Provider>
-      </main>
-    </div>
+    <AppShell nav={nav} user={{ name: user.name, email: user.email, role: t(user.role) }} onSignOut={signOut}>
+      <ParamsContext.Provider value={hit.params}>
+        <Current key={path} />
+      </ParamsContext.Provider>
+    </AppShell>
   )
 }
 
@@ -124,9 +107,8 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   }
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })
   return (
-    <div className="center">
-      <Card title={setup ? t('Create the admin account') : t('Sign in')}>
-        <form onSubmit={submit} className="stack">
+    <AuthCard title={setup ? t('Create the admin account') : t('Sign in')}>
+        <form onSubmit={submit}>
           {setup && (
             <Field label={t('Name')}>
               <Input value={form.name} onChange={set('name')} required />
@@ -144,10 +126,13 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
             </Field>
           )}
           <ErrorText error={action.error} />
-          <Button disabled={action.busy}>{setup ? t('Create and sign in') : t('Sign in')}</Button>
-          {!setup && <a href="#/forgot">{t('Forgot your password?')}</a>}
+          <Button busy={action.busy}>{setup ? t('Create and sign in') : t('Sign in')}</Button>
+          {!setup && (
+            <a className="cr-auth__foot" href="#/forgot">
+              {t('Forgot your password?')}
+            </a>
+          )}
         </form>
-      </Card>
-    </div>
+    </AuthCard>
   )
 }

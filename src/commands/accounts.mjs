@@ -732,7 +732,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { client, call } from './api'
 import { pages } from './pages'
 import { ParamsContext, usePath } from './App'
-import { Button, Card, ErrorText, Field, Input, useAction, useQuery, type Page } from './kit'
+import { AuthCard, Avatar, Button, CabinetNav, ErrorText, Field, Icon, Input, Loading, Menu, ModeSwitch, PublicHeader, Toasts, iconFor, useAction, useQuery, type Page } from './kit'
 import { t } from '../i18n'
 
 /** The pages of ${words(k)}s: paths under /${k}/. */
@@ -746,7 +746,7 @@ export function ${K}Shell({ page, params }: { page?: Page; params: Record<string
     return () => window.removeEventListener('crmrails:signed-out', me.reload)
   }, [me.reload])
 
-  if (!me.data) return <div className="center muted">{me.error ?? t('Loading…')}</div>
+  if (!me.data) return <Loading error={me.error} />
   if (!me.data.account) return <SignIn signup={me.data.signup} onDone={me.reload} />
   const menu = own.filter((p) => !p.hidden && !p.path.includes(':'))
   const current = page ?? menu[0]
@@ -755,27 +755,42 @@ export function ${K}Shell({ page, params }: { page?: Page; params: Record<string
     await call(client.api['${k}-auth'].logout.$post())
     me.reload()
   }
+  const account = me.data.account
   return (
-    <div className="shell">
-      <nav className="nav">
-        <div className="brand">{me.data.account.record || ${tr(title)}}</div>
-        {menu.map((p) => (
-          <a key={p.path} href={\`#\${p.path}\`} className={p === current || path.startsWith(p.path + '/') ? 'active' : ''}>
-            {p.title}
-          </a>
-        ))}
-        <div className="nav-foot">
-          <div className="muted">{me.data.account.name}</div>
-          <Button variant="ghost" onClick={signOut}>
-            {t('Sign out')}
-          </Button>
-        </div>
-      </nav>
-      <main className="main">
+    <div className="cr-public">
+      <PublicHeader
+        end={
+          <>
+            <span className="cr-account-tag">{account.record || ${tr(title)}}</span>
+            <Menu
+              label={t('Your account')}
+              button={
+                <>
+                  <Avatar name={account.name} />
+                  <span>{account.name}</span>
+                  <Icon name="chevron-down" size={14} />
+                </>
+              }
+            >
+              <div className="cr-menu__head">{account.name}</div>
+              <div className="cr-menu__label">{t('Theme')}</div>
+              <ModeSwitch />
+              <div className="cr-sep" />
+              <button type="button" className="cr-menu-item cr-menu-item--danger" role="menuitem" data-close onClick={signOut}>
+                <Icon name="log-out" />
+                {t('Sign out')}
+              </button>
+            </Menu>
+          </>
+        }
+      />
+      <CabinetNav links={menu.map((p) => ({ href: \`#\${p.path}\`, label: p.title, icon: p.icon ?? iconFor(p.path), current: p === current || path.startsWith(p.path + '/') }))} />
+      <main className="cr-public__main">
         <ParamsContext.Provider value={params}>
           <Current key={path} />
         </ParamsContext.Provider>
       </main>
+      <Toasts />
     </div>
   )
 }
@@ -800,9 +815,8 @@ function SignIn({ signup, onDone }: { signup: boolean; onDone: () => void }) {
   }
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value })
   return (
-    <div className="center">
-      <Card title={mode === 'signup' ? t('Create an account') : t('Sign in')}>
-        <form onSubmit={submit} className="stack">
+    <AuthCard title={mode === 'signup' ? t('Create an account') : t('Sign in')}>
+        <form onSubmit={submit}>
           {mode === 'signup' && (
             <Field label={t('Name')}>
               <Input value={form.name} onChange={set('name')} required />
@@ -815,13 +829,13 @@ function SignIn({ signup, onDone }: { signup: boolean; onDone: () => void }) {
             <Input type="password" value={form.password} onChange={set('password')} minLength={8} required />
           </Field>
           <ErrorText error={action.error} />
-          <Button disabled={action.busy}>{mode === 'signup' ? t('Create an account') : t('Sign in')}</Button>
+          <Button busy={action.busy}>{mode === 'signup' ? t('Create an account') : t('Sign in')}</Button>
           {mode === 'login' && (
             <Button type="button" variant="ghost" disabled={!form.email || forgot.busy} onClick={() => forgot.run()}>
               {t('Forgot your password?')}
             </Button>
           )}
-          {sent && <p className="muted">{t('If this e-mail has an account, a link to set a new password is on its way. It works for 30 minutes.')}</p>}
+          {sent && <p className="cr-muted">{t('If this e-mail has an account, a link to set a new password is on its way. It works for 30 minutes.')}</p>}
           <ErrorText error={forgot.error} />
           {signup && (
             <Button type="button" variant="ghost" onClick={() => setMode(mode === 'signup' ? 'login' : 'signup')}>
@@ -829,8 +843,7 @@ function SignIn({ signup, onDone }: { signup: boolean; onDone: () => void }) {
             </Button>
           )}
         </form>
-      </Card>
-    </div>
+    </AuthCard>
   )
 }
 `
@@ -845,7 +858,7 @@ function joinPage({ k, K }) {
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
 import { useParams } from '../App'
-import { Button, Card, ErrorText, Field, Input, useAction } from '../kit'
+import { AuthCard, Button, ErrorText, Field, Input, useAction } from '../kit'
 import { t } from '../../i18n'
 
 export function ${K}Join() {
@@ -860,17 +873,15 @@ export function ${K}Join() {
     join.run()
   }
   return (
-    <div className="center">
-      <Card title={t('Set your password')}>
-        <form onSubmit={submit} className="stack">
+    <AuthCard title={t('Set your password')}>
+        <form onSubmit={submit}>
           <Field label={t('Password')}>
             <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} required />
           </Field>
           <ErrorText error={join.error} />
-          <Button disabled={join.busy}>{t('Save and sign in')}</Button>
+          <Button busy={join.busy}>{t('Save and sign in')}</Button>
         </form>
-      </Card>
-    </div>
+    </AuthCard>
   )
 }
 `
@@ -903,7 +914,7 @@ export function ${K}Access({ ${R} }: { ${R}: number }) {
     invite.run()
   }
   return (
-    <div className="stack">
+    <div className="cr-stack">
       <ErrorText error={accounts.error ?? remove.error} />
       <Table
         rows={accounts.data}
@@ -912,10 +923,10 @@ export function ${K}Access({ ${R} }: { ${R}: number }) {
           { key: 'name', title: t('Name'), render: (a) => a.name },
           { key: 'email', title: t('Email'), render: (a) => a.email },
           { key: 'since', title: t('Since'), render: (a) => date(a.createdAt) },
-          { key: 'x', title: '', render: (a) => <Button variant="ghost" onClick={() => remove.run(a.id)}>{t('Remove')}</Button> },
+          { key: 'x', title: '', render: (a) => <Button variant="secondary" onClick={() => remove.run(a.id)}>{t('Remove')}</Button> },
         ]}
       />
-      <form onSubmit={submit} className="grid">
+      <form onSubmit={submit} className="cr-form-grid">
         <Field label={t('Name')}>
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
         </Field>
@@ -982,23 +993,22 @@ function cabinetPage(a, e) {
     L.push(`  const set = (k: keyof typeof empty) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })`)
   }
   L.push(`  return (`)
-  L.push(`    <div className="stack">`)
-  L.push(`      <Card title={${tr(e.title)}}>`)
-  L.push(`        <ErrorText error={rows.error} />`)
-  L.push(`        <Table`)
-  L.push(`          rows={rows.data?.rows}`)
-  L.push(`          columns={[`)
-  for (const c of cols) L.push(`            ${c},`)
-  L.push(`          ]}`)
-  L.push(`        />`)
-  L.push(`        <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />`)
-  L.push(`      </Card>`)
+  L.push(`    <div className="cr-stack">`)
+  L.push(`      <PageHeader title={${tr(e.title)}} count={rows.data?.total} />`)
+  L.push(`      <ErrorText error={rows.error} />`)
+  L.push(`      <Table`)
+  L.push(`        rows={rows.data?.rows}`)
+  L.push(`        columns={[`)
+  for (const c of cols) L.push(`          ${c},`)
+  L.push(`        ]}`)
+  L.push(`      />`)
+  L.push(`      <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />`)
   if (form) {
     L.push(`      <Card title={${tr(`New ${words(e.singular)}`)}}>`)
-    L.push(`        <form onSubmit={submit} className="grid">`)
+    L.push(`        <form onSubmit={submit} className="cr-form-grid">`)
     L.push(formFields(form, 10))
     L.push(`          <ErrorText error={add.error} />`)
-    L.push(`          <Button disabled={add.busy}>{t('Send')}</Button>`)
+    L.push(`          <Button busy={add.busy}>{t('Send')}</Button>`)
     L.push(`        </form>`)
     L.push(`      </Card>`)
   }
@@ -1015,13 +1025,11 @@ function cabinetPage(a, e) {
     L.push(`  const { id } = useParams<{ id: string }>()`)
     L.push(`  const row = useQuery(() => call(${api}[':id'].$get({ param: { id } })), [id])`)
     L.push(`  const r = row.data`)
-    L.push(`  if (!r) return <Card title={${S}}>{row.error ? <ErrorText error={row.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>`)
+    L.push(`  if (!r) return <Card title={${S}}>{row.error ? <ErrorText error={row.error} /> : <Skeleton />}</Card>`)
     L.push(`  return (`)
-    L.push(`    <div className="stack">`)
-    L.push(`      <p>`)
-    L.push(`        <a href={link('${url}')}>← {${tr(e.title)}}</a>`)
-    L.push(`      </p>`)
-    L.push(`      <Card title={${e.labelField && shown.includes(e.labelField) ? `String(r.${e.labelField.key} || ${S} + ' #' + r.id)` : `${S} + ' #' + r.id`}}>`)
+    L.push(`    <div className="cr-stack">`)
+    L.push(`      <PageHeader back={{ href: link('${url}'), label: ${tr(e.title)} }} title={${e.labelField && shown.includes(e.labelField) ? `String(r.${e.labelField.key} || ${S} + ' #' + r.id)` : `${S} + ' #' + r.id`}} />`)
+    L.push(`      <Card title={t('Details')}>`)
     L.push(`        <DetailList`)
     L.push(`          items={[`)
     for (const i of items) L.push(`            ${i},`)
@@ -1052,7 +1060,7 @@ function summaryPage({ k, K, rec, totals }) {
   L.push(`export function ${K}Summary() {`)
   L.push(`  const row = useQuery(() => call(client.api.${k}.summary.$get()))`)
   L.push(`  const r = row.data`)
-  L.push(`  if (!r) return <Card title={t('My summary')}>{row.error ? <ErrorText error={row.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>`)
+  L.push(`  if (!r) return <Card title={t('My summary')}>{row.error ? <ErrorText error={row.error} /> : <p className="cr-muted">{t('Loading…')}</p>}</Card>`)
   L.push(`  return (`)
   L.push(`    <Card title={${rec.labelField ? `String(r.${rec.labelField.key} || t('My summary'))` : `t('My summary')`}}>`)
   L.push(`      <DetailList`)

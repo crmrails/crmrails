@@ -19,7 +19,7 @@ export function PayLink() {
     charge.reload()
   })
   const c = charge.data
-  if (!c) return <Card title={t('Payment')}>{charge.error ? <ErrorText error={charge.error} /> : <p className="muted">{t('Loading…')}</p>}</Card>
+  if (!c) return <Card title={t('Payment')}>{charge.error ? <ErrorText error={charge.error} /> : <p className="cr-muted">{t('Loading…')}</p>}</Card>
   return (
     <Card title={c.title}>
       <DetailList
@@ -31,16 +31,16 @@ export function PayLink() {
       />
       <ErrorText error={pay.error} />
       {isOpen(c.status) && (
-        <div className="row">
+        <div className="cr-row">
           <Button disabled={pay.busy} onClick={() => pay.run()}>
             {t('Pay {amount}', { amount: money(c.amountCents, c.currency) })}
           </Button>
-          <Button variant="ghost" onClick={() => charge.reload()}>
+          <Button variant="secondary" onClick={() => charge.reload()}>
             {t('Check again')}
           </Button>
         </div>
       )}
-      {c.status === 'pending' && <p className="muted">{t('Waiting for the payment provider to confirm the payment.')}</p>}
+      {c.status === 'pending' && <p className="cr-muted">{t('Waiting for the payment provider to confirm the payment.')}</p>}
       {manual && c.status === 'due' && <p>{t('Pay by bank transfer or in cash; reference: #{id}.', { id: c.id })}</p>}
     </Card>
   )

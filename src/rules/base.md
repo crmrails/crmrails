@@ -34,7 +34,7 @@ Each `add` prints what it wrote and where business rules go. `check`: one line o
 
 Bookings: `add booking <plural> --resource <table>` (free slots, a public page); group classes with places: `add classes`; `crmrails help booking|classes`.
 
-Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, saved views, bulk edit, comments), `totals` (stock, debts, this year), `files|jobs` (`contract:file`, `add reminder`, `add job`), `roles` (a technician sees assigned rows), `accounts` (residents see their rows and totals), `public` (a catalog for visitors), `reports` (charts, export, print, PDF), `signin` (reset, invites, 2FA), `payments` (Stripe, pay links, packs).
+Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit, comments), `totals` (stock, debts, this year), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their own rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, invites, 2FA), `payments` (Stripe, pay links), `theme` (logo, colours, dark mode).
 
 ## Where things go
 

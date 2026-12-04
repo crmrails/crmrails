@@ -35,7 +35,7 @@ export function schedulePage(N) {
 // app/api/${C}.ts, rules in app/api/${N.helper}.ts. A teacher sees only their own ${words(C)} here.
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
-import { Badge, Button, Card, ErrorText, Field, Input, Select, Table, fromLocalInput, link, useAction, useQuery } from '../kit'
+import { Badge, Button, Card, ErrorText, Field, Icon, Input, PageHeader, Select, Table, fromLocalInput, link, useAction, useQuery } from '../kit'
 import { LOCALE, t } from '../../i18n'
 
 ${DAY_HELPERS}
@@ -78,36 +78,46 @@ ${
   const current = d?.from ?? from
   type Row = NonNullable<typeof d>['${C}'][number]${teacherOf}
   return (
-    <div className="stack">
-      <Card
+    <div className="cr-stack">
+      <PageHeader
         title={${tr(pascal(words(C)))}}
+        description={d && t('Times in {tz}', { tz: d.tz }) + (d.mine ? ' · ' + t('Only the classes you teach') : '')}
         actions={
           <>
-            <Button type="button" variant="ghost" onClick={() => current && setFrom(plusDays(current, -7))}>
-              ←
+            <Button type="button" variant="secondary" aria-label={t('Previous week')} onClick={() => current && setFrom(plusDays(current, -7))}>
+              <Icon name="chevron-left" />
             </Button>
-            <Input type="date" value={current} onChange={(e) => setFrom(e.target.value)} />
-            <Button type="button" variant="ghost" onClick={() => current && setFrom(plusDays(current, 7))}>
-              →
+            <Input type="date" value={current} onChange={(e) => setFrom(e.target.value)} aria-label={t('From')} style={{ width: 'auto' }} />
+            <Button type="button" variant="secondary" aria-label={t('Next week')} onClick={() => current && setFrom(plusDays(current, 7))}>
+              <Icon name="chevron-right" />
             </Button>
           </>
         }
-      >
-        <ErrorText error={week.error} />
-        {d && <p className="muted">{t('Times in {tz}', { tz: d.tz })}{d.mine ? ' · ' + t('Only the classes you teach') : ''}</p>}
+      />
+      <ErrorText error={week.error} />
         <Table
           rows={d?.${C}}
           empty={t('No classes these days')}
           columns={[
             { key: 'when', title: t('When'), render: (r: Row) => \`\${dayTitle(r.date)} \${r.time}–\${r.endTime}\` },
             { key: 'title', title: t('Class'), render: (r: Row) => <a href={link('/${C}/:id', { id: r.id })}>{r.title}</a> },${T ? `\n            { key: 'teacher', title: ${tr(T.title)}, render: (r: Row) => teacherName(r.${tk}) },` : ''}
-            { key: 'places', title: t('Places'), render: (r: Row) => \`\${r.enrolled} / \${r.${ck}}\` },${N.waitlist ? `\n            { key: 'waitlist', title: t('Waitlist'), render: (r: Row) => (r.waitlist ? String(r.waitlist) : '') },` : ''}
+            {
+              key: 'places',
+              title: t('Places'),
+              render: (r: Row) => (
+                <span className="cr-places">
+                  {r.enrolled} / {r.${ck}}
+                  <span className={\`cr-meter\${r.left === 0 ? ' cr-meter--full' : r.left <= 2 ? ' cr-meter--low' : ''}\`}>
+                    <i style={{ width: \`\${Math.min(100, Math.round((100 * r.enrolled) / Math.max(1, r.${ck})))}%\` }} />
+                  </span>
+                </span>
+              ),
+            },${N.waitlist ? `\n            { key: 'waitlist', title: t('Waitlist'), render: (r: Row) => (r.waitlist ? String(r.waitlist) : '') },` : ''}
             { key: 'status', title: t('Status'), render: (r: Row) => (r.status === 'cancelled' ? <Badge tone="bad">{t('cancelled')}</Badge> : r.left === 0 ? <Badge tone="info">{t('full')}</Badge> : null) },
           ]}
         />
-      </Card>
       <Card title={t('New class')}>
-        <form onSubmit={submit} className="grid">
+        <form onSubmit={submit} className="cr-form-grid">
           <Field label={t('Title')}>
             <Input value={form.title} onChange={set('title')} required />
           </Field>
@@ -142,7 +152,7 @@ ${
               key: 'end',
               title: '',
               render: (s) => (
-                <Button type="button" variant="ghost" disabled={end.busy} onClick={() => end.run(s.id)}>
+                <Button type="button" variant="secondary" disabled={end.busy} onClick={() => end.run(s.id)}>
                   {t('End the series')}
                 </Button>
               ),
@@ -154,7 +164,7 @@ ${
             e.preventDefault()
             addSeries.run()
           }}
-          className="grid"
+          className="cr-form-grid"
         >
           <Field label={t('Title')}>
             <Input value={series.title} onChange={setS('title')} required />
@@ -242,20 +252,20 @@ export function ${N.Roster}() {
     return (
       <Card title={${tr(pascal(words(N.c)))}}>
         <ErrorText error={one.error} />
-        {one.loading && <p className="muted">{t('Loading…')}</p>}
+        {one.loading && <p className="cr-muted">{t('Loading…')}</p>}
       </Card>
     )
   }
   type Person = (typeof d.people)[number]
   const minutes = Math.round((new Date(d.endsAt).getTime() - new Date(d.startsAt).getTime()) / 60_000)
   return (
-    <div className="stack">
+    <div className="cr-stack">
       <Card
         title={d.title}
         actions={
           d.status !== 'cancelled' && (
             <>
-              <Button type="button" variant="ghost" onClick={() => setEdit({ title: d.title, startsAt: toLocalInput(d.startsAt), minutes: String(minutes), ${ck}: String(d.${ck})${T ? `, ${tk}: d.${tk} === null ? '' : String(d.${tk})` : ''} })}>
+              <Button type="button" variant="secondary" onClick={() => setEdit({ title: d.title, startsAt: toLocalInput(d.startsAt), minutes: String(minutes), ${ck}: String(d.${ck})${T ? `, ${tk}: d.${tk} === null ? '' : String(d.${tk})` : ''} })}>
                 {t('Change')}
               </Button>
               <Button type="button" variant="danger" disabled={change.busy} onClick={() => change.run({ status: 'cancelled' })}>
@@ -274,7 +284,7 @@ export function ${N.Roster}() {
         />
         {edit && (
           <form
-            className="grid"
+            className="cr-form-grid"
             onSubmit={(e) => {
               e.preventDefault()
               change.run({ title: edit.title, startsAt: fromLocalInput(edit.startsAt), minutes: Number(edit.minutes), ${ck}: Number(edit.${ck})${T ? `, ${tk}: edit.${tk} ? Number(edit.${tk}) : null` : ''} })
@@ -307,7 +317,7 @@ ${
       <Card
         title={t('Attendance')}
         actions={
-          <Button type="button" variant="ghost" onClick={() => setMarks(Object.fromEntries(enrolled.map((p) => [p.id, 'present' as Mark])))}>
+          <Button type="button" variant="secondary" onClick={() => setMarks(Object.fromEntries(enrolled.map((p) => [p.id, 'present' as Mark])))}>
             {t('Everyone present')}
           </Button>
         }
@@ -321,7 +331,7 @@ ${
               key: 'mark',
               title: t('Attendance'),
               render: (p: Person) => (
-                <div className="row">
+                <div className="cr-row">
                   {(['present', 'absent'] as const).map((m) => (
                     <Button key={m} type="button" variant={markOf(p) === m ? 'primary' : 'ghost'} onClick={() => setMarks({ ...marks, [p.id]: markOf(p) === m ? null : m })}>
                       {m === 'present' ? t('present') : t('absent')}
@@ -352,7 +362,7 @@ ${
               title: '',
               render: (p: Person) =>
                 p.status !== 'cancelled' && (
-                  <Button type="button" variant="ghost" disabled={cancelPlace.busy} onClick={() => cancelPlace.run(p.id)}>
+                  <Button type="button" variant="secondary" disabled={cancelPlace.busy} onClick={() => cancelPlace.run(p.id)}>
                     {t('Cancel')}
                   </Button>
                 ),
@@ -361,7 +371,7 @@ ${
         />
         <ErrorText error={cancelPlace.error} />
         {d.status !== 'cancelled' && (
-          <form onSubmit={submitPerson} className="grid">
+          <form onSubmit={submitPerson} className="cr-form-grid">
             <Field label={t('Name')}>
               <Input value={person.name} onChange={(e) => setPerson({ ...person, name: e.target.value })} required />
             </Field>
@@ -390,7 +400,7 @@ export function publicPage(N, title) {
 // and gets a private link to cancel it. No sign-in, no navigation. Generated by \`crmrails add classes\`; endpoints in app/api/${N.path}.ts.
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
-import { Button, Card, ErrorText, Field, Input, useAction, useQuery } from '../kit'
+import { Badge, Button, Card, EmptyState, ErrorText, Field, Input, Skeleton, useAction, useQuery } from '../kit'
 import { LOCALE, t } from '../../i18n'
 
 const dayTitle = (d: string) => new Intl.DateTimeFormat(LOCALE, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(d + 'T00:00:00Z'))
@@ -424,7 +434,7 @@ export function ${N.Comp}() {
           {t('Keep this link to cancel:')} <a href={done.link}>{done.link}</a>
         </p>
         <Button
-          variant="ghost"
+          variant="secondary"
           onClick={() => {
             setDone(null)
             setPick(null)
@@ -438,29 +448,39 @@ export function ${N.Comp}() {
     )
   }
   return (
-    <div className="stack">
-      <Card title={${tr(title)}}>
-        <ErrorText error={list.error} />
-        {!rows.length && <p className="muted">{list.loading ? t('Loading…') : t('No classes these days')}</p>}
-        {days.map((day) => (
-          <div key={day} className="stack">
-            <strong>{dayTitle(day)}</strong>
+    <div className="cr-stack">
+      <h1 className="cr-display">{${tr(title)}}</h1>
+      <ErrorText error={list.error} />
+      {!rows.length && <Card>{list.loading ? <Skeleton /> : <EmptyState icon="calendar" title={t('No classes these days')} />}</Card>}
+      {days.map((day) => (
+        <section key={day} className="cr-section">
+          <h2 className="cr-h2">{dayTitle(day)}</h2>
+          <div className="cr-card" style={{ overflow: 'hidden' }}>
             {rows
               .filter((r) => r.date === day)
               .map((r) => (
-                <div key={r.id} className="row">
-                  <Button type="button" variant={r.id === pick ? 'primary' : 'ghost'} disabled={r.full && !r.waitlist} onClick={() => setPick(r.id)}>
-                    {r.time}–{r.endTime} {r.title}
+                <div key={r.id} className="cr-class">
+                  <div className="cr-class__time">
+                    {r.time}
+                    <small>–{r.endTime}</small>
+                  </div>
+                  <div className="cr-class__name">
+                    {r.title}
+                    ${T?.mode === 'table' ? `<small>{teacherName(r.${T.key})}</small>` : ''}
+                  </div>
+                  <Badge tone={r.full ? (r.waitlist ? 'warn' : 'bad') : r.left <= 2 ? 'warn' : 'good'}>{r.full ? (r.waitlist ? t('full, waitlist open') : t('full')) : t('{n} places left', { n: r.left })}</Badge>
+                  <Button type="button" variant={r.id === pick ? 'primary' : 'secondary'} icon={r.id === pick ? 'check' : undefined} disabled={r.full && !r.waitlist} onClick={() => setPick(r.id)}>
+                    {r.full ? (r.waitlist ? t('Join the waitlist') : t('full')) : t('Take a place')}
                   </Button>
-                  ${T?.mode === 'table' ? `<span className="muted">{teacherName(r.${T.key})}</span>\n                  ` : ''}<span className="muted">{r.full ? (r.waitlist ? t('full, waitlist open') : t('full')) : t('{n} places left', { n: r.left })}</span>
                 </div>
               ))}
           </div>
-        ))}
-      </Card>
+        </section>
+      ))}
       {chosen && (
+        <div className="cr-narrow">
         <Card title={\`\${chosen.title}, \${dayTitle(chosen.date)} \${chosen.time}\`}>
-          <form onSubmit={submit} className="stack">
+          <form onSubmit={submit} className="cr-form">
             <Field label={t('Your name')}>
               <Input value={form.name} onChange={set('name')} required />
             </Field>
@@ -473,9 +493,10 @@ export function ${N.Comp}() {
             {/* Honeypot: invisible to people; bots fill it and are ignored. */}
             <input name="website" value={form.website} onChange={set('website')} tabIndex={-1} autoComplete="off" style={{ position: 'absolute', left: '-9999px' }} aria-hidden="true" />
             <ErrorText error={send.error} />
-            <Button disabled={send.busy}>{chosen.full ? t('Join the waitlist') : t('Take a place')}</Button>
+            <Button size="lg" busy={send.busy}>{chosen.full ? t('Join the waitlist') : t('Take a place')}</Button>
           </form>
         </Card>
+        </div>
       )}
     </div>
   )
@@ -505,14 +526,14 @@ export function ${N.Spot}() {
     return (
       <Card title={t('Your place')}>
         <ErrorText error={spot.error} />
-        {spot.loading && <p className="muted">{t('Loading…')}</p>}
+        {spot.loading && <p className="cr-muted">{t('Loading…')}</p>}
       </Card>
     )
   }
   const open = s.status !== 'cancelled' && new Date(s.startsAt) > new Date()
   return (
     <Card title={t('Your place')}>
-      <div className="stack">
+      <div className="cr-stack">
         <DetailList
           items={[
             { label: t('Class'), value: s.title },
@@ -563,7 +584,7 @@ export function ${N.accPage}() {
   type Row = NonNullable<typeof list.data>['${C}'][number]
   type Mine = NonNullable<typeof mine.data>['rows'][number]
   return (
-    <div className="stack">
+    <div className="cr-stack">
       <Card title={t('My places')}>
         <ErrorText error={mine.error ?? cancel.error} />
         <Table
@@ -579,7 +600,7 @@ export function ${N.accPage}() {
               render: (p: Mine) =>
                 p.status !== 'cancelled' &&
                 new Date(p.startsAt) > new Date() && (
-                  <Button type="button" variant="ghost" disabled={cancel.busy} onClick={() => cancel.run(p.id)}>
+                  <Button type="button" variant="secondary" disabled={cancel.busy} onClick={() => cancel.run(p.id)}>
                     {t('Cancel')}
                   </Button>
                 ),
@@ -603,8 +624,8 @@ export function ${N.accPage}() {
                 taken.has(r.id) ? (
                   <Badge tone="good">{t(taken.get(r.id)!.status)}</Badge>
                 ) : (
-                  <Button type="button" variant="ghost" disabled={take.busy || (r.full && !r.waitlist)} onClick={() => take.run(r.id)}>
-                    {r.full ? t('Join the waitlist') : t('Take a place')}
+                  <Button type="button" variant="secondary" disabled={take.busy || (r.full && !r.waitlist)} onClick={() => take.run(r.id)}>
+                    {r.full ? (r.waitlist ? t('Join the waitlist') : t('full')) : t('Take a place')}
                   </Button>
                 ),
             },
@@ -620,6 +641,8 @@ export function ${N.accPage}() {
 // ---------------------------------------------------------------------------- Russian texts
 
 export const CLASSES_RU = {
+  'Previous week': 'Предыдущая неделя',
+  'Next week': 'Следующая неделя',
   'Class schedule': 'Расписание занятий',
   'Times in {tz}': 'Время: {tz}',
   'Only the classes you teach': 'Только ваши занятия',
