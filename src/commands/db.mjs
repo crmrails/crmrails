@@ -65,23 +65,56 @@ export function discardMigration(root, file) {
 }
 
 /**
- * The generated migration adds users.org_id with ALTER TABLE, which SQLite refuses on a table that has rows
- * (NOT NULL without a default) and for a REFERENCES column with a default. Rebuild the table instead; users that
- * already exist go to one organization. Sessions go with the old table: everyone signs in again.
+ * The generated migration adds org_id to users and invites with ALTER TABLE, which SQLite refuses on a table that has
+ * rows (NOT NULL without a default) and for a REFERENCES column with a default. Rebuild those tables instead; users that
+ * already exist go to one organization. Rows that point at users (sessions, one-time links, unused invites) go with the
+ * old users table: everyone signs in again, and invites are sent again.
  */
+const ORG_FK = "\tFOREIGN KEY (`org_id`) REFERENCES `organizations`(`id`) ON UPDATE no action ON DELETE no action"
+const USER_FK = (col) => `\tFOREIGN KEY (\`${col}\`) REFERENCES \`users\`(\`id\`) ON UPDATE no action ON DELETE cascade`
+const TENANT_REBUILDS = {
+  users: {
+    columns: ['id', 'email', 'name', 'password_hash', 'role', 'email_verified_at', 'totp_secret', 'totp_on', 'totp_last_step', 'recovery_codes', 'created_at'],
+    create:
+      "CREATE TABLE `__new_users` (\n\t`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`email` text NOT NULL,\n\t`name` text NOT NULL,\n\t`password_hash` text NOT NULL,\n\t`role` text DEFAULT 'manager' NOT NULL,\n\t`org_id` integer NOT NULL,\n\t`email_verified_at` integer,\n\t`totp_secret` text,\n\t`totp_on` integer DEFAULT false NOT NULL,\n\t`totp_last_step` integer,\n\t`recovery_codes` text,\n\t`created_at` integer NOT NULL,\n" +
+      ORG_FK +
+      '\n);',
+    indexes: ['CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`);'],
+  },
+  invites: {
+    columns: ['id', 'email', 'name', 'role', 'token_hash', 'expires_at', 'used_at', 'invited_by', 'created_at'],
+    create:
+      "CREATE TABLE `__new_invites` (\n\t`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`org_id` integer NOT NULL,\n\t`email` text NOT NULL,\n\t`name` text NOT NULL,\n\t`role` text DEFAULT 'manager' NOT NULL,\n\t`token_hash` text NOT NULL,\n\t`expires_at` integer NOT NULL,\n\t`used_at` integer,\n\t`invited_by` integer NOT NULL,\n\t`created_at` integer NOT NULL,\n" +
+      ORG_FK +
+      ',\n' +
+      USER_FK('invited_by') +
+      '\n);',
+    indexes: ['CREATE UNIQUE INDEX `invites_token_hash_unique` ON `invites` (`token_hash`);'],
+  },
+}
+
 export function rebuildUsers(sql) {
-  const alter = /ALTER TABLE `users` ADD `org_id` integer NOT NULL REFERENCES organizations\(id\);/
-  if (!alter.test(sql)) return sql
-  const cols = ['id', 'email', 'name', 'password_hash', 'role', 'created_at']
-  const steps = [
-    "-- crmrails add tenants: users who exist already go to one organization, \"My organization\" (code main).\nINSERT INTO `organizations` (`id`, `name`, `slug`, `created_at`) SELECT 1, 'My organization', 'main', CAST(strftime('%s', 'now') AS integer) WHERE EXISTS (SELECT 1 FROM `users`);",
-    "CREATE TABLE `__new_users` (\n\t`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`email` text NOT NULL,\n\t`name` text NOT NULL,\n\t`password_hash` text NOT NULL,\n\t`role` text DEFAULT 'manager' NOT NULL,\n\t`org_id` integer NOT NULL,\n\t`created_at` integer NOT NULL,\n\tFOREIGN KEY (`org_id`) REFERENCES `organizations`(`id`) ON UPDATE no action ON DELETE no action\n);",
-    `INSERT INTO \`__new_users\` (${[...cols, 'org_id'].map((c) => `\`${c}\``).join(', ')}) SELECT ${[...cols.map((c) => `\`${c}\``), '1'].join(', ')} FROM \`users\`;`,
-    'DROP TABLE `users`;',
-    'ALTER TABLE `__new_users` RENAME TO `users`;',
-    'CREATE UNIQUE INDEX `users_email_unique` ON `users` (`email`);',
-  ]
-  return sql.replace(alter, steps.join('--> statement-breakpoint\n'))
+  let out = sql
+  const marks = []
+  for (const [table, t] of Object.entries(TENANT_REBUILDS)) {
+    const alter = new RegExp(`ALTER TABLE \`${table}\` ADD \`org_id\` integer NOT NULL REFERENCES organizations\\(id\\);`)
+    if (!alter.test(out)) continue
+    const steps = [
+      t.create,
+      `INSERT INTO \`__new_${table}\` (${[...t.columns, 'org_id'].map((c) => `\`${c}\``).join(', ')}) SELECT ${[...t.columns.map((c) => `\`${c}\``), '1'].join(', ')} FROM \`${table}\`;`,
+      `DROP TABLE \`${table}\`;`,
+      `ALTER TABLE \`__new_${table}\` RENAME TO \`${table}\`;`,
+      ...t.indexes,
+    ]
+    marks.push(t.create)
+    out = out.replace(alter, steps.join('--> statement-breakpoint\n'))
+  }
+  if (!marks.length) return out
+  // The organization the rows go to, before the first rebuilt table (drizzle may order invites before users).
+  const first = Math.min(...marks.map((m) => out.indexOf(m)))
+  const org =
+    "-- crmrails add tenants: users who exist already go to one organization, \"My organization\" (code main).\nINSERT INTO `organizations` (`id`, `name`, `slug`, `created_at`) SELECT 1, 'My organization', 'main', CAST(strftime('%s', 'now') AS integer) WHERE EXISTS (SELECT 1 FROM `users`);--> statement-breakpoint\n"
+  return out.slice(0, first) + org + out.slice(first)
 }
 
 export function generateMigration(root, { allowDataLoss = false } = {}) {

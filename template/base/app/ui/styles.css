@@ -27,6 +27,7 @@ a { color: var(--accent); }
 .nav a.active { background: var(--accent); color: var(--accent-text); }
 .brand { font-weight: 700; font-size: 16px; padding: 4px 10px 14px; }
 .nav-foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
+.nav-foot .muted a { padding: 0; color: inherit; }
 .main { padding: 24px; overflow: auto; }
 
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
@@ -72,3 +73,4 @@ a { color: var(--accent); }
 .lane.over { border-color: var(--accent); }
 .lane-head { display: flex; justify-content: space-between; font-weight: 600; }
 .kanban-card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; cursor: grab; }
+code { font-family: ui-monospace, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; word-break: break-all; }

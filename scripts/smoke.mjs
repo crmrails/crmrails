@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|signin runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
+import { createHmac } from 'node:crypto'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { crc32, deflateRawSync } from 'node:zlib'
@@ -56,6 +57,18 @@ function session(port = PORT) {
     } catch {}
     return { status: res.status, body }
   }
+}
+
+/**
+ * An admin invites a person and the person sets `password` from the one-time link (the invite answer carries it).
+ * Answers { status, body }: 200 when both steps worked, else the failing step's status; body is the invite's answer.
+ */
+async function addPerson(admin, { email, name, role = 'manager', password = 'secret123', port = PORT, ...extra }) {
+  const invited = await admin('POST', '/users/invites', { email, name, role, ...extra })
+  const token = String(invited.body?.link ?? '').split('/').pop()
+  if (invited.status !== 200 || !token) return { status: invited.status === 200 ? 0 : invited.status, body: invited.body }
+  const accepted = await session(port)('POST', '/auth/accept-invite', { token, password })
+  return { status: accepted.status, body: invited.body }
 }
 
 async function startServer(env = {}, { cwd = app, port = PORT } = {}) {
@@ -118,6 +131,7 @@ try {
   if (runs('totals')) await totalsSection()
   if (runs('booking')) await bookingSection()
   if (runs('tenants')) await tenantsSection()
+  if (runs('signin')) await signinSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -144,7 +158,7 @@ async function mainSection() {
   ok(created.status === 0, 'create app')
   const tables = readdirSync(join(app, 'app', 'db')).sort().join()
   const pages = readdirSync(join(app, 'app', 'ui', 'pages')).sort().join()
-  ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Home.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages (${tables}; ${pages})`)
+  ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Account.tsx,Home.tsx,Password.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages, only sign-in and the team (${tables}; ${pages})`)
   const agents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm|orgId|help tenants/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain or organization rules`)
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
@@ -155,7 +169,7 @@ async function mainSection() {
   const check = JSON.parse(raw)
   const checkSeconds = (Date.now() - t0) / 1000
   ok(check.ok && raw.trim().split('\n').length === 1, `fresh app passes check, one line of JSON ${check.ok ? '' : JSON.stringify(check.errors)}`)
-  ok(check.probe?.ran && check.probe.seeded.length === 0 && !check.tests.ran, `check ran the route probe; nothing to seed, no tests yet (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
+  ok(check.probe?.ran && check.probe.seeded.length === 0 && check.tests.files === 1 && check.tests.failed === 0 && check.tests.passed >= 8 && ['forgot', 'reset', 'invite', 'password', 'two-factor'].every((x) => check.probe.signin?.includes(x)), `check ran the route probe (sign-in misuse included) and the sign-in tests; nothing to seed (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
   ok(checkSeconds < 20, `check on a fresh app takes under 20 s (${checkSeconds.toFixed(1)} s)`)
   const freshTry = cli('try')
   ok(freshTry.status === 0 && /^✓ team: /m.test(freshTry.stdout) && /^✓ pages: /m.test(freshTry.stdout) && freshTry.stdout.trim().endsWith('all passed') && !existsSync(join(app, 'data.db')), `try passes on a fresh app and leaves data.db alone (${(freshTry.stdout + freshTry.stderr).trim()})`)
@@ -167,7 +181,7 @@ async function mainSection() {
   ok((await anon('GET', '/users/names')).status === 401, 'anonymous cannot read the team')
   ok((await admin('POST', '/auth/setup', { email: 'admin@example.com', password: 'secret123', name: 'Admin' })).status === 200, 'first account becomes admin')
   ok((await anon('POST', '/auth/setup', { email: 'x@example.com', password: 'secret123', name: 'X' })).status === 403, 'setup closed after first account')
-  ok((await admin('POST', '/users', { email: 'mgr@example.com', password: 'secret123', name: 'Mgr', role: 'manager' })).status === 200, 'admin adds a manager')
+  ok((await addPerson(admin, { email: 'mgr@example.com', name: 'Mgr' })).status === 200, 'admin invites a manager, who sets a password from the link')
   ok((await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })).status === 200, 'manager signs in')
   ok((await mgr('GET', '/users')).status === 403, 'manager cannot manage the team')
   ok((await fetch(`http://localhost:${PORT}/`)).ok, 'app page is served')
@@ -292,7 +306,7 @@ async function mainSection() {
   ok((await admin('POST', '/auth/login', { email: 'admin@example.com', password: 'secret123' })).status === 200, 'admin signs in again')
   await mgr('POST', '/auth/login', { email: 'mgr@example.com', password: 'secret123' })
   mgr2 = session()
-  await admin('POST', '/users', { email: 'mgr2@example.com', password: 'secret123', name: 'Mgr2', role: 'manager' })
+  await addPerson(admin, { email: 'mgr2@example.com', name: 'Mgr2' })
   ok((await mgr2('POST', '/auth/login', { email: 'mgr2@example.com', password: 'secret123' })).status === 200, 'second manager signs in')
   ok((await anon('GET', '/contacts')).status === 401, 'anonymous cannot read contacts')
   mgrContact = (await mgr('POST', '/contacts', { name: 'Ivan', email: 'ivan@example.com' })).body
@@ -766,7 +780,7 @@ async function crmSection() {
     ok((await anon('GET', '/contacts')).status === 401, 'anonymous cannot read contacts')
     await admin('POST', '/auth/setup', { email: 'admin@example.com', password: 'secret123', name: 'Admin' })
     for (const [who, email] of [[mgr, 'mgr@example.com'], [mgr2, 'mgr2@example.com']]) {
-      await admin('POST', '/users', { email, password: 'secret123', name: email, role: 'manager' })
+      await addPerson(admin, { email, name: email, port: CPORT })
       await who('POST', '/auth/login', { email, password: 'secret123' })
     }
     const adminCo = (await admin('POST', '/companies', { name: 'Admin Corp' })).body
@@ -1272,7 +1286,7 @@ async function totalsSection() {
     const boss = session(TPORT)
     const b = session(TPORT)
     await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
-    await boss('POST', '/users', { email: 'b@example.com', password: 'secret123', name: 'B', role: 'manager' })
+    await addPerson(boss, { email: 'b@example.com', name: 'B', port: TPORT })
     await b('POST', '/auth/login', { email: 'b@example.com', password: 'secret123' })
     const bolt = (await boss('POST', '/items', { name: 'Bolt', sku: 'B-1' })).body
     const nut = (await boss('POST', '/items', { name: 'Nut', sku: 'N-1' })).body
@@ -1493,6 +1507,19 @@ async function tenantsSection() {
   ok(booking.status === 1 && booking.stderr.includes('does not support apps with organizations') && !existsSync(join(tapp, 'app', 'api', 'appointments.ts')), `add booking refuses a tenant app clearly and writes nothing (${booking.stderr.trim()})`)
   const green = checkOf()
   ok(green.ok && ['contacts', 'cars', 'tools', 'activities', 'items', 'moves', 'masters', 'requests'].every((t) => green.probe.orgSeeded?.includes(t)) && green.tests.failed === 0, `a tenant app passes check; the probe seeded organization A in every table (${JSON.stringify({ errors: green.errors, probe: green.probe, tests: green.tests })})`)
+  ok(['forgot', 'reset', 'invite', 'password', 'two-factor', 'verify'].every((x) => green.probe.signin?.includes(x)) && green.probe.orgSeeded?.includes('invites'), `the sign-in probe runs in a tenant app, sign-up verification included; invites belong to an organization (${JSON.stringify(green.probe)})`)
+  const signinHelpers = join(tapp, 'app', 'api', '_signin.ts')
+  const signinOriginal = edit(signinHelpers, ', isNull(authTokens.usedAt), gt(authTokens.expiresAt, now))', ', isNull(authTokens.usedAt))')
+  const noExpiry = checkOf()
+  writeFileSync(signinHelpers, signinOriginal)
+  ok(['an e-mail confirmation link still worked 31 days later', 'a reset link still worked 25 hours later'].every((m) => noExpiry.errors.some((e) => e.check === 'signin' && e.message.includes(m))), `a link that never expires is caught for sign-up verification and reset alike (${brief(noExpiry)})`)
+  const teamApi = join(tapp, 'app', 'api', 'users.ts')
+  const teamOriginal = edit(teamApi, '.where(and(inOrg(c.get(\'user\'), invites.orgId), isNull(invites.usedAt), gt(invites.expiresAt, new Date())))', '.where(and(isNull(invites.usedAt), gt(invites.expiresAt, new Date())))')
+  const listLeak = checkOf()
+  edit(teamApi, ".where(and(eq(invites.id, Number(c.req.param('id'))), inOrg(c.get('user'), invites.orgId)))", ".where(eq(invites.id, Number(c.req.param('id'))))")
+  const inviteDeleteLeak = checkOf()
+  writeFileSync(teamApi, teamOriginal)
+  ok(listLeak.errors.some((e) => e.check === 'tenants' && e.message.includes('GET /users/invites showed an invite of another organization')) && inviteDeleteLeak.errors.some((e) => e.check === 'tenants' && e.message.includes('DELETE /users/invites/:id changed a row of another organization')), `invites without inOrg are caught: the list and the cancel (${brief(listLeak)} ${brief(inviteDeleteLeak)})`)
   ok(tcli('add', 'crm', '--frozen').status !== 0, 'frozen packs are refused in a tenant app')
 
   // crmrails try with two organizations.
@@ -1543,10 +1570,14 @@ async function tenantsSection() {
     slugA = meA.organization?.slug
     slugB = meB.organization?.slug
     ok(meA.user.role === 'admin' && meB.user.role === 'admin' && meA.user.orgId !== meB.user.orgId && slugA === 'acme' && slugB === 'acme-2', `each sign-up made a new organization with its own admin (${JSON.stringify({ a: meA.organization, b: meB.organization })})`)
+    const verifyMail = sqlite(join(tapp, 'data.db'), `(db) => db.query("select text from mail_outbox where \\"to\\" = 'ann@acme.test' order by id desc").get()?.text ?? ''`)
+    const verifyToken = verifyMail.match(/#\/verify\/([\w-]+)/)?.[1] ?? ''
+    ok(meA.emailVerified === false && verifyToken !== '', `sign-up e-mails a link that confirms the address (${verifyMail.slice(0, 120)})`)
+    ok((await anonT('POST', '/auth/verify', { token: verifyToken })).status === 200 && (await a('GET', '/auth/me')).body.emailVerified === true && (await anonT('POST', '/auth/verify', { token: verifyToken })).status === 400, 'the link confirms the e-mail once')
     ok((await b('POST', '/auth/signup', { organization: 'X', name: 'Ann again', email: 'ann@acme.test', password: 'secret123' })).status === 409, 'an e-mail already used cannot sign up again')
 
-    const invited = await a('POST', '/users', { email: 'max@acme.test', name: 'Max', password: 'secret123', role: 'manager', orgId: meB.user.orgId })
-    ok(invited.status === 200, `an admin adds a person (${JSON.stringify(invited.body)})`)
+    const invited = await addPerson(a, { email: 'max@acme.test', name: 'Max', orgId: meB.user.orgId, port: TPORT })
+    ok(invited.status === 200, `an admin invites a person, who joins from the link (${JSON.stringify(invited.body)})`)
     await am('POST', '/auth/login', { email: 'max@acme.test', password: 'secret123' })
     const maxMe = (await am('GET', '/auth/me')).body
     const teamB = (await b('GET', '/users')).body
@@ -1657,4 +1688,164 @@ async function tenantsSection() {
   ok(crmCheck.ok && crmCheck.tests.failed === 0 && ['companies', 'contacts', 'deals'].every((t) => crmCheck.probe.orgSeeded?.includes(t)) && !crmCheck.warnings.some((w) => w.check === 'i18n'), `create --tenants --example crm --lang ru passes check (${JSON.stringify({ errors: crmCheck.errors, warnings: crmCheck.warnings?.slice(0, 3) })})`)
   const crmTry = spawnSync('node', [CLI, 'try'], { cwd: join(base, 'crm'), encoding: 'utf8' })
   ok(crmTry.status === 0 && crmTry.stdout.trim().endsWith('all passed'), `try passes on the tenant crm example (${crmTry.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+}
+
+/** The 6-digit TOTP code of a base32 secret (RFC 6238), computed here independently of the app. */
+function totp(secret, step = Math.floor(Date.now() / 30_000)) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  let bits = 0
+  let value = 0
+  const key = []
+  for (const ch of secret.toUpperCase().replace(/[^A-Z2-7]/g, '')) {
+    value = (value << 5) | alphabet.indexOf(ch)
+    bits += 5
+    if (bits >= 8) {
+      key.push((value >>> (bits - 8)) & 255)
+      bits -= 8
+    }
+  }
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(step))
+  const mac = createHmac('sha1', Buffer.from(key)).update(counter).digest()
+  const at = mac[mac.length - 1] & 15
+  return String((mac.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, '0')
+}
+
+async function signinSection() {
+  const base = join(work, 'signin')
+  mkdirSync(base, { recursive: true })
+  const sapp = join(base, 'app')
+  const scli = (...args) => spawnSync('node', [CLI, ...args], { cwd: sapp, encoding: 'utf8' })
+  const file = (rel) => join(sapp, rel)
+  const checkOf = () => {
+    const r = scli('check')
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message.slice(0, 140)}`))
+
+  ok(spawnSync('node', [CLI, 'create', 'app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for the sign-in checks')
+  const help = scli('help', 'signin')
+  const agents = readFileSync(file('AGENTS.md'), 'utf8')
+  ok(help.status === 0 && ['POST /api/auth/forgot', 'accept-invite', 'two-factor', 'APP_URL'].every((x) => help.stdout.includes(x)) && agents.includes('crmrails help signin') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help signin prints the recipe; AGENTS.md has one line pointing to it (${Buffer.byteLength(agents)} bytes)`)
+  const green = checkOf()
+  ok(green.ok && ['forgot', 'reset', 'invite', 'password', 'two-factor'].every((x) => green.probe.signin?.includes(x)) && green.tests.failed === 0 && green.tests.passed >= 8, `a fresh app passes check; the probe tried every sign-in flow (${JSON.stringify({ errors: green.errors, probe: green.probe, tests: green.tests })})`)
+
+  // ---- each rule broken on purpose: check names it (and the generated test fails too) ----
+  const auth = 'app/api/auth.ts'
+  const helpers = 'app/api/_signin.ts'
+  const account = 'app/api/account.ts'
+  const resetBody = "body(z.object({ token: linkToken, password })), async (c) => {\n    const { token, password } = c.req.valid('json')\n    const passwordHash = await Bun.password.hash(password)\n    const used = takeToken('reset', token)\n    if (!used) throw new HTTPException(400, { message: 'this link is invalid or expired' })\n    db.update(users).set({ passwordHash, emailVerifiedAt: new Date() }).where(eq(users.id, used.userId)).run()"
+  const breaks = [
+    ['/forgot telling which e-mails have an account', [[auth, "    return c.json({ ok: true })\n  })\n  // A new password", "    return c.json({ ok: !!user })\n  })\n  // A new password"]], 'signin', 'for an e-mail with an account and'],
+    ['a reset link that never expires', [[helpers, ', isNull(authTokens.usedAt), gt(authTokens.expiresAt, now))', ', isNull(authTokens.usedAt))']], 'signin', 'a reset link still worked 25 hours later'],
+    ['a reset link that works twice', [[helpers, ', isNull(authTokens.usedAt), gt(authTokens.expiresAt, now))', ', gt(authTokens.expiresAt, now))']], 'signin', 'a reset link worked twice'],
+    ['a link token stored as it is', [[helpers, '  return { token, tokenHash: hashToken(token) }', '  return { token, tokenHash: token }']], 'signin', 'the token of the reset link is stored as it is in table auth_tokens'],
+    ["A's reset link setting B's password", [[auth, resetBody, resetBody.replace('linkToken, password }', 'linkToken, password, email: z.string().optional() }').replace('const { token, password }', 'const { token, password, email }').replace('.where(eq(users.id, used.userId))', '.where(email ? eq(users.email, email) : eq(users.id, used.userId))')]], 'signin', "with account A's link changed the password of account B"],
+    ['a reset that leaves old sessions signed in', [[auth, '    endSessions(used.userId)\n', '']], 'signin', 'left the account signed in elsewhere'],
+    ['a password change without the current password', [[account, "    const user = await withPassword(c.get('user').id, current)\n", "    const user = me(c.get('user').id)!\n    void current\n"]], 'signin', 'changed the password without the right current password'],
+    ['a password change that keeps other sessions', [[account, '    endSessions(user.id, getCookie(c, SESSION_COOKIE))\n', '    void getCookie\n']], 'signin', "left the person's other sessions signed in"],
+    ['two-factor skipped when no code is sent', [[auth, '    if (user.totpOn) {', '    if (user.totpOn && code) {']], 'signin', 'without a code'],
+    [
+      'a two-factor code that works twice',
+      [
+        [helpers, 'totpMatch(user.totpSecret, digits, user.totpLastStep)', 'totpMatch(user.totpSecret, digits, null)'],
+        [helpers, '.where(and(eq(users.id, user.id), or(isNull(users.totpLastStep), lt(users.totpLastStep, step))))', '.where(eq(users.id, user.id))'],
+      ],
+      'signin',
+      'the same two-factor code signed in twice',
+    ],
+    ['a recovery code that works twice', [[helpers, '    .set({ recoveryCodes: user.recoveryCodes.filter((h) => h !== hash) })', '    .set({ recoveryCodes: user.recoveryCodes })']], 'signin', 'a recovery code signed in twice'],
+    ['an invite link that works twice', [[auth, 'and(eq(invites.tokenHash, hashToken(token)), isNull(invites.usedAt), gt(invites.expiresAt, now))', 'and(eq(invites.tokenHash, hashToken(token)), gt(invites.expiresAt, now))']], 'signin', 'an invite link worked twice'],
+    ['an invite link that never expires', [[auth, 'and(eq(invites.tokenHash, hashToken(token)), isNull(invites.usedAt), gt(invites.expiresAt, now))', 'and(eq(invites.tokenHash, hashToken(token)), isNull(invites.usedAt))']], 'signin', 'an invite link still worked 31 days later'],
+    ['/forgot without a rate limit', [[auth, "  .post('/forgot', rateLimit({ max: 5, windowSec: 600 }), ", "  .post('/forgot', "]], 'auth', 'public POST endpoint has no rate limit'],
+  ]
+  for (const [what, edits, check, message] of breaks) {
+    const originals = new Map()
+    for (const [rel, from, to] of edits) {
+      const before = edit(file(rel), from, to)
+      if (!originals.has(rel)) originals.set(rel, before)
+    }
+    const broken = checkOf()
+    for (const [rel, text] of originals) writeFileSync(file(rel), text)
+    const hit = broken.errors.find((e) => e.check === check && e.message.includes(message) && e.fix && e.file)
+    ok(!broken.ok && hit && (check !== 'signin' || broken.errors.some((e) => e.check === 'tests')), `check catches ${what}${check === 'signin' ? ', and a generated test fails' : ''} (${brief(broken)})`)
+  }
+  ok(checkOf().ok, 'putting the code back makes check green')
+
+  // ---- the flows over HTTP ----
+  const SPORT = await freePort()
+  const APP_URL = 'https://crm.example.test'
+  const mailTo = (to) => sqlite(file('data.db'), `(db) => db.query("select text from mail_outbox where \\"to\\" = '${to}' order by id desc").get()?.text ?? ''`)
+  const tokenOf = (text) => text.match(/#\/[\w-]+\/([\w-]+)/)?.[1] ?? ''
+  await startServer({ APP_URL }, { cwd: sapp, port: SPORT })
+  try {
+    const boss = session(SPORT)
+    const visitor = session(SPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
+    const invited = await boss('POST', '/users/invites', { email: 'mia@example.com', name: 'Mia', role: 'manager' })
+    const inviteMail = mailTo('mia@example.com')
+    const inviteToken = tokenOf(inviteMail)
+    ok(invited.status === 200 && invited.body.link === `${APP_URL}/#/invite/${inviteToken}` && inviteMail.includes(invited.body.link) && !('tokenHash' in invited.body), `an admin invites by e-mail; the link starts with APP_URL and is in the answer too (${JSON.stringify(invited.body)})`)
+    ok((await boss('GET', '/users/invites')).body.some((i) => i.email === 'mia@example.com'), 'the invite is listed until it is used')
+    const mia = session(SPORT)
+    ok((await mia('POST', '/auth/accept-invite', { token: inviteToken, password: 'mia-password-1' })).status === 200 && (await mia('GET', '/auth/me')).body.user?.email === 'mia@example.com', 'the invited person sets a password from the link and is signed in')
+    ok((await visitor('POST', '/auth/accept-invite', { token: inviteToken, password: 'other-password-1' })).status === 400 && !(await boss('GET', '/users/invites')).body.some((i) => i.email === 'mia@example.com'), 'the invite link works once and leaves the list')
+    ok((await mia('POST', '/users/invites', { email: 'x@example.com', name: 'X', role: 'admin' })).status === 403, 'a manager cannot invite')
+
+    // forgot / reset
+    const known = await visitor('POST', '/auth/forgot', { email: 'mia@example.com' })
+    const unknown = await visitor('POST', '/auth/forgot', { email: 'nobody@example.com' })
+    ok(known.status === 200 && JSON.stringify(known) === JSON.stringify(unknown) && mailTo('nobody@example.com') === '', `/auth/forgot answers the same for an unknown e-mail and sends nothing to it (${JSON.stringify([known, unknown])})`)
+    const resetToken = tokenOf(mailTo('mia@example.com'))
+    ok(mailTo('mia@example.com').includes(`${APP_URL}/#/reset/${resetToken}`), 'the reset e-mail has the link')
+    ok((await visitor('POST', '/auth/reset', { token: resetToken, password: 'mia-password-2' })).status === 200, 'the reset link sets a new password')
+    ok((await mia('GET', '/auth/me')).body.user === null, 'a reset signs the account out everywhere')
+    ok((await visitor('POST', '/auth/reset', { token: resetToken, password: 'mia-password-3' })).status === 400, 'the reset link works once')
+    ok((await mia('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-1' })).status === 401 && (await mia('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-2' })).status === 200, 'the old password stops working, the new one signs in')
+
+    // changing one's own password
+    const miaPhone = session(SPORT)
+    await miaPhone('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-2' })
+    const wrong = await mia('POST', '/account/password', { current: 'not-it-at-all', password: 'mia-password-4' })
+    ok(wrong.status === 400 && wrong.body.error === 'the current password is wrong', `a password change with a wrong current password is refused (${JSON.stringify(wrong)})`)
+    ok((await mia('POST', '/account/password', { current: 'mia-password-2', password: 'mia-password-4' })).status === 200 && (await miaPhone('GET', '/auth/me')).body.user === null && (await mia('GET', '/auth/me')).body.user?.email === 'mia@example.com', 'a password change signs out the other sessions and keeps this one')
+    await stopServer()
+
+    // two-factor sign-in (a new server: the sign-in rate limit counts per IP and smoke calls from one)
+    await startServer({ APP_URL }, { cwd: sapp, port: SPORT })
+    const started = await mia('POST', '/account/two-factor/start')
+    ok(started.status === 200 && /^[A-Z2-7]{32}$/.test(started.body.secret) && started.body.uri.startsWith('otpauth://totp/'), `two-factor sign-in starts with a secret for the app (${JSON.stringify(started.body)})`)
+    const secret = started.body.secret
+    const step = Math.floor(Date.now() / 30_000)
+    const on = await mia('POST', '/account/two-factor/on', { code: totp(secret, step) })
+    ok(on.status === 200 && on.body.recoveryCodes?.length === 10 && (await mia('GET', '/account')).body.twoFactor === true, `a code from the app turns it on and answers 10 recovery codes once (${JSON.stringify(on.body)})`)
+    const laptop = session(SPORT)
+    const noCode = await laptop('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-4' })
+    ok(noCode.status === 200 && noCode.body.needsCode === true && (await laptop('GET', '/auth/me')).body.user === null, `the password alone signs nobody in; the answer asks for a code (${JSON.stringify(noCode.body)})`)
+    const next = totp(secret, step + 1)
+    ok((await laptop('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-4', code: next })).status === 200 && (await laptop('GET', '/auth/me')).body.user?.email === 'mia@example.com', 'the password and a code sign in')
+    ok((await visitor('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-4', code: next })).status === 401, 'the same code does not sign in twice')
+    const recovery = on.body.recoveryCodes[0]
+    ok((await visitor('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-4', code: recovery })).status === 200, 'a recovery code signs in')
+    ok((await visitor('POST', '/auth/login', { email: 'mia@example.com', password: 'mia-password-4', code: recovery })).status === 401 && (await mia('GET', '/account')).body.recoveryCodesLeft === 9, 'a recovery code works once')
+    ok((await boss('GET', '/users')).body.find((u) => u.email === 'mia@example.com')?.twoFactor === true, 'the team list shows who has two-factor sign-in on')
+    ok((await mia('POST', '/account/two-factor/off', { current: 'wrong-password' })).status === 400 && (await mia('POST', '/account/two-factor/off', { current: 'mia-password-4' })).status === 200, 'turning it off needs the current password')
+    await stopServer()
+
+    // rate limits on the public sign-in routes
+    await startServer({ APP_URL }, { cwd: sapp, port: SPORT })
+    const statuses = []
+    for (let i = 0; i < 6; i++) statuses.push((await visitor('POST', '/auth/forgot', { email: 'mia@example.com' })).status)
+    const resets = []
+    for (let i = 0; i < 11; i++) resets.push((await visitor('POST', '/auth/reset', { token: 'x'.repeat(20), password: 'whatever-1' })).status)
+    ok(statuses.at(-1) === 429 && statuses.slice(0, 5).every((x) => x === 200) && resets.at(-1) === 429, `/auth/forgot and /auth/reset are rate-limited (${statuses} / ${resets})`)
+  } finally {
+    await stopServer()
+  }
+  const tried = scli('try')
+  ok(tried.status === 0 && tried.stdout.includes('invites managers') && tried.stdout.trim().endsWith('all passed'), `try invites the managers through the link (${tried.stdout.trim()})`)
 }

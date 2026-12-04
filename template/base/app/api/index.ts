@@ -1,6 +1,7 @@
 // All API routers are mounted here. Keep the chain: it carries types to the pages.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
+import { accountRoutes } from './account'
 import { authRoutes } from './auth'
 import { healthRoutes } from './health'
 import { teamRoutes } from './users'
@@ -11,6 +12,7 @@ const routes = new Hono()
   .route('/health', healthRoutes)
   .route('/auth', authRoutes)
   .route('/users', teamRoutes)
+  .route('/account', accountRoutes)
   // crmrails:routes
 
 export const api = routes.onError((err, c) => {

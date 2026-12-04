@@ -61,12 +61,12 @@ function SignedIn() {
   if (!me.data.user) return <SignIn onDone={me.reload} />
   return (
     <UserContext.Provider value={me.data.user}>
-      <Shell user={me.data.user} organization={me.data.organization} onSignOut={me.reload} />
+      <Shell user={me.data.user} organization={me.data.organization} emailVerified={me.data.emailVerified} onSignOut={me.reload} />
     </UserContext.Provider>
   )
 }
 
-function Shell({ user, organization, onSignOut }: { user: SessionUser; organization: { name: string; slug: string } | null; onSignOut: () => void }) {
+function Shell({ user, organization, emailVerified, onSignOut }: { user: SessionUser; organization: { name: string; slug: string } | null; emailVerified: boolean; onSignOut: () => void }) {
   const path = usePath()
   const visible = pages.filter((p) => !p.public && !p.portal && (!p.role || p.role === user.role))
   const hit = findPage(visible, path) ?? { page: visible[0], params: {} }
@@ -90,7 +90,7 @@ function Shell({ user, organization, onSignOut }: { user: SessionUser; organizat
           ))}
         <div className="nav-foot">
           <div className="muted">
-            {user.name} · {t(user.role)}
+            <a href="#/account">{user.name}</a> · {t(user.role)}
           </div>
           {organization && <div className="muted">{t('Code for public links: {slug}', { slug: organization.slug })}</div>}
           <Button variant="ghost" onClick={signOut}>
@@ -99,6 +99,7 @@ function Shell({ user, organization, onSignOut }: { user: SessionUser; organizat
         </div>
       </nav>
       <main className="main">
+        {!emailVerified && <ConfirmEmail email={user.email} />}
         <ParamsContext.Provider value={hit.params}>
           <Current key={path} />
         </ParamsContext.Provider>
@@ -107,13 +108,40 @@ function Shell({ user, organization, onSignOut }: { user: SessionUser; organizat
   )
 }
 
+/** Shown until the address of a self sign-up is confirmed by the link in the e-mail (POST /api/auth/verify). */
+function ConfirmEmail({ email }: { email: string }) {
+  const [sent, setSent] = useState(false)
+  const again = useAction(async () => {
+    await call(client.api.auth.verify.again.$post())
+    setSent(true)
+  })
+  return (
+    <div className="card row" style={{ marginBottom: 16 }}>
+      <span>{t('Confirm your e-mail: we sent a link to {email}.', { email })}</span>
+      {sent ? (
+        <span className="muted">{t('Sent again.')}</span>
+      ) : (
+        <Button variant="ghost" onClick={() => again.run()} disabled={again.busy}>
+          {t('Send the link again')}
+        </Button>
+      )}
+      <ErrorText error={again.error} />
+    </div>
+  )
+}
+
 /** Sign in, or sign up: a new organization with you as its admin. */
 function SignIn({ onDone }: { onDone: () => void }) {
   const [signup, setSignup] = useState(false)
-  const [form, setForm] = useState({ organization: '', name: '', email: '', password: '' })
+  const [form, setForm] = useState({ organization: '', name: '', email: '', password: '', code: '' })
+  // Two-factor sign-in: the server asks for a code from the authenticator app (or a recovery code) after the password.
+  const [needsCode, setNeedsCode] = useState(false)
   const action = useAction(async () => {
     if (signup) await call(client.api.auth.signup.$post({ json: form }))
-    else await call(client.api.auth.login.$post({ json: { email: form.email, password: form.password } }))
+    else {
+      const res = await call(client.api.auth.login.$post({ json: { email: form.email, password: form.password, code: needsCode ? form.code : undefined } }))
+      if (res.needsCode) return setNeedsCode(true)
+    }
     onDone()
   })
   const submit = (e: FormEvent) => {
@@ -141,11 +169,17 @@ function SignIn({ onDone }: { onDone: () => void }) {
           <Field label={t('Password')}>
             <Input type="password" value={form.password} onChange={set('password')} minLength={8} required />
           </Field>
+          {needsCode && !signup && (
+            <Field label={t('Code from the authenticator app, or a recovery code')}>
+              <Input value={form.code} onChange={set('code')} autoComplete="one-time-code" autoFocus required />
+            </Field>
+          )}
           <ErrorText error={action.error} />
           <Button disabled={action.busy}>{signup ? t('Create and sign in') : t('Sign in')}</Button>
           <Button type="button" variant="ghost" onClick={() => setSignup(!signup)}>
             {signup ? t('I have an account') : t('Create an organization')}
           </Button>
+          {!signup && <a href="#/forgot">{t('Forgot your password?')}</a>}
         </form>
       </Card>
     </div>

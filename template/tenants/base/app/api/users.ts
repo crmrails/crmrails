@@ -1,16 +1,21 @@
-// Team management inside one organization: admins list, add and remove the people of their own organization.
-// /names (id and name only) is open to every signed-in user. orgId always comes from the session, never from the body.
+// Team management inside one organization: admins list the people of their own organization, invite people into it
+// by e-mail and remove them. /names (id and name only) is open to every signed-in user. orgId always comes from the
+// session, never from the body. An invited person sets their own password from a one-time link (POST /api/auth/accept-invite).
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { body } from './_validate'
-import { and, eq } from 'drizzle-orm'
+import { and, desc, eq, gt, isNull } from 'drizzle-orm'
 import { db } from '../db/client'
-import { users, ROLES } from '../db/schema'
+import { invites, organizations, users, ROLES } from '../db/schema'
 import { requireRole, requireUser, type Env } from './_guard'
 import { inOrg } from './_owned'
+import { sendMail } from './_mail'
+import { INVITE_MS, appLink, newToken } from './_signin'
+import { t } from '../i18n'
 
-const publicFields = { id: users.id, email: users.email, name: users.name, role: users.role, createdAt: users.createdAt }
+const publicFields = { id: users.id, email: users.email, name: users.name, role: users.role, twoFactor: users.totpOn, createdAt: users.createdAt }
+const inviteFields = { id: invites.id, email: invites.email, name: invites.name, role: invites.role, expiresAt: invites.expiresAt, createdAt: invites.createdAt }
 
 export const teamRoutes = new Hono<Env>()
   // Names of the team for any signed-in user: pickers, schedules, "assigned to". Registered before the
@@ -18,22 +23,51 @@ export const teamRoutes = new Hono<Env>()
   .get('/names', requireUser, (c) => c.json(db.select({ id: users.id, name: users.name }).from(users).where(inOrg(c.get('user'), users.orgId)).orderBy(users.name).all()))
   .use('*', requireRole('admin'))
   .get('/', (c) => c.json(db.select(publicFields).from(users).where(inOrg(c.get('user'), users.orgId)).all()))
-  .post(
-    '/',
-    body(z.object({ email: z.email().toLowerCase(), name: z.string().min(1), password: z.string().min(8), role: z.enum(ROLES) })),
-    async (c) => {
-      const { password, ...rest } = c.req.valid('json')
-      if (db.select({ id: users.id }).from(users).where(eq(users.email, rest.email)).get()) {
-        throw new HTTPException(409, { message: 'this email is already used' })
-      }
-      const user = db
-        .insert(users)
-        .values({ ...rest, orgId: c.get('user').orgId, passwordHash: await Bun.password.hash(password) })
-        .returning(publicFields)
-        .get()
-      return c.json(user)
-    },
+  // Invites of this organization nobody has used yet and that have not expired.
+  .get('/invites', (c) =>
+    c.json(
+      db
+        .select(inviteFields)
+        .from(invites)
+        .where(and(inOrg(c.get('user'), invites.orgId), isNull(invites.usedAt), gt(invites.expiresAt, new Date())))
+        .orderBy(desc(invites.createdAt))
+        .all(),
+    ),
   )
+  // Invite a person into this organization: an e-mail with a link (7 days, works once) where they set their password.
+  // The answer carries the same link, so the admin can pass it on when e-mail is not set up. A new invite to the same
+  // address replaces this organization's old one.
+  .post('/invites', body(z.object({ email: z.email().toLowerCase(), name: z.string().trim().min(1), role: z.enum(ROLES) })), (c) => {
+    const data = c.req.valid('json')
+    const me = c.get('user')
+    if (db.select({ id: users.id }).from(users).where(eq(users.email, data.email)).get()) {
+      throw new HTTPException(409, { message: 'this email is already used' })
+    }
+    db.delete(invites).where(and(inOrg(me, invites.orgId), eq(invites.email, data.email), isNull(invites.usedAt))).run()
+    const { token, tokenHash } = newToken()
+    const invite = db
+      .insert(invites)
+      .values({ ...data, orgId: me.orgId, tokenHash, invitedBy: me.id, expiresAt: new Date(Date.now() + INVITE_MS) })
+      .returning(inviteFields)
+      .get()
+    const organization = db.select({ name: organizations.name }).from(organizations).where(eq(organizations.id, me.orgId)).get()?.name ?? ''
+    const link = appLink(`/invite/${token}`)
+    sendMail({
+      to: data.email,
+      subject: t('You are invited to {app}', { app: organization }),
+      text: t('Hello, {name}. {who} invited you to {organization}. To set your password and sign in, open this link within 7 days: {link}', { name: data.name, who: me.name, organization, link }),
+    })
+    return c.json({ ...invite, link })
+  })
+  .delete('/invites/:id', (c) => {
+    const removed = db
+      .delete(invites)
+      .where(and(eq(invites.id, Number(c.req.param('id'))), inOrg(c.get('user'), invites.orgId)))
+      .returning({ id: invites.id })
+      .get()
+    if (!removed) throw new HTTPException(404, { message: 'invite not found' })
+    return c.json({ ok: true })
+  })
   .delete('/:id', (c) => {
     const id = Number(c.req.param('id'))
     if (id === c.get('user').id) throw new HTTPException(400, { message: 'you cannot remove yourself' })
