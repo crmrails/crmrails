@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Four holes in check closed (found by judges on a holdout set)
+
+- Public lookups by query parameter: the probe now also calls public GET routes with each non-secret column of every private row as a query parameter (`?number=…`), one at a time. A route that hands out a row by an ordinary column alone fails; columns named like code/token/secret/key/hash/pin are never sent, so a lookup by number AND code stays green. Recipe: `crmrails help public`.
+- Public GET routes that look rows up by what the visitor sends (a path parameter, `query(...)`, `c.req.query/param`) must start with `rateLimit(...)`; codes and numbers can be guessed. The frozen shop's order lookup by token, product page and images, and the tenant form options route got limits.
+- Shared tables: on every staff route that takes an id (PATCH, PUT, DELETE and POST actions, hand-written ones included) manager B tries the rows manager A created; if any of them changes in the database, check fails. Tables the whole team may edit are declared with `// crmrails:team-edit: <table>`.
+- Each probe request comes from its own address, so rate limits never hide a leak. `check --pretty` says what was actually tested ("no tables with an owner…", "only the creator edits …", "visitors kept out of …") instead of "leak test on no tables".
+
 ### Lists, owners, duplicates, empty edits, test values (what judges kept repeating)
 
 - Lists: a generated `GET /api/<plural>` answers `{ rows, total }` and takes `limit` (default 50, max 500), `offset`, `q` (SQLite `LIKE` over the text and email fields), `<link>Id`, each enum/status field, and `<date>From`/`<date>To`. The table gets an index on every enum, status and date field (owner and links had one). The list page has a search box, a select per link/enum/status, a from/to pair per date, and the new `Pager` block in `app/ui/kit.tsx` (appended to kit.tsx of older apps on the next `add entity`); tabs on linked pages page too. Link pickers ask for 500 rows; pickers over lists made by older versions keep reading a plain array. **Changed:** the list answer was an array; code that reads it (pages written by hand, outside scripts) needs `.rows`. `crmrails try` reads both and also asks for a page of one and searches.

@@ -55,13 +55,13 @@ export const shopRoutes = new Hono()
   })
   .get('/config', (c) => c.json({ currency: shopCurrency() }))
   .get('/products', (c) => c.json(activeProducts()))
-  .get('/products/:slug', (c) => {
+  .get('/products/:slug', rateLimit({ max: 120, windowSec: 60 }), (c) => {
     const p = activeProduct(c.req.param('slug'))
     if (!p) throw new HTTPException(404, { message: 'product not found' })
     return c.json(p)
   })
   // Only images of active products; never a path, only a stored file name.
-  .get('/images/:name', (c) => {
+  .get('/images/:name', rateLimit({ max: 600, windowSec: 60 }), (c) => {
     const name = c.req.param('name')
     if (!/^[\w-]+\.(jpg|png|webp)$/.test(name)) throw new HTTPException(404, { message: 'not found' })
     const row = db
@@ -90,7 +90,7 @@ export const shopRoutes = new Hono()
     }
   })
   // The customer's order page reads this: status and items, never the e-mail, phone or address.
-  .get('/orders/:token', (c) => {
+  .get('/orders/:token', rateLimit({ max: 30, windowSec: 60 }), (c) => {
     const order = db.select().from(orders).where(eq(orders.tokenHash, hashToken(c.req.param('token')))).get()
     if (!order) throw new HTTPException(404, { message: 'order not found' })
     const items = db.select({ name: orderItems.name, priceCents: orderItems.priceCents, qty: orderItems.qty }).from(orderItems).where(eq(orderItems.orderId, order.id)).all()

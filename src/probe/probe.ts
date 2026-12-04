@@ -24,8 +24,10 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; orgSeeded?: string[] } = { files: 0, routes: 0, seeded: [], shared: [] }
-const ENV = { ip: 'crmrails-probe' }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [] }
+// Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
+let probeIp = 0
+const env = () => ({ ip: `crmrails-probe-${++probeIp}` })
 // Handlers really run during the probe; nothing may reach the network (payment, mail and other outside services).
 const blockedCalls = new Set<string>()
 globalThis.fetch = ((input: unknown) => {
@@ -40,6 +42,18 @@ const NEUTRAL = 'crmrails-probe'
 const STAFF_ONLY = 'crmrails-staffonly'
 
 /** Tables visitors may read: `// crmrails:public-read: products, product_images` anywhere in app/db/*.ts (SQL or export names). */
+/** Tables named in `// crmrails:<marker>: a, b` comments anywhere in app/db/*.ts (SQL or export names). */
+export function markedTables(dbDir: string, marker: string): Set<string> {
+  const out = new Set<string>()
+  if (!existsSync(dbDir)) return out
+  const re = new RegExp(`\\/\\/\\s*crmrails:${marker}:\\s*([^\\n]+)`, 'g')
+  for (const name of readdirSync(dbDir)) {
+    if (!name.endsWith('.ts')) continue
+    for (const m of readFileSync(join(dbDir, name), 'utf8').matchAll(re)) for (const t of m[1].split(/[,\s]+/)) if (t) out.add(t.trim())
+  }
+  return out
+}
+
 export function publicReadTables(dbDir: string): Set<string> {
   const out = new Set<string>()
   if (!existsSync(dbDir)) return out
@@ -151,7 +165,7 @@ async function main() {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (cookie) headers.cookie = cookie
     try {
-      const res = await router.request(path, { method, headers, body: method === 'GET' ? undefined : JSON.stringify(json ?? {}) }, ENV)
+      const res = await router.request(path, { method, headers, body: method === 'GET' ? undefined : JSON.stringify(json ?? {}) }, env())
       return { status: res.status, text: await res.text() }
     } catch (e) {
       return { status: 500, text: String(e) }
@@ -569,6 +583,19 @@ async function main() {
     }
   }
 
+  // Visitors also look rows up by query parameters (?number=, ?phone=): try one known column of each planted row at a time.
+  // Secret-looking columns (code, token, secret…) are never sent, so a lookup that also needs one stays green.
+  const SECRET_COLUMN = /code|token|secret|key|hash|password|pin/i
+  const lookupQueries: string[] = []
+  for (const [t, row] of seeded) {
+    if (isPublicRead(t)) continue
+    for (const [k, v] of Object.entries(row)) {
+      if (SECRET_COLUMN.test(k) || v === null || v === undefined || typeof v === 'object') continue
+      const snake = k.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+      for (const name of new Set([k, snake])) lookupQueries.push(new URLSearchParams({ [name]: String(v) }).toString())
+    }
+  }
+
   if (canaryRows.length || sharedSeeded.length) {
     for (const phase of ['GET', 'PATCH', 'PUT', 'DELETE']) {
       for (const f of files) {
@@ -579,7 +606,9 @@ async function main() {
           const hasParams = r.path.includes(':')
           if (phase !== 'GET' && !hasParams) continue
           const ids = f.kind === 'public' ? [...new Set([...canaryIds, ...sharedIds, ...(tenant ? ['probe-a'] : [])])] : canaryIds // probe-a: organization A's slug
-          const paths = hasParams ? ids.map((id) => fill(r.path, id)) : [fill(r.path, 'x'), ...(f.kind === 'public' ? [`${fill(r.path, 'x')}?${asked}`] : [])]
+          const paths = hasParams
+            ? ids.map((id) => fill(r.path, id))
+            : [fill(r.path, 'x'), ...(f.kind === 'public' ? [`${fill(r.path, 'x')}?${asked}`, ...lookupQueries.map((q) => `${fill(r.path, 'x')}?${q}`)] : [])]
           const line = lineOfRoute(f.text, r.method, r.path)
           for (const path of paths) {
             if (phase === 'GET') {
@@ -625,6 +654,62 @@ async function main() {
                 break
               }
             }
+          }
+        }
+      }
+    }
+  }
+
+  // ---- shared tables: rows are seen by everyone, but changed only by their creator or an admin ----
+  // Manager B calls every staff route that takes an id (PATCH, PUT, DELETE and also POST /:id/... actions,
+  // hand-written ones included) with the ids of rows manager A created; if any of A's rows changes in the
+  // database, the route lets anyone edit anyone's rows. Tables everyone on the team may edit are declared
+  // with `// crmrails:team-edit: <table>` in app/db.
+  const teamEdit = markedTables(join(root, 'app', 'db'), 'team-edit')
+  const creatorTables = sharedSeeded
+    .map((n) => tableByName.get(n))
+    .filter((t: any) => t && 'createdBy' in (orm.getTableColumns(t) as Record<string, unknown>) && !teamEdit.has(orm.getTableName(t)) && !tables.some(([exp, tt]) => tt === t && teamEdit.has(exp)))
+  stats.creatorEdit = creatorTables.map((t: any) => orm.getTableName(t))
+  if (creatorTables.length) {
+    const IGNORE = new Set(['updatedAt', 'updated_at'])
+    const rowOf = (t: any) => {
+      const id = seeded.get(t)?.id
+      const r = id === undefined ? null : db.select().from(t).where(orm.eq(t.id, id)).get()
+      return r ? JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => !IGNORE.has(k)))) : null
+    }
+    const restore = (t: any) => {
+      const orig = seeded.get(t)!
+      const now = db.select().from(t).where(orm.eq(t.id, orig.id)).get()
+      if (now) db.update(t).set(orig).where(orm.eq(t.id, orig.id)).run()
+      else db.insert(t).values(orig).run()
+    }
+    const ids = [...new Set(creatorTables.map((t: any) => String(seeded.get(t)!.id)))]
+    for (const f of files) {
+      if (f.kind !== 'staff') continue
+      const flagged = new Set<string>()
+      for (const r of routesOf(f)) {
+        if (r.method === 'GET' || !r.path.includes(':')) continue
+        const line = lineOfRoute(f.text, r.method, r.path)
+        const key = `${r.method} ${r.path}`
+        for (const id of ids) {
+          if (flagged.has(key)) break
+          for (const json of r.method === 'DELETE' ? [undefined] : patchBodies(f.file)) {
+            const before = creatorTables.map(rowOf)
+            await call(r.router, r.method, fill(r.path, id), B.cookie, json)
+            const after = creatorTables.map(rowOf)
+            const changed = creatorTables.filter((_, i) => before[i] !== after[i])
+            if (!changed.length) continue
+            for (const t of changed) restore(t)
+            const names = changed.map((t: any) => tables.find(([, tt]) => tt === t)?.[0] ?? orm.getTableName(t))
+            errors.push({
+              check: 'ownership',
+              file: f.file,
+              line,
+              message: `${r.method} ${r.shown} let manager B change a row of ${names.join(', ')} that manager A created`,
+              fix: `on shared tables only the creator or an admin changes a row: load it, then refuse unless row.createdBy === user.id or user.role === 'admin' (403). If everyone on the team may edit ${names.join(', ')}, ask the user, then add // crmrails:team-edit: ${names.map((n) => orm.getTableName(tables.find(([e]) => e === n)?.[1] ?? {}) || n).join(', ')} to its app/db file`,
+            })
+            flagged.add(key)
+            break
           }
         }
       }

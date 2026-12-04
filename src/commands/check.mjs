@@ -112,6 +112,17 @@ function apiGuards(root, { probed }) {
       for (const m of unlimited) {
         errors.push({ check: 'auth', file: `app/api/${f}`, line: lineOf(text, m.index), message: `public ${m[1].toUpperCase()} endpoint has no rate limit`, fix: "add rateLimit({ max: 5, windowSec: 600 }) from ./_guard as the first handler of this endpoint" })
       }
+      // A public GET that looks something up by what the visitor sends (a number, a code, a date) can be
+      // brute-forced: it needs a rate limit too. Plain GETs without input (a catalog page) do not.
+      const routes = [...text.matchAll(/\.(get|post|patch|put|delete)\(\s*['"`]([^'"`]*)['"`]/g)]
+      routes.forEach((m, i) => {
+        if (m[1] !== 'get') return
+        const def = text.slice(m.index, i + 1 < routes.length ? routes[i + 1].index : text.length)
+        const takesInput = m[2].includes(':') || /\bquery\(|req\.query|req\.param/.test(def)
+        if (takesInput && !def.includes('rateLimit(')) {
+          errors.push({ check: 'auth', file: `app/api/${f}`, line: lineOf(text, m.index), message: `public GET ${m[2]} looks rows up by what the visitor sends and has no rate limit (codes and numbers can be guessed)`, fix: "add rateLimit({ max: 30, windowSec: 60 }) from ./_guard as the first handler of this endpoint" })
+        }
+      })
       continue
     }
     if (probed || /requireUser|requireRole/.test(text)) continue
@@ -412,7 +423,14 @@ export async function check({ pretty = false } = {}) {
   const warnings = result.warnings
   if (pretty) {
     if (result.ok) console.log(`✓ all checks passed${warnings.length ? ` (${warnings.length} warning)` : ''}`)
-    if (result.probe.ran) console.log(`  probe: ${result.probe.routes} routes in ${result.probe.files} files called; leak test on ${result.probe.seeded.join(', ') || 'no tables'}${result.probe.shared?.length ? `; visitor test on ${result.probe.shared.join(', ')}` : ''}`)
+    if (result.probe.ran) {
+      const p = result.probe
+      const parts = [`${p.routes} routes in ${p.files} files called`]
+      parts.push(p.seeded.length ? `managers kept apart on ${p.seeded.join(', ')}` : 'no tables with an owner, so no manager-vs-manager read test')
+      if (p.creatorEdit?.length) parts.push(`only the creator edits ${p.creatorEdit.join(', ')}`)
+      if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
+      console.log(`  probe: ${parts.join('; ')}`)
+    }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)
     for (const e of [...result.errors, ...warnings]) {
       console.log(`✗ [${e.check}] ${e.file ?? ''}${e.line ? ':' + e.line : ''} ${e.message}${e.fix ? `\n    fix: ${e.fix}` : ''}`)

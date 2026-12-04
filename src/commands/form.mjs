@@ -136,7 +136,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, quiet 
   if (picks.length) {
     A.push(`export const ${router} = new Hono()`)
     A.push(`  // What visitors pick from: id and name only (${picks.map((p) => p.table).join(', ')} marked crmrails:public-read in app/db)${tenants ? ", of the form's organization" : ''}`)
-    A.push(`  .get('${tenants ? '/:org/options' : '/options'}', (c) => {`)
+    A.push(`  .get('${tenants ? '/:org/options' : '/options'}', rateLimit({ max: 60, windowSec: 60 }), (c) => {`)
     if (tenants) A.push('  ' + orgLine, '  ' + orgMissing)
     A.push(`    return c.json({`)
     for (const p of picks) A.push(`      ${p.name}: db.select({ id: ${p.table}.id, name: ${p.table}.${p.label} }).from(${p.table})${tenants ? `.where(eq(${p.table}.orgId, org.id))` : ''}.orderBy(asc(${p.table}.id)).all(),`)

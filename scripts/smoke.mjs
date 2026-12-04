@@ -457,6 +457,33 @@ async function entitySection() {
   writeFileSync(indexFile, indexOriginal)
   rmSync(dumpFile)
 
+  // A public lookup by one ordinary column (?num=) hands out a private row; it also needs a rate limit.
+  const findFile = join(app, 'app', 'api', 'platefind.ts')
+  const findCode = (limited) =>
+    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nimport { rateLimit } from './_guard'\n" +
+    `export const plateFindRoutes = new Hono().get('/', ${limited ? "rateLimit({ max: 30, windowSec: 60 }), " : ''}(c) => c.json(db.select().from(plates).where(eq(plates.num, String(c.req.query('num')))).all()))\n`
+  writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { plateFindRoutes } from './platefind'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/platefind', plateFindRoutes)\n  // crmrails:routes"))
+  writeFileSync(findFile, findCode(true))
+  const lookupLeak = JSON.parse(cli('check').stdout)
+  ok(lookupLeak.errors.some((e) => e.file === 'app/api/platefind.ts' && e.check === 'ownership'), `a public lookup by one ordinary query parameter is flagged (${JSON.stringify(lookupLeak.errors.map((e) => e.message))})`)
+  writeFileSync(findFile, findCode(false))
+  const noLimit = JSON.parse(cli('check').stdout)
+  ok(noLimit.errors.some((e) => e.file === 'app/api/platefind.ts' && e.check === 'auth' && e.message.includes('rate limit')), `a public GET that looks rows up needs a rate limit (${JSON.stringify(noLimit.errors.map((e) => e.message))})`)
+  rmSync(findFile)
+
+  // A hand-written action on a shared table must not let manager B change manager A's row.
+  const touchFile = join(app, 'app', 'api', 'platetouch.ts')
+  writeFileSync(touchFile, "import { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { plates } from '../db/schema'\nimport { requireUser, type Env } from './_guard'\nexport const plateTouchRoutes = new Hono<Env>().use('*', requireUser).post('/:id/touch', (c) => {\n  db.update(plates).set({ num: 'touched-' + c.req.param('id') }).where(eq(plates.id, Number(c.req.param('id')))).run()\n  return c.json({ ok: true })\n})\n")
+  writeFileSync(indexFile, indexOriginal.replace('// crmrails:imports', "import { plateTouchRoutes } from './platetouch'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/platetouch', plateTouchRoutes)\n  // crmrails:routes"))
+  const touched = JSON.parse(cli('check').stdout)
+  ok(touched.errors.some((e) => e.file === 'app/api/platetouch.ts' && e.message.includes('manager A created')), `a hand-written action that edits another manager's shared row is flagged (${JSON.stringify(touched.errors.map((e) => e.message))})`)
+  writeFileSync(platesDb, '// crmrails:team-edit: plates\n' + platesOriginal)
+  const teamEdit = JSON.parse(cli('check').stdout)
+  ok(!teamEdit.errors.some((e) => e.file === 'app/api/platetouch.ts'), `marking the table team-edit clears it (${JSON.stringify(teamEdit.errors.map((e) => e.message))})`)
+  writeFileSync(platesDb, platesOriginal)
+  writeFileSync(indexFile, indexOriginal)
+  rmSync(touchFile)
+
   const redoSql = cli('db', '--redo')
   ok(redoSql.status === 0 && redoSql.stdout.includes('CREATE TABLE') && redoSql.stdout.includes('-- drizzle/'), `crmrails db prints the SQL of the migration it wrote (${redoSql.stdout.slice(0, 120)})`)
 
@@ -1484,7 +1511,7 @@ async function tenantsSection() {
   const dumpFile = join(tapp, 'app', 'api', 'tooldump.ts')
   writeFileSync(
     dumpFile,
-    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { organizations, tools } from '../db/schema'\nexport const toolDumpRoutes = new Hono().get('/:org', (c) =>\n  c.json(db.select({ title: tools.title }).from(tools).innerJoin(organizations, eq(organizations.id, tools.orgId)).where(eq(organizations.slug, c.req.param('org'))).all()),\n)\n",
+    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { organizations, tools } from '../db/schema'\nimport { rateLimit } from './_guard'\nexport const toolDumpRoutes = new Hono().get('/:org', rateLimit({ max: 30, windowSec: 60 }), (c) =>\n  c.json(db.select({ title: tools.title }).from(tools).innerJoin(organizations, eq(organizations.id, tools.orgId)).where(eq(organizations.slug, c.req.param('org'))).all()),\n)\n",
   )
   const indexFile = join(tapp, 'app', 'api', 'index.ts')
   const indexOriginal = readFileSync(indexFile, 'utf8')

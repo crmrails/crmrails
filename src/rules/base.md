@@ -58,6 +58,7 @@ It calls every route against an in-memory database (never `data.db`):
 - Manager B never reads, edits or deletes manager A's rows: every query on a table with `ownerId` has `visibleTo(c.get('user'), table.ownerId)`; a link is checked with `assertVisible` before saving.
 {{tenants}}- Organization B never reads or changes organization A's rows: every table has `orgId` from `c.get('user').orgId` (never the body); shared tables filter with `inOrg`. Read `bunx crmrails help tenants` before writing tables, forms, imports or tests.
 - Public routes: writes start with `rateLimit(...)`; a public GET returns no table rows unless app/db marks the table `// crmrails:public-read: <table>` (only with the user's consent).
+- Shared tables: only the creator or an admin changes a row, in every route (`// crmrails:team-edit: <table>` lifts this; ask the user).
 - `bun test` passes. A business rule (no negative stock, no double booking) gets a test.
 - PATCH/PUT with `{}` answers 400, not 500.
 - Migrations: a new required column needs `.default(...)`. If `crmrails db` says `NOT created: this schema change deletes data`, ask the user in plain words; only after a yes run `bunx crmrails db --allow-data-loss`. Never edit `drizzle/`.
