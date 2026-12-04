@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|i18n|import|try|totals|booking|tenants|files|jobs runs one section (main + entity share one app, so entity implies main).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -42,10 +42,12 @@ async function fetchAgain(url, init) {
 function session(port = PORT) {
   let cookie = ''
   return async (method, path, json) => {
+    // A FormData is a file upload (multipart); anything else goes as JSON.
+    const form = json instanceof FormData
     const res = await fetchAgain(`http://localhost:${port}/api${path}`, {
       method,
-      headers: { 'content-type': 'application/json', cookie },
-      body: json === undefined ? undefined : JSON.stringify(json),
+      headers: form ? { cookie } : { 'content-type': 'application/json', cookie },
+      body: json === undefined ? undefined : form ? json : JSON.stringify(json),
     })
     const set = res.headers.get('set-cookie')
     if (set) cookie = set.split(';')[0]
@@ -54,7 +56,7 @@ function session(port = PORT) {
     try {
       body = JSON.parse(text)
     } catch {}
-    return { status: res.status, body }
+    return { status: res.status, body, headers: res.headers }
   }
 }
 
@@ -118,6 +120,8 @@ try {
   if (runs('totals')) await totalsSection()
   if (runs('booking')) await bookingSection()
   if (runs('tenants')) await tenantsSection()
+  if (runs('files')) await filesSection()
+  if (runs('jobs')) await jobsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -1657,4 +1661,205 @@ async function tenantsSection() {
   ok(crmCheck.ok && crmCheck.tests.failed === 0 && ['companies', 'contacts', 'deals'].every((t) => crmCheck.probe.orgSeeded?.includes(t)) && !crmCheck.warnings.some((w) => w.check === 'i18n'), `create --tenants --example crm --lang ru passes check (${JSON.stringify({ errors: crmCheck.errors, warnings: crmCheck.warnings?.slice(0, 3) })})`)
   const crmTry = spawnSync('node', [CLI, 'try'], { cwd: join(base, 'crm'), encoding: 'utf8' })
   ok(crmTry.status === 0 && crmTry.stdout.trim().endsWith('all passed'), `try passes on the tenant crm example (${crmTry.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+}
+
+// ---- file fields: upload and download with the row's access, the probe as manager B and as a visitor, leaks broken on purpose ----
+async function filesSection() {
+  const fapp = join(work, 'files')
+  const fcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: fapp, encoding: 'utf8' })
+  const shell = (line) => spawnSync('sh', ['-c', `node "${CLI}" ${line}`], { cwd: fapp, encoding: 'utf8' })
+  const file = (rel) => join(fapp, rel)
+  const check = () => JSON.parse(fcli('check').stdout)
+  ok(spawnSync('node', [CLI, 'create', 'files'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for files')
+  const help = spawnSync('node', [CLI, 'help', 'files'], { encoding: 'utf8' })
+  const agents = readFileSync(file('AGENTS.md'), 'utf8')
+  ok(help.status === 0 && help.stdout.includes('contract:file:types=pdf') && help.stdout.includes('crmrails:files:') && agents.includes('crmrails help files|jobs') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES, `crmrails help files prints the recipe; AGENTS.md has one line for files and jobs (${Buffer.byteLength(agents)} bytes)`)
+
+  // Typed unquoted, as an agent does.
+  const made = [
+    shell('add entity clients name:text:required email:email'),
+    shell('add entity matters title:text:required client:ref:clients:required contract:file:types=pdf photos:file:many:types=images:max=1mb'),
+    shell('add entity docs title:text:required scan:file --shared'),
+  ]
+  ok(made.every((r) => r.status === 0), `add entity with file fields (${made.map((r) => r.stderr.trim()).join(' ')})`)
+  const out = made[1].stdout
+  ok(
+    out.includes('contract: GET POST DELETE /api/matters/:id/contract [pdf ≤ 10 MB]') && out.includes('photos (many, up to 20): GET DELETE /api/matters/:id/photos/:n') && out.includes('[jpg png webp gif ≤ 1 MB]') && !/json .*contract/.test(out) && out.trim().split('\n').length <= 11,
+    `add entity prints the file routes, types and sizes; files are not in the JSON body (${out.trim()})`,
+  )
+  const refused = [
+    shell('add entity leases note:text deed:file:required'),
+    shell('add entity leases note:text deed:file:types=exe'),
+    shell('add entity leases note:text deed:file:max=1gb'),
+    shell('add entity leases note:text deed:file --ledger'),
+  ]
+  ok(refused.every((r) => r.status !== 0) && refused[0].stderr.includes('cannot be required') && refused[1].stderr.includes('images') && refused[2].stderr.includes('100mb') && refused[3].stderr.includes('ledger') && !existsSync(file('app/db/leases.ts')), `a required file, an unknown type, a size over 100mb and a file on a ledger are refused (${refused.map((r) => r.stderr.trim()).join(' | ')})`)
+  const mattersDb = readFileSync(file('app/db/matters.ts'), 'utf8')
+  ok(mattersDb.includes('// crmrails:files: matters.contract, matters.photos[]') && mattersDb.includes(".$type<Stored[]>()") && readFileSync(file('app/ui/pages/MatterCard.tsx'), 'utf8').includes('<FileField') && readFileSync(file('app/ui/pages/Matters.tsx'), 'utf8').includes('<FileLink'), 'the table marks its file columns for the probe; the list and record pages show the files')
+
+  const green = check()
+  ok(green.ok && ['matters.contract', 'matters.photos', 'docs.scan'].every((x) => green.probe.uploads?.includes(x)) && green.tests.failed === 0, `check is green and plants a file in every file column (${JSON.stringify({ errors: green.errors, uploads: green.probe.uploads })})`)
+
+  // Broken on purpose: a download route without the owner filter, then a list of files without it.
+  const api = file('app/api/matters.ts')
+  const original = edit(api, 'const row = db.select({ files: matters.contract }).from(matters).where(visibleRow(user, id)).get()', 'const row = db.select({ files: matters.contract }).from(matters).where(eq(matters.id, id)).get()')
+  const leak = check()
+  ok(leak.errors.some((e) => e.check === 'files' && e.file === 'app/api/matters.ts' && e.message === "GET /matters/:id/contract sent a file of manager A's row (matters.contract) to another manager" && e.fix.includes('matters.ownerId')) && leak.errors.some((e) => e.check === 'tests' && e.file === 'app/test/matters.test.ts'), `a download of manager A's file by manager B fails the probe and the generated test (${JSON.stringify(leak.errors.map((e) => e.check + ' ' + e.message))})`)
+  writeFileSync(api, original)
+  edit(api, 'const row = db.select({ files: matters.photos }).from(matters).where(visibleRow(user, id)).get()', 'const row = db.select({ files: matters.photos }).from(matters).where(eq(matters.id, id)).get()')
+  const manyLeak = check()
+  ok(manyLeak.errors.some((e) => e.check === 'files' && e.message.includes('GET /matters/:id/photos/:n') && e.message.includes('matters.photos')), `a leaky route of a many-file field (/:id/photos/:n) is probed with file 0 (${JSON.stringify(manyLeak.errors.map((e) => e.message))})`)
+  writeFileSync(api, original)
+
+  // Broken on purpose: a public route that hands a staff-only file to visitors.
+  const indexPath = file('app/api/index.ts')
+  const indexOriginal = readFileSync(indexPath, 'utf8')
+  writeFileSync(
+    file('app/api/scan-link.ts'),
+    "// crmrails:public\nimport { Hono } from 'hono'\nimport { eq } from 'drizzle-orm'\nimport { db } from '../db/client'\nimport { docs } from '../db/schema'\nimport { rateLimit } from './_guard'\nimport { sendStored } from './_files'\nimport { notFound } from './_owned'\n\nexport const scanLinkRoutes = new Hono().get('/:id', rateLimit({ max: 30, windowSec: 60 }), (c) => {\n  const row = db.select({ scan: docs.scan }).from(docs).where(eq(docs.id, Number(c.req.param('id')))).get()\n  if (!row?.scan) notFound('file')\n  return sendStored(c, row.scan.path, { name: row.scan.name, mime: row.scan.mime })\n})\n",
+  )
+  writeFileSync(indexPath, indexOriginal.replace('// crmrails:imports', "import { scanLinkRoutes } from './scan-link'\n// crmrails:imports").replace('  // crmrails:routes', "  .route('/scan-link', scanLinkRoutes)\n  // crmrails:routes"))
+  const visitor = check()
+  ok(visitor.errors.length === 1 && visitor.errors[0].check === 'files' && visitor.errors[0].file === 'app/api/scan-link.ts' && visitor.errors[0].line === 10 && visitor.errors[0].message.includes('to a visitor') && visitor.errors[0].fix.includes('public-read: docs'), `a public route that sends a staff-only file is the one error (${JSON.stringify(visitor.errors)})`)
+  rmSync(file('app/api/scan-link.ts'))
+  writeFileSync(indexPath, indexOriginal)
+  ok(check().ok, 'putting the filters back makes check green')
+
+  // Over HTTP: manager A uploads, B and a visitor are refused, the type comes from the bytes, the file goes with the row.
+  const uploads = file('uploads-smoke')
+  const FPORT = await freePort()
+  await startServer({ UPLOADS_DIR: uploads }, { cwd: fapp, port: FPORT })
+  try {
+    const boss = session(FPORT)
+    const a = session(FPORT)
+    const b = session(FPORT)
+    const visitor = session(FPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@files.test', password: 'secret123', name: 'Boss' })
+    for (const [who, n] of [[a, 'a'], [b, 'b']]) {
+      await boss('POST', '/users', { email: `${n}@files.test`, password: 'secret123', name: n, role: 'manager' })
+      await who('POST', '/auth/login', { email: `${n}@files.test`, password: 'secret123' })
+    }
+    const form = (parts, name) => {
+      const f = new FormData()
+      f.append('file', new Blob(parts), name)
+      return f
+    }
+    const client = (await a('POST', '/clients', { name: 'Olga' })).body
+    const matter = (await a('POST', '/matters', { title: 'Lease dispute', clientId: client.id })).body
+    const pdf = await a('POST', `/matters/${matter.id}/contract`, form(['%PDF-1.4 the signed lease'], 'lease.pdf'))
+    const got = await a('GET', `/matters/${matter.id}/contract`)
+    ok(pdf.status === 200 && pdf.body.mime === 'application/pdf' && got.status === 200 && got.body.includes('the signed lease') && got.headers.get('content-disposition').startsWith('attachment') && got.headers.get('x-content-type-options') === 'nosniff', `manager A uploads a PDF and downloads it as an attachment (${JSON.stringify(pdf.body)})`)
+    ok((await b('GET', `/matters/${matter.id}/contract`)).status === 404 && (await b('POST', `/matters/${matter.id}/contract`, form(['%PDF-1.4 x'], 'x.pdf'))).status === 404 && (await visitor('GET', `/matters/${matter.id}/contract`)).status === 401, 'manager B gets 404 on the file and on an upload; a visitor 401')
+    const fake = await a('POST', `/matters/${matter.id}/contract`, form(['MZ this is a program'], 'lease.pdf'))
+    const big = await a('POST', `/matters/${matter.id}/photos`, form([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), new Uint8Array(1024 * 1024)], 'big.png'))
+    const none = await a('POST', `/matters/${matter.id}/contract`, { file: 'not a file' })
+    ok(fake.status === 415 && big.status === 413 && none.status === 400, `a program named .pdf gets 415, a photo over 1 MB 413, JSON instead of a file 400 (${fake.status} ${big.status} ${none.status})`)
+    const png = await a('POST', `/matters/${matter.id}/photos`, form([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 'pixels'], 'room.png'))
+    const shown = await a('GET', `/matters/${matter.id}/photos/0`)
+    const listed = (await a('GET', '/matters')).body.rows[0]
+    ok(png.status === 200 && shown.headers.get('content-type') === 'image/png' && shown.headers.get('content-disposition').startsWith('inline') && listed.photos.length === 1 && listed.contract.name === 'lease.pdf', `an image is sent inline; the list carries the file names (${JSON.stringify(listed)})`)
+    const replaced = await a('POST', `/matters/${matter.id}/contract`, form(['%PDF-1.4 the amended lease'], 'lease-2.pdf'))
+    ok(replaced.status === 200 && !existsSync(join(uploads, pdf.body.path)) && existsSync(join(uploads, replaced.body.path)), 'a new contract replaces the old one, and the old file leaves the disk')
+    ok((await a('DELETE', `/matters/${matter.id}`)).status === 200 && !existsSync(join(uploads, replaced.body.path)) && !existsSync(join(uploads, png.body.path)), 'deleting the matter deletes its files')
+    const doc = (await a('POST', '/docs', { title: 'Price list' })).body
+    await a('POST', `/docs/${doc.id}/scan`, form(['%PDF-1.4 prices'], 'prices.pdf'))
+    ok((await b('GET', `/docs/${doc.id}/scan`)).status === 200 && (await b('DELETE', `/docs/${doc.id}/scan`)).status === 403 && (await visitor('GET', `/docs/${doc.id}/scan`)).status === 401, 'a shared row: manager B downloads its file but cannot remove it; a visitor gets 401')
+  } finally {
+    await stopServer()
+  }
+  const tried = fcli('try')
+  ok(tried.status === 0 && /^✓ matters: .*files \(contract, photos\): A uploads and downloads, B gets 404/m.test(tried.stdout) && tried.stdout.trim().endsWith('all passed'), `try uploads and downloads files as A, B and a visitor (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
+}
+
+// ---- reminders and jobs: once per row and date across runs and a restart, a job on schedule with a clock of its own, the wiring guard ----
+async function jobsSection() {
+  const japp = join(work, 'jobs')
+  const jcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: japp, encoding: 'utf8' })
+  const shell = (line) => spawnSync('sh', ['-c', `node "${CLI}" ${line}`], { cwd: japp, encoding: 'utf8' })
+  const file = (rel) => join(japp, rel)
+  const check = () => JSON.parse(jcli('check').stdout)
+  ok(spawnSync('node', [CLI, 'create', 'jobs'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for reminders and jobs')
+  const help = spawnSync('node', [CLI, 'help', 'jobs'], { encoding: 'utf8' })
+  ok(help.status === 0 && help.stdout.includes('add reminder matters.deadline --before 2d') && help.stdout.includes('systemd'), 'crmrails help jobs prints the recipe and where the scheduler runs on a server')
+  const made = [
+    shell('add entity clients name:text:required email:email'),
+    shell('add entity matters title:text:required client:ref:clients:required hearingAt:datetime deadline:date stage:status:open,closed'),
+  ]
+  ok(made.every((r) => r.status === 0), `entities for reminders (${made.map((r) => r.stderr.trim()).join(' ')})`)
+  const first = shell('add reminder matters.hearingAt --before 1d --to owner')
+  ok(first.status === 0 && first.stdout.includes('once per row and hearingAt, also across restarts') && first.stdout.includes('app/jobs/_scheduler.ts') && first.stdout.includes('migration: created') && readFileSync(file('server.ts'), 'utf8').includes('\nstartScheduler()\n') && readFileSync(file('.env.example'), 'utf8').includes('SCHEDULER=off'), `the first reminder brings the scheduler, its tables and the start line in server.ts (${(first.stdout + first.stderr).trim()})`)
+  const more = [
+    shell('add reminder matters.deadline --before 2d --to client --when stage=open'),
+    shell('add job monthlyRent --every 1mo --day 1 --at 09:00'),
+    shell('add job sweep --every 15m'),
+  ]
+  ok(more.every((r) => r.status === 0) && more[0].stdout.includes("to its client's email, only when stage=open") && more[1].stdout.includes('every month on day 1 at 09:00'), `a reminder to a linked client while open, a monthly and a 15-minute job (${more.map((r) => (r.stderr || r.stdout).trim().split('\n')[0]).join(' | ')})`)
+  const refused = [
+    shell('add reminder matters.title --before 1d --to owner'),
+    shell('add reminder matters.deadline --before 1d --to title'),
+    shell('add reminder matters.deadline --before 1d --to owner --when stage=gone'),
+    shell('add reminder matters.hearingAt --before 1d --to owner --at 08:00 --name other'),
+    shell('add job twice --every 2d'),
+    shell('add job late --every 1mo --day 31'),
+    shell('add job monthlyRent --every 1h'),
+  ]
+  ok(refused.every((r) => r.status !== 0) && refused[0].stderr.includes('date or datetime') && refused[1].stderr.includes('holds no address') && refused[2].stderr.includes('open, closed') && refused[3].stderr.includes('--at is for a date field') && refused[4].stderr.includes('only as 1') && refused[5].stderr.includes('1 … 28') && refused[6].stderr.includes('already exist'), `wrong fields, recipients, values and schedules are refused (${refused.map((r) => r.stderr.trim().split('\n')[0]).join(' | ')})`)
+
+  const green = check()
+  ok(green.ok && green.tests.failed === 0 && green.tests.passed >= 10, `check is green with the reminder and job tests (${JSON.stringify({ errors: green.errors, tests: green.tests })})`)
+
+  // Broken on purpose: the claim is skipped (a second run sends again), and a job runs before it was added.
+  const scheduler = file('app/jobs/_scheduler.ts')
+  const schedulerOriginal = edit(scheduler, '        if (!claimed) return\n', '        if (!claimed) {\n          sendMail(mail)\n          return\n        }\n')
+  const twice = check()
+  ok(twice.errors.some((e) => e.check === 'tests' && e.file === 'app/test/mattersHearingAt1d.test.ts' && e.message.includes('goes out once')), `a reminder sent on every run fails its generated test (${JSON.stringify(twice.errors.map((e) => e.file + ' ' + e.message.slice(0, 80)))})`)
+  writeFileSync(scheduler, schedulerOriginal)
+  edit(scheduler, '    if (slot < job.startsAt) continue\n', '')
+  const early = check()
+  ok(early.errors.some((e) => e.check === 'tests' && e.file === 'app/test/monthlyRent.test.ts'), `a job that runs before it was added fails its generated test (${JSON.stringify(early.errors.map((e) => e.file + ' ' + e.message.slice(0, 80)))})`)
+  writeFileSync(scheduler, schedulerOriginal)
+
+  // Broken on purpose: a job file nobody lists, and a server that never starts the scheduler.
+  writeFileSync(file('app/jobs/stray.ts'), "import type { Job } from './_scheduler'\n\nexport const stray: Job = { name: 'stray', every: '1h', startsAt: new Date(0), run() {} }\n")
+  const stray = check()
+  ok(stray.errors.length === 1 && stray.errors[0].check === 'jobs' && stray.errors[0].file === 'app/jobs/stray.ts' && stray.errors[0].fix.includes('app/jobs/index.ts'), `a job file that is not listed in app/jobs/index.ts fails the check (${JSON.stringify(stray.errors)})`)
+  rmSync(file('app/jobs/stray.ts'))
+  const serverOriginal = edit(file('server.ts'), '\nstartScheduler()\n', '\n')
+  const silent = check()
+  ok(silent.errors.some((e) => e.check === 'jobs' && e.file === 'server.ts'), `a server.ts that does not start the scheduler fails the check (${JSON.stringify(silent.errors)})`)
+  writeFileSync(file('server.ts'), serverOriginal)
+  ok(check().ok, 'putting them back makes check green')
+
+  // The real server: a hearing in two hours. Nothing is due at the first start (no row yet); the second start sends the
+  // reminder; a third start (a restart) sends nothing more.
+  const JPORT = await freePort()
+  const reminders = () => sqlite(file('data.db'), "(db) => db.query(\"SELECT count(*) AS n FROM mail_outbox WHERE subject LIKE 'Reminder: Lease dispute%'\").get().n")
+  const env = { APP_TZ: 'Europe/Moscow', MAIL_PROVIDER: '' }
+  await startServer(env, { cwd: japp, port: JPORT })
+  try {
+    const boss = session(JPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@jobs.test', password: 'secret123', name: 'Boss' })
+    const client = (await boss('POST', '/clients', { name: 'Olga', email: 'olga@jobs.test' })).body
+    const matter = await boss('POST', '/matters', { title: 'Lease dispute', clientId: client.id, hearingAt: new Date(Date.now() + 2 * 3600_000).toISOString() })
+    ok(matter.status === 200, 'a matter with a hearing in two hours')
+  } finally {
+    await stopServer()
+  }
+  const sentAfter = async () => {
+    await startServer(env, { cwd: japp, port: JPORT })
+    try {
+      for (let i = 0; i < 30 && reminders() === 0; i++) await new Promise((r) => setTimeout(r, 100))
+      await new Promise((r) => setTimeout(r, 500))
+    } finally {
+      await stopServer()
+    }
+    return reminders()
+  }
+  const once = await sentAfter()
+  const again = await sentAfter()
+  const claims = sqlite(file('data.db'), "(db) => db.query('SELECT count(*) AS n FROM reminders_sent').get().n")
+  ok(once === 1 && again === 1 && claims === 1, `the scheduler in the app sends the reminder once, and not again after a restart (${JSON.stringify({ once, again, claims })})`)
+
+  const tried = jcli('try')
+  ok(tried.status === 0 && tried.stdout.trim().endsWith('all passed'), `try passes with the scheduler off under NODE_ENV=test (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ')})`)
 }

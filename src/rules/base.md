@@ -32,7 +32,9 @@ Each `add` prints what it wrote (routes, JSON fields, pages, files) and where bu
 
 Bookings (hours, free slots, no double booking, a public page): `add booking <plural> --resource <table> [--service <table>]`; recipe: `crmrails help booking`.
 
-A warehouse: `add entity items name:text:required sku:text:required:unique --shared`, `add entity moves qty:int:required --parent items --shared --ledger --kind in,out`, then `add total items.stock sum:moves.qty --min 0` (stock, debts, sums, counts: `crmrails help totals`).
+Stock, debts, sums and counts of child rows (a warehouse, rent): `add total`; recipe: `crmrails help totals`.
+
+Files (`contract:file`, `photos:file:many`), e-mail reminders before a date and recurring jobs (`add reminder`, `add job`): `crmrails help files|jobs`.
 
 ## Where things go
 

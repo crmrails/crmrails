@@ -4,7 +4,8 @@
 // reads, updates and deletes a row, and an empty PATCH answers 400; the admin reads it, and a row the admin links to
 // A's record (--parent or a required link) is A's; B is refused it (404 on owned rows, 403 on edits of shared ones)
 // and cannot link to it; a signed-out visitor gets 401. Every public form made by `crmrails add form` is sent once as a visitor; every
-// booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel.
+// booking made by `crmrails add booking` gets hours, a race of two visitors for one slot, and a cancel. File fields: A uploads
+// and downloads a file, B and the visitor are refused it, and the file goes from the disk with its row.
 // In an app with organizations (crmrails.json "tenants") the admin signs up a first organization and the admin of
 // a second one sees, edits and links to none of its rows; forms are sent to the first organization's slug.
 // The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
@@ -17,7 +18,7 @@ import { join } from 'node:path'
 import { findRoot, loadConfig } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
-import { sample, singularOf } from './entity.mjs'
+import { sample, sampleFile, singularOf } from './entity.mjs'
 
 const PASSWORD = 'try-password-1'
 const SKIP_KEYS = new Set(['id', 'ownerId', 'createdBy', 'orgId', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
@@ -113,10 +114,12 @@ export async function tryApp({ root = findRoot() } = {}) {
       return async (method, path, json) => {
         let res
         try {
+          // A FormData is a file upload (multipart); anything else goes as JSON.
+          const form = json instanceof FormData
           res = await fetch(`${base}/api${path}`, {
             method,
-            headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
-            body: json === undefined ? undefined : JSON.stringify(json),
+            headers: { ...(form ? {} : { 'content-type': 'application/json' }), ...(cookie ? { cookie } : {}) },
+            body: json === undefined ? undefined : form ? json : JSON.stringify(json),
             signal: AbortSignal.timeout(15_000),
           })
         } catch (e) {
@@ -343,14 +346,48 @@ export async function tryApp({ root = findRoot() } = {}) {
       want(problems, await anon('GET', `${url}/${id}`), 401)
       want(problems, await anon('POST', url, made.body), 401)
 
+      // File fields: A uploads one and gets it back; B (on owned rows), the visitor and another organization do not.
+      const fileFields = ent.ledger ? [] : fields.filter((f) => f.type === 'file')
+      /** A multipart form with a small file this field accepts. */
+      const fileForm = (f) => {
+        const s = sampleFile(f.types?.[0] ?? 'pdf')
+        const form = new FormData()
+        form.append('file', new Blob([Uint8Array.from(s.bytes)]), s.name)
+        return form
+      }
+      const fileFix = owned ? ` (${file}: read the row with visibleTo(user, ${plural}.ownerId) before sendStored)` : ''
+      for (const f of fileFields) {
+        const one = `${url}/${id}/${f.key}${f.many ? '/0' : ''}`
+        if (!want(problems, await A('POST', `${url}/${id}/${f.key}`, fileForm(f)), 200)) continue
+        const got = await A('GET', one)
+        if (want(problems, got, 200) && !String(got.body).includes('crmrails test file')) problems.push(`${shown(got)}: did not send back the file A uploaded`)
+        for (const [who, code] of [
+          [B, owned ? 404 : 200],
+          [anon, 401],
+          ...(X ? [[X, 404]] : []),
+        ]) {
+          const r = await who('GET', one)
+          if (r.status === 200 && code !== 200) problems.push(`${shown(r)}: sent manager A's file; expected ${code}${fileFix}`)
+          else want(problems, r, code)
+        }
+      }
+
       // Delete a fresh row (the first one may now be linked from other entities' rows).
       if (!ent.ledger) {
         const spare = await A('POST', url, bodyFor(plural, fields).body)
         // A second row may be one more than a --max of crmrails add total allows: that 409 is the rule working.
         const refused = spare.status === 409 && boundMessages(plural).includes(spare.error)
         if (!refused && want(problems, spare, 200) && spare.body?.id) {
+          // A file of the row must leave the disk with it.
+          const stored = []
+          for (const f of fileFields) {
+            const up = await A('POST', `${url}/${spare.body.id}/${f.key}`, fileForm(f))
+            if (want(problems, up, 200) && up.body?.path) stored.push(up.body.path)
+          }
           want(problems, await A('DELETE', `${url}/${spare.body.id}`), 200)
           want(problems, await A('GET', `${url}/${spare.body.id}`), 404)
+          const left = stored.filter((p) => existsSync(join(tmp, 'uploads', p)))
+          if (left.length) problems.push(`DELETE /api${url}/${spare.body.id}: its file stayed in UPLOADS_DIR (${left.join(', ')}); ${file}: removeStored(...) after the row is deleted`)
         }
       }
       const bDid = owned ? 'B gets 404' : ent.ledger ? 'B reads' : 'B reads, B edits get 403'
@@ -358,7 +395,8 @@ export async function tryApp({ root = findRoot() } = {}) {
       const lists = paged ? `lists (a page${searchedBy ? `, a search by ${searchedBy}` : ''})` : 'lists'
       const inherits = owned && ent.ownerFrom ? `; a row the admin links to A's ${columns[plural].find((c) => c.key === ent.ownerFrom)?.ref ?? ent.ownerFrom} is A's` : ''
       const xDid = X ? "; another organization's admin gets 404 and orgId in the body is ignored" : ''
-      const did = `${ent.ledger ? `A adds, ${lists}, reads (PATCH and DELETE refused)` : `A creates, ${lists}, reads, updates (empty PATCH 400), deletes`}; the admin reads${inherits}; ${bDid}${bLink}${xDid}; signed-out 401`
+      const filesDid = fileFields.length ? `; files (${fileFields.map((f) => f.key).join(', ')}): A uploads and downloads, ${owned ? 'B gets 404, ' : ''}signed-out 401, removed with the row` : ''
+      const did = `${ent.ledger ? `A adds, ${lists}, reads (PATCH and DELETE refused)` : `A creates, ${lists}, reads, updates (empty PATCH 400), deletes`}; the admin reads${inherits}; ${bDid}${bLink}${xDid}; signed-out 401${filesDid}`
       report(plural, problems, did)
     }
     if (Object.keys(entities).length && existsSync(join(root, 'app', 'api', 'activity.ts'))) {

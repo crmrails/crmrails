@@ -141,7 +141,7 @@ function apiGuards(root, { probed }) {
 }
 
 // Tables that belong to the whole app, not to one organization.
-const ORG_FREE_TABLES = new Set(['sessions', 'organizations', 'mailOutbox'])
+const ORG_FREE_TABLES = new Set(['sessions', 'organizations', 'mailOutbox', 'jobRuns', 'remindersSent'])
 
 /** In an app with organizations (crmrails.json "tenants"): every table in app/db has orgId, or its rows are shared by every organization. */
 function tenantTables(root, config) {
@@ -180,6 +180,28 @@ function apiMounted(root) {
   for (const marker of ['imports', 'routes']) {
     if (!text.includes(`// crmrails:${marker}`)) errors.push({ check: 'structure', file: 'app/api/index.ts', message: `marker // crmrails:${marker} was removed`, fix: 'put it back; crmrails add uses it' })
   }
+  return errors
+}
+
+/**
+ * Reminders and jobs (app/jobs) run only when they are listed in app/jobs/index.ts and server.ts starts the scheduler;
+ * otherwise nothing fails and nothing is ever sent.
+ */
+function jobsWired(root) {
+  const dir = join(root, 'app', 'jobs')
+  const index = join(dir, 'index.ts')
+  if (!existsSync(index)) return []
+  const text = readFileSync(index, 'utf8')
+  const errors = []
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.ts') && f !== 'index.ts' && !f.startsWith('_') && !f.endsWith('.test.ts'))) {
+    const base = f.replace(/\.ts$/, '')
+    const imp = text.match(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*['"]\\./${base}['"]`))
+    const names = imp ? imp[1].split(',').map((n) => n.trim()).filter(Boolean) : []
+    const listed = names.some((n) => text.split(new RegExp(`\\b${n}\\b`)).length > 2)
+    if (!listed) errors.push({ check: 'jobs', file: `app/jobs/${f}`, line: 1, message: 'this reminder or job is not listed in app/jobs/index.ts, so it never runs', fix: `import it in app/jobs/index.ts and add it to reminders (or jobs) above "// crmrails:reminders" (or "// crmrails:jobs")` })
+  }
+  const server = existsSync(join(root, 'server.ts')) ? readFileSync(join(root, 'server.ts'), 'utf8') : ''
+  if (!/^\s*startScheduler\(/m.test(server)) errors.push({ check: 'jobs', file: 'server.ts', line: 1, message: 'server.ts does not call startScheduler(), so no reminder or job in app/jobs ever runs', fix: "import { startScheduler } from './app/jobs' and call startScheduler() after runMigrations()" })
   return errors
 }
 
@@ -394,6 +416,7 @@ export function runCheck(root) {
   const errors = [
     ...typecheck(root),
     ...apiMounted(root),
+    ...jobsWired(root),
     ...tenantTables(root, config),
     ...apiGuards(root, { probed: !!probe?.stats }),
     ...(probe?.errors ?? []),
@@ -429,6 +452,7 @@ export async function check({ pretty = false } = {}) {
       parts.push(p.seeded.length ? `managers kept apart on ${p.seeded.join(', ')}` : 'no tables with an owner, so no manager-vs-manager read test')
       if (p.creatorEdit?.length) parts.push(`only the creator edits ${p.creatorEdit.join(', ')}`)
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
+      if (p.uploads?.length) parts.push(`files planted in ${p.uploads.join(', ')} and not sent to whoever may not see the row`)
       console.log(`  probe: ${parts.join('; ')}`)
     }
     if (result.tests.ran) console.log(`  tests: ${result.tests.passed} passed, ${result.tests.failed} failed`)

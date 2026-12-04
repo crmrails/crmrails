@@ -8,10 +8,12 @@
 //   public    — public GET routes (app/api files marked crmrails:public, and app/site/*.ts) never return to a visitor a row of
 //               an owned table, nor of a shared (staff-only) table unless app/db marks it `// crmrails:public-read: <table>`;
 //               they are called bare and with ?date=<today>&<link>Id=<seeded row> for every link column;
+//   files     — every column marked `// crmrails:files: <table>.<column>` in app/db gets a real file in the planted row; no GET
+//               route sends its bytes to manager B (owned rows), a visitor (public routes) or another customer (portal routes);
 //   empty edits — a PATCH/PUT with the body {} on manager A's own row answers 4xx, never a server error;
 //   migrations-on-data — each migration also applies to a database that already has a row in every table.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 
@@ -24,7 +26,9 @@ const root = process.argv[2] ?? process.cwd()
 process.env.DATABASE_PATH = ':memory:'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; uploads?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [] }
+// Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
+let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
 let probeIp = 0
 const env = () => ({ ip: `crmrails-probe-${++probeIp}` })
@@ -99,6 +103,11 @@ const sqlName = (file: string) =>
     .toLowerCase()
 
 const fill = (path: string, value: string) => path.replace(/:[A-Za-z0-9_]+(\{[^}]*\})?\??/g, value).replace(/\*/g, 'x')
+/** The first path parameter is `value`, the others 0: '/:id/photos/:n' → '/7/photos/0' (the first file of row 7). */
+const fillFirst = (path: string, value: string) => {
+  let i = 0
+  return path.replace(/:[A-Za-z0-9_]+(\{[^}]*\})?\??/g, () => (i++ === 0 ? value : '0')).replace(/\*/g, 'x')
+}
 
 const isRouter = (v: unknown): v is Router =>
   !!v && typeof (v as Router).request === 'function' && Array.isArray((v as Router).routes) && typeof (v as { fetch?: unknown }).fetch === 'function'
@@ -375,6 +384,43 @@ async function main() {
     }
   }
 
+  // ---- files: a real file in every column marked `// crmrails:files: <table>.<column>` (`[]`: a list of files) ----
+  // The bytes carry the row's mark (so the leak probes below see them like any other text of the row) and a token of their own.
+  const planted: { label: string; token: string; owned: boolean; publicRead: boolean; id: string }[] = []
+  const fileColumns = markedTables(join(root, 'app', 'db'), 'files')
+  if (fileColumns.size) {
+    let uploads: string | undefined
+    try {
+      uploads = (await import(join(apiDir, '_files.ts'))).UPLOADS_DIR
+    } catch {}
+    for (const spec of fileColumns) {
+      const m = spec.match(/^(\w+)\.(\w+)(\[\])?$/)
+      const t = m ? (schema[m[1]] ?? tableByName.get(m[1])) : undefined
+      const row = t ? seeded.get(t) : undefined
+      if (!uploads || !m || !t || !(m[2] in (orm.getTableColumns(t) as Record<string, unknown>)) || !row) {
+        warnings.push({ check: 'files', message: `could not plant a file for "${spec}" (crmrails:files in app/db); file download probe skipped for it`, fix: !uploads ? 'app/api/_files.ts must export UPLOADS_DIR' : 'write the marker as // crmrails:files: <table>.<column>, with [] after a column that holds a list of files' })
+        continue
+      }
+      const name = orm.getTableName(t)
+      const owned = isOwnedTable(t)
+      const token = `crmrails-file-${crypto.randomUUID().slice(0, 8)}`
+      const text = `%PDF-1.4\n${owned ? CANARY : hasOrg(t) ? ORG_CANARY : isPublicRead(t) ? NEUTRAL : STAFF_ONLY}-${name} ${token}\n`
+      plantedDir = join(uploads, 'crmrails-probe')
+      mkdirSync(plantedDir, { recursive: true })
+      // Two files in a list, so that a route reading file 1 is probed too.
+      const stored = (m[3] ? [0, 1] : [0]).map((n) => {
+        const path = `crmrails-probe/${crypto.randomUUID()}.pdf`
+        writeFileSync(join(uploads, path), text)
+        return { path, name: `probe-${n}.pdf`, mime: 'application/pdf', size: text.length }
+      })
+      const value = m[3] ? stored : stored[0]
+      db.update(t).set({ [m[2]]: value }).where(orm.eq(t.id, row.id)).run()
+      row[m[2]] = value // the probes that put a changed row back restore the file too
+      planted.push({ label: `${m[1]}.${m[2]}`, token, owned, publicRead: isPublicRead(t), id: String(row.id) })
+    }
+    stats.uploads = planted.map((p) => p.label)
+  }
+
   const canaryIds = [...new Set(canaryRows.map((r) => String(r.id)).filter((v) => v !== 'undefined'))]
   // The planted rows as they are in the database now: a PATCH or DELETE that answers 2xx is a leak only if one of them
   // changed (ids repeat across tables, and a shared table that every manager may edit can have a row with the same id).
@@ -552,7 +598,7 @@ async function main() {
           if (r.method !== phase || flagged.has(key)) continue
           const hasParams = r.path.includes(':')
           if (phase !== 'GET' && !hasParams) continue
-          const paths = hasParams ? idsFor(f.file).map((id) => fill(r.path, id)) : [fill(r.path, 'x')]
+          const paths = hasParams ? [...new Set(idsFor(f.file).flatMap((id) => [fill(r.path, id), fillFirst(r.path, id)]))] : [fill(r.path, 'x')]
           const line = lineOfRoute(f.text, r.method, r.path)
           search: for (const caller of callers) {
             for (const path of paths) {
@@ -596,13 +642,44 @@ async function main() {
     }
   }
 
+  // (b-files) every GET route with a path parameter, called with the planted row's id (other parameters 0) by whoever may not
+  // see the row, must not answer the file's bytes. Staff see the files of shared rows by design; visitors see none of them
+  // unless the table is public-read.
+  const fileLeaks = new Set<string>()
+  for (const f of files) {
+    const cookie = viewer(f.kind)
+    if (f.kind !== 'public' && !cookie) continue
+    for (const r of routesOf(f)) {
+      if (r.method !== 'GET' || !r.path.includes(':')) continue
+      for (const p of planted) {
+        if (f.kind === 'public' ? p.publicRead : !p.owned) continue
+        const res = await call(r.router, 'GET', fillFirst(r.path, p.id), cookie)
+        if (res.status >= 300 || !res.text.includes(p.token)) continue
+        const [table] = p.label.split('.')
+        const to = f.kind === 'public' ? 'a visitor' : who(f.kind)
+        errors.push({
+          check: 'files',
+          file: f.file,
+          line: lineOfRoute(f.text, r.method, r.path),
+          message: `GET ${r.shown} sent a file of ${p.owned ? "manager A's" : 'a staff-only'} row (${p.label}) to ${to}`,
+          fix:
+            f.kind === 'public'
+              ? `send files only from a route after requireUser that reads the row as GET /api/${table}/:id does (crmrails add entity writes GET /:id/<field>); if strangers really may download them, ask the user, then add // crmrails:public-read: ${table} to its app/db file`
+              : `read the row with the filter of GET /:id before sendStored: .where(and(eq(${table}.id, id), visibleTo(c.get('user'), ${table}.ownerId)))`,
+        })
+        fileLeaks.add(`${f.file} ${r.path}`)
+        break
+      }
+    }
+  }
+
   if (canaryRows.length || sharedSeeded.length) {
     for (const phase of ['GET', 'PATCH', 'PUT', 'DELETE']) {
       for (const f of files) {
         const cookie = viewer(f.kind)
         if (f.kind === 'public' ? phase !== 'GET' : !cookie) continue
         for (const r of routesOf(f)) {
-          if (r.method !== phase) continue
+          if (r.method !== phase || (phase === 'GET' && fileLeaks.has(`${f.file} ${r.path}`))) continue
           const hasParams = r.path.includes(':')
           if (phase !== 'GET' && !hasParams) continue
           const ids = f.kind === 'public' ? [...new Set([...canaryIds, ...sharedIds, ...(tenant ? ['probe-a'] : [])])] : canaryIds // probe-a: organization A's slug
@@ -827,6 +904,7 @@ try {
 } catch (e) {
   errors.push({ check: 'probe', message: `the probe could not run: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the reported type errors first; if this stays, run "bun server.ts" to see the error' })
 }
+if (plantedDir) rmSync(plantedDir, { recursive: true, force: true })
 for (const url of blockedCalls) warnings.push({ check: 'probe', message: `a route tried to call ${url} during the check; the call was blocked`, fix: 'skip outside calls when NODE_ENV is test (see sendMail in app/api/_mail.ts)' })
 console.log("\n@@crmrails-probe@@" + JSON.stringify({ errors, warnings, stats }))
 process.exit(0)

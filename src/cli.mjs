@@ -12,6 +12,7 @@ import { ship } from './commands/ship.mjs'
 import { importData } from './commands/import.mjs'
 import { addExternal } from './commands/external.mjs'
 import { addTenants } from './commands/tenants.mjs'
+import { addJob, addReminder } from './commands/jobs.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -26,7 +27,8 @@ Usage:
   crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text]...] [--parent <table>] [--shared] [--ledger] [--kanban]
                      [--flow a:b,c/b:c] [--owner-from <link>|creator]
                                      table + API + list page (search, filters, pages) + record page + test; types: text email int
-                                     money date datetime bool enum:a,b status:a,b ref:<table>  (e.g. client:ref:clients:required make:text:label=Марка)
+                                     money date datetime bool enum:a,b status:a,b ref:<table> file  (e.g. client:ref:clients:required
+                                     make:text:label=Марка contract:file:types=pdf photos:file:many:max=5mb)
   crmrails add form <plural> [field...] [--path <url>] [--title <label>] [--also <plural>]
                                      public page + rate-limited endpoint that creates a row (and a linked one with --also)
   crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where f=v] [--sign f] [--min n] [--max n]
@@ -34,6 +36,10 @@ Usage:
                                      pages; --min/--max: a child write that crosses it answers 409 (crmrails help totals)
   crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]
                                      working hours, free slots, no double booking (409), APP_TZ; staff schedule + public booking page
+  crmrails add reminder <table>.<date field> --before 1d --to owner|<email field>|<link field> [--when f=v[,v]] [--at 09:00]
+                                     an e-mail through the outbox, once per row and date, sent by the scheduler in the app (APP_TZ)
+  crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
+                                     recurring work (monthly charges, clean-ups) run once per scheduled moment, with a test
   crmrails add external <table>...  externalSource/externalId columns for crmrails import
   crmrails import <entity> <file|imports/x.json> [--dry-run] [--restart] [--owner <email>] [--org <slug>] [--id <column>]
                                      upsert rows from CSV/XLSX/JSON or a REST API (config); snapshot first
@@ -79,7 +85,11 @@ const commands = {
               ? addExternal(args.slice(1))
               : args[0] === 'tenants'
                 ? addTenants()
-                : add(args[0], { frozen: flags.has('--frozen') }),
+                : args[0] === 'reminder'
+                  ? addReminder(rest.slice(rest.indexOf('reminder') + 1))
+                  : args[0] === 'job'
+                    ? addJob(rest.slice(rest.indexOf('job') + 1))
+                    : add(args[0], { frozen: flags.has('--frozen') }),
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),

@@ -75,6 +75,8 @@ export default {
   'image': 'изображение',
   'file not found': 'Файл не найден',
   'file: choose an image': 'Файл: выберите изображение',
+  'send one file in the form field "file"': 'Пришлите один файл',
+  'no more than 20 files here': 'Здесь не больше 20 файлов',
   'nobody can take this yet: the first account is not created': 'Принять это пока некому: первая учётная запись ещё не создана',
   'ownerId: no such user': 'Такого сотрудника нет',
   'Contacts': 'Контакты',

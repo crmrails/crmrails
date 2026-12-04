@@ -8,6 +8,7 @@ import { retryFailedMail } from './app/api/_mail'
 
 runMigrations()
 retryFailedMail()
+// crmrails:server-start
 
 const port = Number(process.env.PORT ?? 3000)
 const dev = process.env.NODE_ENV !== 'production'
