@@ -192,24 +192,26 @@ On this app `check` probed 40 routes and passed 29 tests. The job runs once per 
 
 ## Generators
 
-One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. `add entity`, `add booking`, `add accounts`, `add tasks`, `add views` and `add comments` write tables, API, pages, a migration and tests; `add external` only adds columns and a migration; `add total`, `add report`, `add print`, `add bulk`, `add role`, `add embed` and `add hook` add no table of their own (code, pages or routes, and tests).
+One command per step; then edit what they wrote. Each prints the routes and files it wrote, and most say where business rules go. `add entity`, `add booking`, `add accounts`, `add tasks`, `add views` and `add comments` write tables, API, pages, a migration and tests; `add external` only adds columns and a migration; `add total`, `add view`, `add catalog`, `add report`, `add print`, `add bulk`, `add role`, `add embed` and `add hook` add no table of their own (code, pages or routes, and tests).
 
 | Command | What it builds |
 |---|---|
 | `add entity <plural> name:type[:required][:unique[:global]][:label=Text]… [--parent t] [--shared] [--ledger [--kind in,out]] [--kanban] [--flow a:b,c/b:c] [--owner-from <link>\|creator] [--assign] [--calendar <field>]` | Table + API with the owner filter and link checks + list page (search, filters, pages, CSV/Excel export) + record page + activity log + test + migration. Types: `text email int money date datetime bool enum:a,b status:a,b ref:<table> file` |
-| `add total <table>.<name> sum:<child>.<field> \| count:<child> [--where f=v] [--min n] [--max n]` | A computed value (stock, debt, invoice total); a bound checked in one transaction (409) |
+| `add total <table>.<name> sum:<child>.<field> \| count:<child> \| calc:<a>-<b> [--where f=v] [--min n] [--max n] [--period year\|month\|week\|<field>]` | A computed value (stock, debt, invoice total, hours this year, available = copies - out); a bound checked in one transaction (409) |
+| `add view <plural> <name> --where 'dueOn<today' --where status=out` | A saved list (overdue, expiring within 30 days, a total below a number): a route that keeps the list's owner filter, a page, a test |
+| `add catalog <plural> [--fields a,b]` | A public read-only list and record page of a shared table: its name and the listed fields or totals only, search, rate limit |
 | `add booking <plural> --resource t [--service t] [--slot 30] [--hours …] [--days …] [--capacity n\|field] [--multi-day]` | Hours, days off, free slots, no double booking, seats, whole-day rentals, "anyone free", the client's cancel/move link, staff schedule, public booking page |
 | `add form <plural> [fields] [--path <url>] [--title …] [--also <plural>]` | Public page + rate-limited endpoint that creates a row (and a linked one); keeps UTM; the new row goes to the first admin, or by `LEAD_RULES` / round-robin, and its owner gets an e-mail |
 | `add embed <form path> --allow site.com` | That form on WordPress, Webflow or any site: a script tag or an iframe, CORS allowlist |
 | `add hook <source> --to <entity>` | Incoming webhook (Typeform, Webflow forms, Google Forms, WordPress plugins, any JSON/form POST): secret URL, rate limit, repeats stored once, log for admins |
 | `add role <name> [--can t:read\|write[:all]]… [--sees t --by <field>]…` | A staff role with rights per table (403); its own, all, or assigned rows |
-| `add accounts <kind> --record t [--sees t]… [--create t]… [--reads t]… [--signup]` | Sign-in for people outside the company (customers, dealers, tenants), each seeing only rows of one record; invite links; a small cabinet |
+| `add accounts <kind> --record t [--sees t]… [--create t]… [--reads t]… [--signup]` | Sign-in for people outside the company (customers, dealers, tenants), each seeing only rows of one record and its totals; invite links; a small cabinet |
 | `add tasks --on <plural>[,…] [--remind 1h]` | Tasks with a due moment and an assignee, My tasks (overdue, today), a calendar, an e-mail reminder |
 | `add calendar <plural>.<date field>` | A month calendar of any entity with a date |
 | `add views <plural>…` / `add bulk <plural>…` / `add comments <plural>…` | Saved filters per person / change status, owner or delete ticked rows (all or none) / comments and change history on record pages |
 | `add report <name> --from t --group f[:day\|week\|month] (--sum f \| --count) [--where f=v] [--chart bar\|line]` | Sums or counts by field or period: API with the owner filter, page with a chart, test |
 | `add print <table> --template invoice\|work-order\|receipt [--lines <child>]` | One record as an HTML page for paper; PDF from the browser's print dialog |
-| `add reminder <table>.<date> --before 1d --to owner\|<field> [--when f=v] [--at 09:00]` | An e-mail before a date, once per row and date |
+| `add reminder <table>.<date> --before 1d\|--after 1d --to owner\|<field> [--when f=v] [--at 09:00]` | An e-mail before a date, or after it while the row still matches (overdue returns, unpaid fees), once per row and date |
 | `add job <name> --every 15m\|1h\|1d\|1w\|1mo [--at 09:00] [--day n]` | Recurring work, once per scheduled moment (monthly on a fixed day with `1mo --day 1`); you write what it does |
 | `add external <table>…` + `import <table> <file\|imports/x.json>` | Upsert from CSV/XLSX/JSON or a REST API described in JSON (pagination, OAuth2 refresh, owner per row, opening balances, comments); resumable; `--dry-run`; snapshot first |
 | `add tenants` | Organizations, in an app that has no entities yet (or `create --tenants`) |
@@ -226,9 +228,9 @@ It runs the TypeScript compiler, the app's tests (`bun test`), and a probe that 
 
 - a route answers without a session (unless its file is marked `// crmrails:public`);
 - manager B reads, edits, deletes or bulk-edits manager A's rows, or downloads a file from them;
-- a staff role reaches a table it was not given, or an outside account reaches another account's rows;
+- a staff role reaches a table it was not given, or an outside account reaches another account's rows or record summary;
 - in a `--tenants` app, an admin or manager of organization B sees or changes a row of organization A, or a table has no `orgId`;
-- a public GET returns private rows (called bare and with each non-secret column of private rows as a query parameter);
+- a public GET returns private rows (called bare and with each non-secret column of private rows as a query parameter), or a text column of a catalog table that its `// crmrails:public-fields` line does not list;
 - a webhook accepts a wrong or missing secret, is never rate-limited when flooded, or answers with ids or other records' text;
 - sign-in misuse works: a reset link for an unknown e-mail answers differently, a token is stored in clear, works twice or never expires, A's reset link sets B's password, two-factor can be skipped;
 - a report's numbers for manager B change when manager A adds rows;
@@ -239,7 +241,7 @@ Some checks read the code instead of calling it: public writes and public lookup
 
 **What `check` does not catch** (it is a probe, not a proof):
 
-- Leaks are found by marker text; a leak of numbers only (an id or an amount without a text column) is not detected.
+- Leaks are found by marker text, and on staff lists by an `ownerId` of manager A in manager B's answer; a leak of numbers only (an amount, a count) is not detected.
 - Public POST routes are not leak-probed except webhook receivers; what a form or embed returns is covered by its generated test.
 - Guards placed in `app/api/index.ts` instead of the router file are not seen; the probe calls each router directly.
 - The migration replay inserts one row per table with required columns only; a migration that fails only on particular values can still pass.

@@ -19,6 +19,8 @@ import { addRole } from './commands/role.mjs'
 import { addAccounts } from './commands/accounts.mjs'
 import { addJob, addReminder } from './commands/jobs.mjs'
 import { addBulk, addCalendar, addComments, addTasks, addViews } from './commands/crm.mjs'
+import { addView } from './commands/view.mjs'
+import { addCatalog } from './commands/catalog.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,9 +45,18 @@ Usage:
   crmrails add hook <source> --to <entity> [--assign first-admin|round-robin]
                                      incoming webhook (form builders, any JSON or form POST): secret URL from .env, rate limit,
                                      repeats stored once, log for admins; fields in imports/<source>.json (crmrails help leads)
-  crmrails add total <table>.<name> sum:<child>.<field> | count:<child> [--where f=v] [--sign f] [--min n] [--max n]
+  crmrails add total <table>.<name> sum:<child>.<field> | count:<child> | calc:<a>-<b> [--where f=v] [--sign f] [--min n] [--max n]
+                     [--period year|month|week|<date field>] [--date <child date field>]
                                      a value computed from child rows (stock, debt, invoice total) in the parent's API and
-                                     pages; --min/--max: a child write that crosses it answers 409 (crmrails help totals)
+                                     pages; --min/--max: a child write that crosses it answers 409; --period: this year,
+                                     month or week only; calc: totals and columns combined, available = copies - out
+                                     (crmrails help totals)
+  crmrails add view <plural> <name> --where '<field><op><value>'... [--title Text]
+                                     a saved list: overdue (--where 'dueOn<today' --where status=out), expiring
+                                     ('expiresOn<=today+30d'), a total below a number; route, page, test (crmrails help lists)
+  crmrails add catalog <plural> [--fields a,b] [--path <url>] [--title Text]
+                                     a public read-only list and record page of a --shared table: only its name and the
+                                     fields, search, rate-limited; check fails if visitors get another column (crmrails help public)
   crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book]
                      [--capacity <n>|<field>] [--multi-day]
                                      working hours, days off, free slots, no double booking (409), seats per time, whole days,
@@ -56,9 +67,11 @@ Usage:
                                      rows it owns, all, or assigned to it through a ref:users field (crmrails help roles)
   crmrails add accounts <kind> --record <table> [--sees <table> [--by <field>]]... [--create <table>]... [--reads <table>]... [--signup]
                                      sign-in for people outside the company (residents, dealers): each account belongs to one
-                                     <table> row and sees only rows linked to it; own cookie, invite links, a small cabinet (crmrails help accounts)
-  crmrails add reminder <table>.<date field> --before 1d --to owner|<email field>|<link field> [--when f=v[,v]] [--at 09:00]
-                                     an e-mail through the outbox, once per row and date, sent by the scheduler in the app (APP_TZ)
+                                     <table> row and sees only rows linked to it and the row's totals; own cookie, invite links,
+                                     a small cabinet (crmrails help accounts)
+  crmrails add reminder <table>.<date field> --before 1d|--after 1d --to owner|<email field>|<link field> [--when f=v[,v]] [--at 09:00]
+                                     an e-mail through the outbox, once per row and date, sent by the scheduler in the app (APP_TZ);
+                                     --after: once the date has passed, if --when still holds (overdue returns, unpaid fees)
   crmrails add job <name> --every 15m|1h|1d|1w|1mo [--at 09:00] [--day 1]
                                      recurring work (monthly charges, clean-ups) run once per scheduled moment, with a test
   crmrails add tasks --on <plural>[,<plural>] [--remind 1h]
@@ -139,6 +152,10 @@ const commands = {
                       ? addReminder(rest.slice(rest.indexOf('reminder') + 1))
                       : args[0] === 'job'
                         ? addJob(rest.slice(rest.indexOf('job') + 1))
+                        : args[0] === 'view'
+                        ? addView(rest.slice(rest.indexOf('view') + 1))
+                        : args[0] === 'catalog'
+                        ? addCatalog(rest.slice(rest.indexOf('catalog') + 1))
                         : Object.hasOwn(CRM, args[0] ?? '')
                           ? CRM[args[0]](rest.slice(rest.indexOf(args[0]) + 1))
                           : add(args[0], { frozen: flags.has('--frozen') }),

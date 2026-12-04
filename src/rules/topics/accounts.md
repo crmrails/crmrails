@@ -21,6 +21,8 @@ Separate from staff: their own tables (`<kind>Accounts`, sessions, invites), coo
 
 `crmrails check`: account B never reads, changes or adds to the rows of account A's record; staff routes answer 401 to accounts, account routes to staff and to other kinds; manager B cannot invite to manager A's record. `crmrails try` invites two accounts of each kind and uses them.
 
+Their first page, `/#/<kind>/summary` (`GET /api/<kind>/summary`), shows their own record: its name and its totals (`crmrails help totals`: balance owed, hours this year); `add total` on the record table adds a line there. `crmrails check` fails if account B gets account A's record from it.
+
 File fields of a table they see (`crmrails help files`): `GET /api/<kind>/<table>/:id/<field>` sends the file of their own rows only; the cabinet links to it. Accounts do not upload.
 
 Not generated: apps with organizations (refused); uploads by accounts; rows two links away (the lines of an order): a route by hand that filters the parent with `mine()`. Rows an account adds are not in the activity log.
