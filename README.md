@@ -13,7 +13,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 
 > **Status: v0.3, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
 >
-> **Fact-checked** against crmrails 0.2.0 (commit `f0af825`) on 2026-12-04 by Claude Opus 5.5: every command, option and quoted output on this page was run on fresh apps or traced to the code. Re-check it yourself in this repository: `node scripts/smoke.mjs` (716 checks) and `node scripts/pack-test.mjs` (installs the npm tarball and builds four kinds of apps). The AI-judge numbers under [Evidence](#evidence-with-caveats) are measurements with caveats, not facts about the code.
+> **Fact-checked** against crmrails 0.3.0 (commit `6718f17`) on 2026-12-04 by Claude Opus 5.5: every command, option and quoted output on this page was run on fresh apps or traced to the code, by two independent passes. Re-check it yourself in this repository: `node scripts/smoke.mjs` (729 checks) and `node scripts/pack-test.mjs` (installs the npm tarball and builds four kinds of apps). The AI-judge numbers under [Evidence](#evidence-with-caveats) are measurements with caveats, not facts about the code.
 
 ---
 
@@ -302,7 +302,7 @@ Generated code is copied into the app and belongs to it; upgrading the `crmrails
 
 ## Evidence, with caveats
 
-**Self-test.** `node scripts/smoke.mjs` in this repository runs 716 checks (counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder with a forced failure and rollback, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
+**Self-test.** `node scripts/smoke.mjs` in this repository runs 729 checks (counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder with a forced failure and rollback, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
 
 **A cheap model can drive it.** Claude Haiku built a small CRM (clients and cars, two roles) and a warehouse (products, stock moves, stock total) with crmrails: 12 of 12 runs built a working app; an independent verifier started each app and found 5-6 of 5-6 features working and 0 security holes; typically 7-11 agent turns. On the warehouse task crmrails used fewer tokens than building from scratch; on the CRM task about the same. Measured on 2026-12-03 on version `107f2a1` and the lead-forms branch; the verifier was another Claude model (Sonnet) that started each app and called it. The run logs are not published in this repository.
 
