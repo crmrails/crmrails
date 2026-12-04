@@ -14,6 +14,7 @@ import { SESSION_COOKIE, rateLimit, userFromSession } from './_guard'
 import { sendMail } from './_mail'
 import { RESET_MS, VERIFY_MS, appLink, endSessions, hashToken, issueToken, passwordOk, secondFactorOk, takeToken } from './_signin'
 import { t } from '../i18n'
+import { hashPassword } from './_password'
 
 const SESSION_DAYS = 30
 
@@ -69,7 +70,7 @@ export const authRoutes = new Hono()
     if (db.select({ id: users.id }).from(users).where(eq(users.email, email)).get()) {
       throw new HTTPException(409, { message: 'this email is already used' })
     }
-    const passwordHash = await Bun.password.hash(password)
+    const passwordHash = await hashPassword(password)
     const user = db.transaction((tx) => {
       const org = tx.insert(organizations).values({ name: organization, slug: freeSlug(organization) }).returning({ id: organizations.id }).get()
       return tx.insert(users).values({ email, name, role: 'admin', passwordHash, orgId: org.id }).returning({ id: users.id, name: users.name, email: users.email }).get()
@@ -130,7 +131,7 @@ export const authRoutes = new Hono()
   // A new password from the e-mailed link. The account is the link's, never one named in the body; all its sessions end.
   .post('/reset', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ token: linkToken, password })), async (c) => {
     const { token, password } = c.req.valid('json')
-    const passwordHash = await Bun.password.hash(password)
+    const passwordHash = await hashPassword(password)
     const used = takeToken('reset', token)
     if (!used) throw new HTTPException(400, { message: 'this link is invalid or expired' })
     db.update(users).set({ passwordHash, emailVerifiedAt: new Date() }).where(eq(users.id, used.userId)).run()
@@ -141,7 +142,7 @@ export const authRoutes = new Hono()
   // and signed in. Works once.
   .post('/accept-invite', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ token: linkToken, password })), async (c) => {
     const { token, password } = c.req.valid('json')
-    const passwordHash = await Bun.password.hash(password)
+    const passwordHash = await hashPassword(password)
     const now = new Date()
     const user = db.transaction((tx) => {
       const invite = tx

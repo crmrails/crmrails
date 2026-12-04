@@ -13,6 +13,7 @@ import { SESSION_COOKIE, rateLimit, userFromSession } from './_guard'
 import { sendMail } from './_mail'
 import { RESET_MS, appLink, endSessions, hashToken, issueToken, passwordOk, secondFactorOk, takeToken } from './_signin'
 import { t } from '../i18n'
+import { hashPassword } from './_password'
 
 const SESSION_DAYS = 30
 
@@ -48,7 +49,7 @@ export const authRoutes = new Hono()
     const { email, password, name } = c.req.valid('json')
     const user = db
       .insert(users)
-      .values({ email, name, role: 'admin', passwordHash: await Bun.password.hash(password) })
+      .values({ email, name, role: 'admin', passwordHash: await hashPassword(password) })
       .returning({ id: users.id })
       .get()
     setCookie(c, SESSION_COOKIE, startSession(user.id), cookieOptions)
@@ -91,7 +92,7 @@ export const authRoutes = new Hono()
   // A new password from the e-mailed link. The account is the link's, never one named in the body; all its sessions end.
   .post('/reset', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ token: linkToken, password })), async (c) => {
     const { token, password } = c.req.valid('json')
-    const passwordHash = await Bun.password.hash(password)
+    const passwordHash = await hashPassword(password)
     const used = takeToken('reset', token)
     if (!used) throw new HTTPException(400, { message: 'this link is invalid or expired' })
     db.update(users).set({ passwordHash, emailVerifiedAt: new Date() }).where(eq(users.id, used.userId)).run()
@@ -101,7 +102,7 @@ export const authRoutes = new Hono()
   // An invited person sets a password from the e-mailed link: the account is created and signed in. Works once.
   .post('/accept-invite', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ token: linkToken, password })), async (c) => {
     const { token, password } = c.req.valid('json')
-    const passwordHash = await Bun.password.hash(password)
+    const passwordHash = await hashPassword(password)
     const now = new Date()
     const user = db.transaction((tx) => {
       const invite = tx

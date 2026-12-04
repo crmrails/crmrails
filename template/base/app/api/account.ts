@@ -11,6 +11,7 @@ import { users } from '../db/schema'
 import { SESSION_COOKIE, rateLimit, requireUser, type Env } from './_guard'
 import { endSessions, newRecoveryCodes, newTotpSecret, passwordOk, totpMatch, totpUri } from './_signin'
 import { t } from '../i18n'
+import { hashPassword } from './_password'
 
 const me = (id: number) => db.select().from(users).where(eq(users.id, id)).get()
 
@@ -30,7 +31,7 @@ export const accountRoutes = new Hono<Env>()
   .post('/password', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ current: z.string().min(1), password: z.string().min(8).max(200) })), async (c) => {
     const { current, password } = c.req.valid('json')
     const user = await withPassword(c.get('user').id, current)
-    db.update(users).set({ passwordHash: await Bun.password.hash(password) }).where(eq(users.id, user.id)).run()
+    db.update(users).set({ passwordHash: await hashPassword(password) }).where(eq(users.id, user.id)).run()
     endSessions(user.id, getCookie(c, SESSION_COOKIE))
     return c.json({ ok: true })
   })

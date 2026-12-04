@@ -789,7 +789,7 @@ async function signinProbe(ctx: {
   const flag = (r: { file: string; line: number }, message: string, fix: string) => errors.push({ check: 'signin', file: r.file, line: r.line, message, fix })
   const skipped = (what: string, why: string) => warnings.push({ check: 'signin', message: `${what} not checked: ${why}` })
   const PW = 'probe-password-1'
-  const hash = await Bun.password.hash(PW)
+  const hash = await Bun.password.hash(PW, { algorithm: 'bcrypt', cost: 4 }) // cheap: only for probe users in the in-memory database
   let n = 0
   const person = (role = 'manager') => {
     n++

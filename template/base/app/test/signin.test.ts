@@ -13,7 +13,7 @@ const later = (minutes: number) => setSystemTime(new Date(Date.now() + minutes *
 /** A signed-in user whose password is `password`. */
 async function withPassword(role: 'admin' | 'manager' = 'manager', password = 'old-password-1') {
   const u = as(role)
-  db.update(users).set({ passwordHash: await Bun.password.hash(password) }).where(eq(users.id, u.user.id)).run()
+  db.update(users).set({ passwordHash: await Bun.password.hash(password, { algorithm: 'bcrypt', cost: 4 }) }).where(eq(users.id, u.user.id)).run()
   return u
 }
 

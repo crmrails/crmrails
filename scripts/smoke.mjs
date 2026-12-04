@@ -1738,7 +1738,7 @@ async function signinSection() {
   const auth = 'app/api/auth.ts'
   const helpers = 'app/api/_signin.ts'
   const account = 'app/api/account.ts'
-  const resetBody = "body(z.object({ token: linkToken, password })), async (c) => {\n    const { token, password } = c.req.valid('json')\n    const passwordHash = await Bun.password.hash(password)\n    const used = takeToken('reset', token)\n    if (!used) throw new HTTPException(400, { message: 'this link is invalid or expired' })\n    db.update(users).set({ passwordHash, emailVerifiedAt: new Date() }).where(eq(users.id, used.userId)).run()"
+  const resetBody = "body(z.object({ token: linkToken, password })), async (c) => {\n    const { token, password } = c.req.valid('json')\n    const passwordHash = await hashPassword(password)\n    const used = takeToken('reset', token)\n    if (!used) throw new HTTPException(400, { message: 'this link is invalid or expired' })\n    db.update(users).set({ passwordHash, emailVerifiedAt: new Date() }).where(eq(users.id, used.userId)).run()"
   const breaks = [
     ['/forgot telling which e-mails have an account', [[auth, "    return c.json({ ok: true })\n  })\n  // A new password", "    return c.json({ ok: !!user })\n  })\n  // A new password"]], 'signin', 'for an e-mail with an account and'],
     ['a reset link that never expires', [[helpers, ', isNull(authTokens.usedAt), gt(authTokens.expiresAt, now))', ', isNull(authTokens.usedAt))']], 'signin', 'a reset link still worked 25 hours later'],
