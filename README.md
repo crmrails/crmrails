@@ -1,8 +1,8 @@
 # crmrails
 
-**The web-app framework built for AI coding agents.**
+**The web-app framework built for AI coding agents:** business apps with an admin panel (CRMs, booking, inventory, client portals, internal tools) assembled from generators, with access rules probed by `crmrails check` and failed deploys rolled back.
 
-Business apps with an admin panel (CRMs, booking, inventory, client and dealer portals, internal tools), assembled from generators. `crmrails check` calls every route as another manager, another role, another account and a signed-out visitor, and answers with one line of JSON: each error names the check, usually the file and line, and access or test errors carry the fix (type errors carry the compiler's message). `crmrails ship` deploys to your own server and goes back to the previous release when the new one fails its health check.
+Site and docs for people and agents: https://crmrails.com (every page also as Markdown; index at https://crmrails.com/llms.txt). `crmrails check` calls every route as another manager, another role, another account and a signed-out visitor, and answers with one line of JSON: each error names the check, usually the file and line, and access or test errors carry the fix (type errors carry the compiler's message). `crmrails ship` deploys to your own server and goes back to the previous release when the new one fails its health check.
 
 ```bash
 npx crmrails create my-app      # or: bunx crmrails create my-app   (requires Bun: https://bun.sh)
@@ -13,7 +13,7 @@ An empty app already has sign-in (password reset, invites by e-mail, optional tw
 
 > **Status: v0.3, early.** It works end to end; the API may still change. One maintainer; no production deployments or user counts to report. MIT license.
 >
-> **Fact-checked** against crmrails 0.3.0 (commit `6718f17`) on 2026-12-04 by Claude Opus 5.5: every command, option and quoted output on this page was run on fresh apps or traced to the code, by two independent passes. Re-check it yourself in this repository: `node scripts/smoke.mjs` (729 checks) and `node scripts/pack-test.mjs` (installs the npm tarball and builds four kinds of apps). The AI-judge numbers under [Evidence](#evidence-with-caveats) are measurements with caveats, not facts about the code.
+> **Fact-checked** against crmrails 0.3.0 (commit `6718f17`) on 2026-12-04 by Claude Opus 5.5: every command, option and quoted output on this page was run on fresh apps or traced to the code, by two independent passes. Re-check it yourself in this repository: `node scripts/smoke.mjs` (736 checks) and `node scripts/pack-test.mjs` (installs the npm tarball and builds four kinds of apps). The AI-judge numbers under [Evidence](#evidence-with-caveats) are measurements with caveats, not facts about the code.
 
 ---
 
@@ -302,11 +302,11 @@ Generated code is copied into the app and belongs to it; upgrading the `crmrails
 
 ## Evidence, with caveats
 
-**Self-test.** `node scripts/smoke.mjs` in this repository runs 729 checks (counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder with a forced failure and rollback, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
+**Self-test.** `node scripts/smoke.mjs` in this repository runs 736 checks (counted as printed `✓` lines; some sit in loops, so there are fewer call sites in the source): empty app, every generator, the CRM example, organizations, files, reminders and jobs, leads, import against a fake SaaS, deploys to a local folder with a forced failure and rollback, and each guard of `check` broken on purpose to see it fire. A release test (`node scripts/pack-test.mjs`) installs the packed npm tarball into an empty folder and builds four kinds of apps from it (plain, `--example crm`, `--lang ru`, `--tenants`).
 
 **A cheap model can drive it.** Claude Haiku built a small CRM (clients and cars, two roles) and a warehouse (products, stock moves, stock total) with crmrails: 12 of 12 runs built a working app; an independent verifier started each app and found 5-6 of 5-6 features working and 0 security holes; typically 7-11 agent turns. On the warehouse task crmrails used fewer tokens than building from scratch; on the CRM task about the same. Measured on 2026-12-03 on version `107f2a1` and the lead-forms branch; the verifier was another Claude model (Sonnet) that started each app and called it. The run logs are not published in this repository.
 
-**What AI judges picked.** Asked "what would you build this app from, if you build your own app", AI judges picked crmrails in 47.6% of votes on 35 typical mixed requests (100 of 210, 6 judges; earlier versions about 35%) and 87.4% on 35 niche business-tracking requests not used during development (153 of 175, 5 judges; earlier about 80%). About 17 of the mixed requests rightly went to ready products, the "use instead" table above. Caveats: measured on version `107f2a1`, before the deeper booking, the CRM tasks/calendar/views/bulk/comments and the lead-form generators; the judges were Claude models; they were told the package is published (it was not yet) and could read and run it; the mixed set was used during development. This measures what a model would choose, not whether a person's project succeeds.
+**What AI judges picked.** The final blind measurement, on version 0.3.0 on 2026-12-04: 12 Claude models acted as judges, each asked "what would you build this app from, if you build your own app", on request sets written fresh, without knowledge of crmrails. They picked crmrails in 84.3% of votes on 35 niche small-business requests: 90.6% on the 30 ordinary ones, and 46.7% on the 5 "we pay for <vertical SaaS>, move our data" requests, where missing payments sent judges elsewhere. On a mixed set of 35 typical requests it was picked in 17.1%: stores, blogs, SaaS products, marketplaces and AI tools rightly went to WooCommerce, WordPress or Next.js + Supabase (the "use instead" table above). Caveats: the judges were Claude models and could read and run the package; this measures what a model would choose, not whether a person's project succeeds. Earlier measurements on version `107f2a1` (47.6% on a mixed set used during development, 87.4% on an older niche set) are replaced by these. Details: https://crmrails.com/evidence
 
 ---
 
