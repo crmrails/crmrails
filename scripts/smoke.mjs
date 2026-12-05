@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights|langs runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights|langs|visual runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -19,7 +19,7 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'langs']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'langs', 'visual']
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 // crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
@@ -224,6 +224,7 @@ try {
   if (runs('theme')) await themeSection()
   if (runs('rights')) await rightsSection()
   if (runs('langs')) await langsSection()
+  if (runs('visual')) await visualSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -5531,4 +5532,130 @@ async function langsSection() {
   ok(help.status === 0 && ['crmrails lang', 'WEEK_START', 'TODO translate', 'one|other', 'right-to-left'].every((s) => help.stdout.includes(s)) && agents.includes('crmrails help languages') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 800, `crmrails help languages prints the recipe; AGENTS.md points to it (${Buffer.byteLength(agents)} bytes)`)
   for (const lang of LANGS) rmSync(join(work, `lang-${lang}`), { recursive: true, force: true })
   rmSync(enBase, { recursive: true, force: true })
+}
+
+// ---- try --visual and the Point button: screenshots, layout findings, dev-only marks ----
+async function visualSection() {
+  const { findBrowser, launch } = await import(pathToFileURL(join(ROOT, 'src', 'try', 'visual.mjs')).href)
+  const vapp = join(work, 'visual')
+  ok(createSync(['visual'], { cwd: work, encoding: 'utf8' }).status === 0, 'create an app for try --visual')
+  const vcli = (args, env = {}) => spawnSync('node', [CLI, ...args], { cwd: vapp, encoding: 'utf8', env: { ...process.env, ...env } })
+  ok(vcli(['add', 'entity', 'clients', 'name:text:required', 'email:email']).status === 0, 'add entity clients')
+  const agents = readFileSync(join(vapp, 'AGENTS.md'), 'utf8')
+  const help = spawnSync('node', [CLI, 'help', 'visual'], { encoding: 'utf8' })
+  ok(help.status === 0 && ['try --visual', '.crmrails/visual', 'sideways-scroll', 'crmrails selection', 'CRMRAILS_BROWSER'].every((s) => help.stdout.includes(s)) && pointsTo(agents, 'visual') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 300, `crmrails help visual prints the recipe; AGENTS.md points to it (${Buffer.byteLength(agents)} bytes)`)
+  // A page with three layout mistakes (a row wider than the window, a label cut by its box, a button over another) and a clean one.
+  writeFileSync(
+    join(vapp, 'app', 'ui', 'pages', 'Broken.tsx'),
+    `import { Button, Card, PageHeader } from '../kit'
+
+export function Broken() {
+  return (
+    <div>
+      <PageHeader title="Broken" />
+      <Card title="Layout">
+        <div style={{ width: 1700, padding: 8 }}>A row wider than the window</div>
+        <span id="cut" style={{ display: 'inline-block', width: 70, overflow: 'hidden', whiteSpace: 'nowrap' }}>A label much too long for its box</span>
+        <div style={{ display: 'flex' }}>
+          <Button>First action</Button>
+          <Button variant="secondary" style={{ marginLeft: -40 }}>Second action</Button>
+        </div>
+      </Card>
+    </div>
+  )
+}
+`,
+  )
+  writeFileSync(join(vapp, 'app', 'ui', 'pages', 'Clean.tsx'), `import { Card, PageHeader } from '../kit'\n\nexport function Clean() {\n  return (\n    <div style={{ padding: 24 }}>\n      <PageHeader title="Clean" />\n      <Card title="All fine">\n        <p id="plain">Plain text in a card.</p>\n      </Card>\n    </div>\n  )\n}\n`)
+  edit(join(vapp, 'app', 'ui', 'pages.ts'), '// crmrails:page-imports', "import { Broken } from './pages/Broken'\nimport { Clean } from './pages/Clean'\n// crmrails:page-imports")
+  edit(join(vapp, 'app', 'ui', 'pages.ts'), '  // crmrails:pages-end', "  { path: '/broken', title: 'Broken', component: Broken, role: 'admin' },\n  { path: '/clean', title: 'Clean', component: Clean, public: true },\n  // crmrails:pages-end")
+
+  const off = vcli(['try', '--visual'], { CRMRAILS_BROWSER: 'off' })
+  ok(off.status === 0 && off.stdout.includes('- visual: not tried, CRMRAILS_BROWSER=off') && off.stdout.trim().endsWith('all passed') && !existsSync(join(vapp, '.crmrails', 'visual')), `with no browser try --visual says so and passes (${off.stdout.split('\n').filter((l) => l.includes('visual')).join(' | ')})`)
+
+  const browser = findBrowser()
+  const runs = () => (existsSync(join(vapp, '.crmrails', 'visual')) ? readdirSync(join(vapp, '.crmrails', 'visual')).sort() : [])
+  if (browser.none) console.log(`- no Chrome on this machine (${browser.none}): screenshots and the Point button not checked`)
+  else {
+    const broken = vcli(['try', '--pages', '/broken,/clean'])
+    const found = broken.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l))
+    const of = (what, page = '/broken') => found.filter((f) => f.what === what && f.page === page)
+    const viewports = (fs) => fs.map((f) => f.viewport).sort().join()
+    ok(broken.status === 1 && broken.stdout.includes('✗ visual:') && viewports(of('sideways-scroll')) === 'dark,desktop,phone' && of('sideways-scroll').every((f) => f.severity === 'error' && f.role === 'admin' && f.fix && f.screenshot), `the broken page: sideways scroll in every viewport fails try (${broken.stdout.split('\n').filter((l) => l.startsWith('✗') || l.includes('sideways-scroll on')).slice(0, 4).join(' | ')})`)
+    const cut = of('clipped-text')[0]
+    const over = of('overlap')[0]
+    const wide = of('past-window-edge')[0]
+    ok(cut?.selector === '#cut' && cut.source?.startsWith('app/ui/pages/Broken.tsx:9 Broken') && cut.severity === 'warning' && over?.text === 'Second action' && over.source?.startsWith('app/ui/pages/Broken.tsx:12') && wide?.text === 'A row wider than the window', `the clipped label, the overlapping button and the wide row are found, each with its file and line (${JSON.stringify({ cut, over: over?.detail, wide: wide?.detail })})`)
+    ok(!found.some((f) => f.page === '/clean') && found.every((f) => f.severity === 'warning' || f.what === 'sideways-scroll'), `the clean page has no findings; only the sideways scroll is an error (${found.filter((f) => f.page === '/clean' || (f.severity === 'error' && f.what !== 'sideways-scroll')).map((f) => f.what + ' ' + f.detail).join('; ')})`)
+    const last = runs().at(-1)
+    const index = last ? JSON.parse(readFileSync(join(vapp, '.crmrails', 'visual', last, 'index.json'), 'utf8')) : { shots: [] }
+    const pngs = index.shots.filter((s) => existsSync(join(vapp, s.file)) && readFileSync(join(vapp, s.file)).subarray(1, 4).toString() === 'PNG')
+    ok(index.shots.length === 6 && pngs.length === 6 && index.shots.every((s) => s.page && s.role && s.size && Array.isArray(s.findings)) && index.shots.some((s) => s.size === '390x844@2x') && found.every((f) => existsSync(join(vapp, f.screenshot))), `six screenshots (two pages × desktop, phone, dark) and index.json in .crmrails/visual/${last} (${index.shots.map((s) => s.file.split('/').pop()).join(', ')})`)
+    const clean = vcli(['try', '--pages', '/clean'])
+    ok(clean.status === 0 && !clean.stdout.split('\n').some((l) => l.startsWith('{')) && /✓ visual: 1 page as visitor: 3 screenshots/.test(clean.stdout), `try --pages /clean passes with no findings (${clean.stdout.split('\n').find((l) => l.includes('visual'))})`)
+  }
+
+  // Dev: every element carries data-cr and the page loads the Point button; production has neither.
+  const port = await freePort()
+  const bundleOf = async () => {
+    const html = await (await fetch(`http://127.0.0.1:${port}/`)).text()
+    let js = ''
+    for (const m of html.matchAll(/src="([^"]+\.js)"/g)) js += await (await fetch(`http://127.0.0.1:${port}${m[1]}`)).text()
+    return js
+  }
+  await startServer({}, { cwd: vapp, port })
+  try {
+    const dev = await bundleOf()
+    ok(dev.includes('app/ui/pages/Broken.tsx:8 Broken') && dev.includes('app/ui/pages/Clients.tsx:') && / clients"/.test(dev.match(/data-cr["']?: ?"app\/ui\/pages\/Clients\.tsx:[^"]*"/)?.[0] ?? '') && dev.includes('data-crmrails-inspector'), 'in development every element carries data-cr (file:line, component, table) and the Point button is in the page')
+    const forged = await fetch(`http://127.0.0.1:${port}/__crmrails/selection`, { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://evil.example' }, body: JSON.stringify({ file: 'x' }) })
+    ok(forged.status === 403 && !existsSync(join(vapp, '.crmrails', 'selection.json')), `another site cannot write the selection (${forged.status})`)
+    const none = vcli(['selection'])
+    ok(none.status === 1 && JSON.parse(none.stdout).selection === null, 'crmrails selection with nothing pointed at says so')
+    if (!browser.none) {
+      const cdp = launch(browser.path, { lang: 'en', locale: 'en-US' })
+      try {
+        const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
+        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+        const s = (m, p) => cdp.send(m, p, sessionId)
+        await s('Page.navigate', { url: `http://127.0.0.1:${port}/#/clean` })
+        let at = null
+        for (let i = 0; i < 100 && !at?.button; i++) {
+          await new Promise((r) => setTimeout(r, 100))
+          at = (await s('Runtime.evaluate', { returnByValue: true, expression: "(() => { const p = document.getElementById('plain'); const r = p && p.getBoundingClientRect(); return r ? { x: r.x + 5, y: r.y + 5, button: !!document.querySelector('[data-crmrails-inspector]') } : null })()" })).result.value
+        }
+        // Alt+click: the element's place goes to .crmrails/selection.json.
+        for (const type of ['mousePressed', 'mouseReleased']) await s('Input.dispatchMouseEvent', { type, x: at?.x ?? 0, y: at?.y ?? 0, button: 'left', clickCount: 1, modifiers: 1 })
+        for (let i = 0; i < 50 && !existsSync(join(vapp, '.crmrails', 'selection.json')); i++) await new Promise((r) => setTimeout(r, 100))
+      } finally {
+        await cdp.close()
+      }
+      const picked = vcli(['selection'])
+      const sel = picked.status === 0 ? JSON.parse(picked.stdout).selection : null
+      ok(sel?.file === 'app/ui/pages/Clean.tsx' && sel.line === 8 && sel.component === 'Clean' && sel.route === '#/clean' && sel.text === 'Plain text in a card.' && sel.selector === '#plain' && sel.chain?.some((c) => c.startsWith('app/ui/kit.tsx:')), `Alt+click in the browser: crmrails selection prints the file, line, component and route (${picked.stdout.slice(0, 300)})`)
+    }
+  } finally {
+    await stopServer()
+  }
+  await startServer({ NODE_ENV: 'production' }, { cwd: vapp, port })
+  try {
+    const prod = await bundleOf()
+    const post = await fetch(`http://127.0.0.1:${port}/__crmrails/selection`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` }, body: '{}' })
+    ok(prod.length > 1000 && !/data-cr|crmrails-inspector|__crmrails/.test(prod) && post.status === 404, `the production bundle (${prod.length} bytes) has no data-cr marks and no Point button; the route answers 404`)
+  } finally {
+    await stopServer()
+  }
+  const out = join(work, 'visual-build')
+  const build = spawnSync('bun', ['build', 'app/ui/index.html', '--production', '--outdir', out], { cwd: vapp, encoding: 'utf8', env: { ...process.env, NODE_ENV: 'production' } })
+  const built = existsSync(out) ? readdirSync(out).filter((f) => f.endsWith('.js')).map((f) => readFileSync(join(out, f), 'utf8')).join('') : ''
+  ok(build.status === 0 && built.length > 1000 && !/data-cr|crmrails-inspector|__crmrails/.test(built), 'bun build --production: no marks and no Point button in the output')
+
+  // An app made before 0.9 gets the Point button from crmrails upgrade.
+  rmSync(join(vapp, 'app', 'dev'), { recursive: true, force: true })
+  writeFileSync(join(vapp, 'bunfig.toml'), '[test]\npreload = ["./app/test/setup.ts"]\n')
+  const server = readFileSync(join(vapp, 'server.ts'), 'utf8')
+  writeFileSync(join(vapp, 'server.ts'), server.replace("import { saveSelection } from './app/dev/selection'\n", '').replace(/ *\/\/ development only: the Point button[^\n]*\n[^\n]*\n/, ''))
+  const up = vcli(['upgrade'])
+  ok(up.status === 0 && up.stdout.includes('Point button') && ['app/dev/plugin.ts', 'app/dev/inspector.ts', 'app/dev/selection.ts'].every((f) => existsSync(join(vapp, f))) && readFileSync(join(vapp, 'bunfig.toml'), 'utf8').includes('./app/dev/plugin.ts') && readFileSync(join(vapp, 'server.ts'), 'utf8').includes("'/__crmrails/selection'"), `crmrails upgrade adds the Point button to an older app (${up.stdout.trim().slice(0, 200)})`)
+  rmSync(vapp, { recursive: true, force: true })
+  rmSync(out, { recursive: true, force: true })
 }

@@ -96,6 +96,16 @@ The generated tests passed: only the probe saw it. What it does not do: it never
 
 {{readme: `crmrails try`: the app, used by people}}
 
+## `try --visual`: what the pages look like {#visual}
+
+`crmrails try --visual` ({{since: 0.9.0}}) opens every page in a headless Chrome that is already on the machine, as each person who can open it, at desktop (1440x900), phone (390x844) and dark sizes. It saves the screenshots to `.crmrails/visual/<run>/` and prints one JSON line per finding:
+
+```text
+{"page":"/broken","role":"admin","viewport":"phone","severity":"warning","what":"clipped-text","selector":"#cut","source":"app/ui/pages/Broken.tsx:9 Broken","detail":"its text needs 207px but the box is 70px with overflow hidden","fix":"let the text wrap (remove white-space: nowrap or the fixed width) or end it with text-overflow: ellipsis and the full text in title","screenshot":".crmrails/visual/2026-12-05T06-13-12/broken.admin.phone.png"}
+```
+
+A page that scrolls sideways, a console error or a failed request fails `try`. Elements past the window or their box, overlapping or covered controls, clipped text, touch targets under 24 px on the phone and text below WCAG AA contrast are warnings. It needs no model: the agent reads the screenshots itself. It looks at each page as it first renders (not open menus, dialogs, or forms after input), and without a Chrome or Chromium on the machine it says so and is skipped. In `bun run dev`, the Point button (or Alt+click) saves the element the person means, and `crmrails selection` hands its file and line to the agent. The recipe: [`crmrails help visual`](https://crmrails.com/docs/recipes/visual).
+
 ## `snapshot` and `undo`
 
 {{readme: `crmrails snapshot` / `crmrails undo`: take it back}}

@@ -24,17 +24,17 @@ Each `add` prints what it wrote. `check`: one line of JSON; fix each item in `er
 
 `add entity <plural> name:type[:required][:unique][:label=Text] ...` writes the table, the API (owner filter, link checks, activity log), a list page (search, filters, pages; `GET /api/<plural>` → `{ rows, total }`), a record page `/#/<plural>/<id>`, a test, and the migration.
 - Types: `text email int money date datetime bool enum:a,b status:a,b ref:<table>`. `:unique` = 409 on a duplicate among one owner's rows, `:unique:global` = in the whole table (VIN, SKU); `:label=Марка` = what people see (quote spaces).
-- `ref:<table>` = optional link (named in the list, a tab on the linked page). `ref:<table>:required` = required. A new row belongs to the owner of its `--parent` or first required link (`--owner-from creator`: to whoever adds it).
+- `ref:<table>` = optional link (a tab on the linked page). `ref:<table>:required` = required. A new row belongs to the owner of its `--parent` or first required link (`--owner-from creator`: to whoever adds it).
 - `status:a,b,c` starts at `a` and changes by PATCH; `--flow a:b,c/b:c` = the only allowed moves (others: 409); `--kanban` = the list as lanes.
 - `--parent <table>`: rows belong to a parent row and to its owner. `--shared`: everyone sees all rows, the creator or an admin edits. `--ledger`: rows are only added (moves, payments).
 
 `add form <plural> [field...] --path <url> --title <label> [--also <plural>]` writes a public page `/#/<url>` and a rate-limited endpoint that creates a row (`--also`: and a linked row); owners, UTM, embeds: `crmrails help leads`.
 
-`add view <plural> <name> --where 'dueOn<today'` = a saved list (overdue, expiring) with a page and test: `crmrails help lists`.
+`add view <plural> <name> --where 'dueOn<today'` = a saved list with a page and test: `crmrails help lists`.
 
 Bookings: `add booking <plural> --resource <table>` (free slots, a public page); group classes with places: `add classes`; `crmrails help booking|classes`.
 
-Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit), `totals` (stock, debts, this year), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their own rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, 2FA), `payments`, `notifications` (Telegram, SMS), `theme`.
+Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit), `totals` (stock, debts), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, 2FA), `payments`, `notifications` (Telegram, SMS), `theme`, `visual` (screenshots; what the person pointed at).
 
 ## Where things go
 

@@ -4,6 +4,7 @@ import index from './app/ui/index.html'
 import { api } from './app/api'
 import { runMigrations } from './app/db/client'
 import { retryFailedMail } from './app/api/_mail'
+import { saveSelection } from './app/dev/selection'
 // crmrails:server-imports
 
 await runMigrations()
@@ -19,6 +20,8 @@ const server = Bun.serve({
   routes: {
     // The client IP is passed to the API for rate limiting (see rateLimit in app/api/_guard.ts).
     '/api/*': (req, srv) => api.fetch(req, { ip: srv.requestIP(req)?.address ?? '' }),
+    // development only: the Point button (app/dev/inspector.ts) saves what was clicked for `crmrails selection`
+    '/__crmrails/selection': { POST: (req) => (dev ? saveSelection(req) : new Response(null, { status: 404 })) },
     // server-rendered public pages live in app/site/ (packs wire them here)
     // crmrails:server-routes
     '/*': index,

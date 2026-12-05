@@ -39,7 +39,7 @@ function since(v) {
   return v === NEXT ? `new in ${v}, not released yet: npm has ${VERSION}` : `new in ${v}`
 }
 // Help topics that a later version added, for the "new in" line on their recipe pages.
-const TOPIC_SINCE = { database: '0.5.0', theme: '0.5.0', notifications: '0.7.0', rights: '0.8.0', check: '0.8.0', languages: '0.8.0' }
+const TOPIC_SINCE = { database: '0.5.0', theme: '0.5.0', notifications: '0.7.0', rights: '0.8.0', check: '0.8.0', languages: '0.8.0', visual: '0.9.0' }
 
 function fail(msg) {
   console.error(`site/build.mjs: ${msg}`)
@@ -355,6 +355,7 @@ const RECIPE_USE_CASES = {
   tests: ['clinic-booking', 'internal-tool-with-roles'],
   theme: ['client-portal', 'salon-booking', 'yoga-studio-classes'],
   totals: ['inventory', 'tool-library'],
+  visual: [],
 }
 for (const t of TOPICS) if (!(t in RECIPE_USE_CASES)) fail(`topic ${t} is missing from RECIPE_USE_CASES`)
 
@@ -384,6 +385,7 @@ const RECIPE_META = {
   tenants: ['Multi-company apps with organizations — crmrails recipe', 'Apps where each company signs up and sees only its own data (--tenants): orgId on every table, forms per organization, limits.'],
   theme: ['Theme: logo, accent colour, dark mode — crmrails recipe', 'The look of a crmrails app: name and logo, an accent with readable shades, neutral tone, font, radius, density, light and dark, contrast warnings.'],
   tests: ['Tests for business rules — crmrails recipe', 'Writing bun tests for business rules in a crmrails app: the harness (as, anon, seed), and the valid bodies at the top of each test file.'],
+  visual: ['Page screenshots and the Point button — crmrails recipe', 'try --visual: every page in headless Chrome as each role, at desktop, phone and dark, with layout findings; the Point button names a clicked element.'],
   totals: ['Stock, debt and invoice totals — crmrails recipe', 'Computed totals (stock, debt, hours this year) with add total: signed ledgers, period totals, calc totals, min/max bounds in one transaction.'],
 }
 for (const t of TOPICS) if (!RECIPE_META[t]) fail(`topic ${t} has no RECIPE_META title`)
@@ -402,7 +404,7 @@ const generated = {
   cliHelp: () => '```text\n' + cliHelp() + '\n```',
   topicCommands: () => TOPICS.map((t) => `\`crmrails help ${t}\``).join(', '),
   // Pages built from the repository (help output, llms.txt, README sections) already describe the unreleased version.
-  unreleasedNote: () => (NEXT ? `This page is built from the repository, which already holds ${NEXT} (not released yet: npm has ${VERSION}). What the [changelog](${ORIGIN}/changelog) lists under ${NEXT}, such as \`add notifications\` (Telegram and SMS), is not in the npm package until ${NEXT} is published; check \`npx crmrails --version\`.` : ''),
+  unreleasedNote: () => (NEXT ? `This page is built from the repository, which already holds ${NEXT} (not released yet: npm has ${VERSION}). What the [changelog](${ORIGIN}/changelog) lists under ${NEXT} is not in the npm package until ${NEXT} is published; check \`npx crmrails --version\`.` : ''),
   ...Object.fromEntries(
     ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'].map((u) => [
       'recipesFor_' + u.replace(/-/g, '_'),
