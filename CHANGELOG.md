@@ -12,7 +12,7 @@
 - `crmrails help visual`; AGENTS.md names it in the recipes line (a fresh app's AGENTS.md is 6495 bytes on SQLite, 6497 on Postgres).
 - Smoke: new section `visual`: a page with a row wider than the window, a label cut by its box and a button over another is found with each mistake's file and line and fails try; a clean page has no findings; with `CRMRAILS_BROWSER=off` try passes and says so; the marks and the button are in the development bundle and not in the production ones; Alt+click in the browser reaches `crmrails selection`; another site cannot write the selection; `upgrade` adds the button to an older app.
 
-## 0.8.1 — unreleased
+## 0.8.1 — 2026-12-05
 
 - 0.8.1 fixes known access leaks found by internal testing. `check` has more probes for derived data, account flows and imports.
 - **Changed:** some generated code. Existing apps get it with `bunx crmrails upgrade` (or their next `add`), which writes a migration where a table changes and names any file changed by hand with what to do. New names: `GLOBAL_UNIQUE` in `app/rights.ts`, `handsOver()` in `app/api/_rights.ts`, `allowAccount()` in `app/api/_<kind>.ts`; managers get `reassign` on `--assign` tables. `crmrails help rights`, `help check` and `help accounts` describe them.
