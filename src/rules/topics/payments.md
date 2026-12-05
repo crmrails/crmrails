@@ -68,4 +68,4 @@ export const mollie: PaymentProvider = {
 
 An adapter that asks the provider back tries the network when `check` posts an unsigned delivery; the check blocks it and says so in a warning.
 
-Not here: apps with organizations (`--tenants`), paying part of a charge, taxes, several currencies in one app, payouts. A printable invoice: `crmrails add print invoices --template invoice`.
+Not here: apps with organizations (`--tenants`), several currencies in one app, payouts. Invoices and quotes with lines, tax rates and payment in parts: `crmrails help invoices`; a printable page of any record: `crmrails add print <table> --template invoice`.

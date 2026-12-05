@@ -17,7 +17,8 @@ export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 export type Payment = typeof payments.$inferSelect
 export type PayableRow = { id: number; ownerId: number; amountCents: number; payerId?: number | null }
 export type Payable = {
-  kind: 'one-time' | 'package' | 'subscription'
+  /** balance: paid in parts (an invoice, crmrails add invoices): rows() gives what is still owed, each charge asks for that. */
+  kind: 'one-time' | 'package' | 'subscription' | 'balance'
   /** Shown to the payer on the provider's page and the pay link page: "<title> #12". */
   title: string
   id: SQLiteColumn

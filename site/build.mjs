@@ -18,7 +18,7 @@ const REPO = 'https://github.com/crmrails/crmrails'
 const NPM = 'https://www.npmjs.com/package/crmrails'
 
 // Self-tests: the number of ✓ lines `node scripts/smoke.mjs` printed on this version (about 17 minutes to run, 6 with --jobs).
-const SELF_TESTS = 1044
+const SELF_TESTS = 1078
 const SELF_TESTS_ON = '2026-12-05'
 
 const read = (p) => readFileSync(join(ROOT, p), 'utf8')
@@ -339,6 +339,7 @@ const RECIPE_USE_CASES = {
   deploy: ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'inventory', 'internal-tool-with-roles', 'leads-from-website', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'],
   files: ['client-portal'],
   import: ['crm-from-hubspot', 'inventory'],
+  invoices: [],
   jobs: ['clinic-booking', 'salon-booking', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'],
   languages: [],
   leads: ['leads-from-website', 'crm-from-hubspot'],
@@ -370,6 +371,7 @@ const RECIPE_META = {
   deploy: ['Deploy to Fly.io or a server with rollback — crmrails recipe', 'Put a crmrails app online: ship fly (no server) or ship init, then ship; automatic rollback, backups to S3-compatible storage, restore, Docker hosts.'],
   files: ['File uploads with access rules — crmrails recipe', 'File fields for contracts, scans and photos: types and size limits, downloads only for whoever may see the row, what check probes.'],
   import: ['Import from CSV, Excel or a SaaS API — crmrails recipe', 'Move data from a spreadsheet or a SaaS (HubSpot, Pipedrive, Zoho) with crmrails import: configs, owners, OAuth2, dry runs, undo.'],
+  invoices: ['Invoices and quotes with lines and tax — crmrails recipe', 'Invoices, quotes and credit notes: lines, discounts, tax rates, numbers per year, a PDF, paid in parts, invoices from hours worked and monthly fees.'],
   jobs: ['E-mail reminders and scheduled jobs — crmrails recipe', 'Reminders before a date and recurring jobs (monthly charges) run once per moment by the scheduler inside the app; e-mail providers.'],
   languages: ['Interface languages and locales — crmrails recipe', 'An app in Spanish, German, Portuguese, French, Russian or English: --lang, crmrails lang, the dictionary, plurals, dates and money by locale.'],
   leads: ['Lead forms, website embeds, webhooks — crmrails recipe', 'Lead forms, the same form on WordPress or Webflow, webhooks from Typeform or Google Forms, UTM per lead, who gets each lead.'],

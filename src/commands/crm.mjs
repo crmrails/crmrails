@@ -493,6 +493,9 @@ function followers(config, plural) {
     const table = field?.ref ?? (parentKey === c.ownerFrom ? c.parent : null)
     if (table === plural) out.push({ table: name, key: c.ownerFrom })
   }
+  // crmrails add invoices: documents belong to the owner of their customer, lines to the owner of their document.
+  if (config.invoices?.customer === plural) out.push({ table: 'invoices', key: 'customerId' })
+  if (config.invoices && plural === 'invoices') out.push({ table: 'invoiceLines', key: 'invoiceId' })
   return out
 }
 

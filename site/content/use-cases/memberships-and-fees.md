@@ -95,10 +95,10 @@ all passed
 
 ## Not generated
 
-A family's total owed across children on one page (each charge is listed; a family total needs a hand-written query), partial payments, sibling discounts, late fees, taxes and VAT invoices, several currencies in one app, an e-mail when a charge is due (`add reminder` works on date fields of your tables, and a charge has a month, not a date), cancelling a card subscription from the app (it is done in Stripe's dashboard), apps with organizations (`--tenants`). Group classes and attendance for the same school: [Yoga studio](https://crmrails.com/use-cases/yoga-studio-classes).
+A family's total owed across children on one page (each charge is listed; a family total needs a hand-written query), sibling discounts, late fees, several currencies in one app, an e-mail when a charge is due (`add reminder` works on date fields of your tables, and a charge has a month, not a date), cancelling a card subscription from the app (it is done in Stripe's dashboard), apps with organizations (`--tenants`). Group classes and attendance for the same school: [Yoga studio](https://crmrails.com/use-cases/yoga-studio-classes). One invoice per family and month with a line per child, VAT and payment in parts, e-mailed with a pay link, is another generator on the same tables: `bunx crmrails add invoices --customer families --accounts parent`, then `bunx crmrails add invoices --monthly memberships --price fee` ([invoices recipe](https://crmrails.com/docs/recipes/invoices)).
 
 ## Recipes used
 
 {{recipesFor_memberships_and_fees}}
 
-Related: [Client portal](https://crmrails.com/use-cases/client-portal) (outside accounts in depth) · [Roadmap](https://crmrails.com/roadmap) (line-item invoices are backlog item 5)
+Related: [Client portal](https://crmrails.com/use-cases/client-portal) (outside accounts in depth) · [Roadmap](https://crmrails.com/roadmap) · [Invoices recipe](https://crmrails.com/docs/recipes/invoices) (lines, tax, monthly runs)

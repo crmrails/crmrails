@@ -54,7 +54,7 @@ all passed
 
 ## Not generated
 
-Outside accounts see rows linked **directly** to their record (not the lines of an order, two links away: a route by hand), may add rows, and never edit or delete. No messaging thread or e-mail per request (comments per record exist for staff: `add comments`), no self sign-up unless you add `--signup`. Invoices clients pay themselves are one more generator: an `invoices` entity with `amount:money`, the accounts made with `--sees invoices`, then `bunx crmrails add payments invoices --amount amount --for client` (Stripe or manual; we ran it on a separate app: `check` green, 60 routes, 28 tests; pattern in [Monthly fees per family](https://crmrails.com/use-cases/memberships-and-fees)). Not available in `--tenants` apps.
+Outside accounts see rows linked **directly** to their record (not the lines of an order, two links away: a route by hand), may add rows, and never edit or delete. No messaging thread or e-mail per request (comments per record exist for staff: `add comments`), no self sign-up unless you add `--signup`. Invoices clients pay themselves are one more generator: `bunx crmrails add invoices --customer clients --accounts client` (lines, tax rates, a PDF; each client sees its own invoices once sent and pays what is owed, Stripe or manual; [invoices recipe](https://crmrails.com/docs/recipes/invoices)). A single amount per row is enough? An `invoices` entity with `amount:money`, the accounts made with `--sees invoices`, then `bunx crmrails add payments invoices --amount amount --for client` (we ran it on a separate app: `check` green, 60 routes, 28 tests; pattern in [Monthly fees per family](https://crmrails.com/use-cases/memberships-and-fees)). Not available in `--tenants` apps.
 
 ## Variants
 

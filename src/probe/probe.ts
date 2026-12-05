@@ -82,7 +82,7 @@ process.env.DATABASE_PATH = ':memory:'
 if (pg) process.env.DATABASE_URL = 'pglite:memory'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; notifications?: string[]; bounds?: string[]; owners?: string[]; lookups?: string[]; jobs?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; invoices?: string[]; notifications?: string[]; bounds?: string[]; owners?: string[]; lookups?: string[]; jobs?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -366,7 +366,8 @@ async function main() {
   const inProgress = new Set<any>()
   // Accounts of people outside the company (crmrails add accounts): crmrails.json "accounts" names each kind and its record table.
   type ClassesConfig = { key?: string; enrollments: string; series?: string; capacityKey?: string; teacher?: string; teacherKey?: string; teacherUser?: string; path?: string; accounts?: string; recordKey?: string }
-  let config: { entities?: Record<string, unknown>; bookings?: Record<string, unknown>; classes?: Record<string, ClassesConfig>; accounts?: Record<string, { record: string; recordKey: string; sees: { table: string; by: string }[]; reads: string[] }> } = {}
+  type InvoicesConfig = { customer: string; accounts?: string; monthly?: Record<string, { job?: string; link?: string; plant?: Record<string, unknown> }> }
+  let config: { entities?: Record<string, unknown>; bookings?: Record<string, unknown>; classes?: Record<string, ClassesConfig>; invoices?: InvoicesConfig; accounts?: Record<string, { record: string; recordKey: string; sees: { table: string; by: string }[]; reads: string[] }> } = {}
   try {
     config = JSON.parse(readFileSync(join(root, 'crmrails.json'), 'utf8'))
   } catch {}
@@ -375,6 +376,14 @@ async function main() {
     Object.entries(config.classes ?? {})
       .filter(([plural, x]) => x.accounts === kind && x.recordKey && schema[x.enrollments] && schema[plural])
       .map(([plural, x]) => ({ table: x.enrollments, by: x.recordKey!, classes: plural, key: x.key ?? `${plural.replace(/es$|s$/, '')}Id` }))
+  // Invoices of an account's record (crmrails add invoices --accounts <kind>): sent ones, as the account sees them.
+  const invoiceSees = (kind: string) =>
+    config.invoices?.accounts === kind && schema.invoices && schema.invoiceLines
+      ? [
+          { table: 'invoices', by: 'customerId', plant: { status: 'sent' } },
+          { table: 'invoiceLines', by: 'customerId', plant: {} },
+        ]
+      : []
   const accountKinds = Object.entries(config.accounts ?? {}).filter(([k]) => schema[`${k}Accounts`] && schema[`${k}Sessions`])
   const accountTables = new Set(accountKinds.flatMap(([k]) => [schema[`${k}Accounts`], schema[`${k}Sessions`], schema[`${k}Invites`]]).filter(Boolean))
   const skipTable = (t: any) => [users, sessions, organizations].includes(t) || orm.getTableName(t).startsWith('portal_') || accountTables.has(t)
@@ -687,13 +696,15 @@ async function main() {
       const a = await account(recordA, `${CANARY}-${kind}`, `${CANARY}-${kind}-a@crmrails.invalid`)
       const b = await account(recordB, `Probe ${kind} B`, `probe-${kind}-b@crmrails.invalid`)
       const rows: [any, Record<string, unknown>][] = []
-      const sees = [...(cfg.sees ?? []), ...classSees(kind)]
+      const sees = [...(cfg.sees ?? []), ...classSees(kind), ...invoiceSees(kind)]
       for (const s of sees) {
         if (!schema[s.table]) continue
         try {
           // A place goes in a class of its own that starts later (one place per record and class; a started class is closed).
           const own = 'classes' in s ? { [s.key]: (await seed(schema[s.classes], { startsAt: new Date(Date.now() + 3 * 86400_000), endsAt: new Date(Date.now() + 3 * 86400_000 + 3600_000) }, { canary: false })).id, startsAt: new Date(Date.now() + 3 * 86400_000) } : {}
-          rows.push([schema[s.table], await seed(schema[s.table], { [s.by]: recordA.id, ...own }, { canary: true })])
+          // A line of an invoice goes on an invoice of the same record (account A's own document).
+          const onDoc = s.table === 'invoiceLines' ? { invoiceId: rows.find(([t]) => t === schema.invoices)?.[1].id } : {}
+          rows.push([schema[s.table], await seed(schema[s.table], { [s.by]: recordA.id, ...own, ...('plant' in s ? s.plant : {}), ...onDoc }, { canary: true })])
         } catch (e) {
           errors.push({ check: 'accounts', message: `could not seed ${s.table} for ${kind} A; its probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(s.table) })
         }
@@ -2265,6 +2276,140 @@ async function main() {
   outboxWatch.cookies.clear()
   if (notifyMod) await notificationsProbe({ db, schema, orm, files, routesOf, call, A, B, config, mod: notifyMod, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA })) })
 
+  // ---- invoices (crmrails add invoices): numbers, and the monthly run's mail ----
+  // A number given from one sequence for every owner tells manager B how many documents manager A made between two of B's
+  // own; that is allowed only when app/rights.ts declares it (GLOBAL_UNIQUE 'invoices.number'). The monthly run, on fees
+  // of customer A and customer B, must mail each customer (and its accounts) only their own documents.
+  if (config.invoices && schema.invoices && schema[config.invoices.customer]) {
+    stats.invoices = []
+    const customers = schema[config.invoices.customer]
+    const f = files.find((x) => x.file === 'app/api/invoices.ts')
+    const post = f ? routesOf(f).find((r) => r.method === 'POST' && r.path === '/') : undefined
+    const custA = seeded.get(customers)
+    if (f && post && custA) {
+      const made: number[] = []
+      const create = async (cookie: string, customerId: unknown) => {
+        const res = await call(post.router, 'POST', '/', cookie, { kind: 'invoice', customerId })
+        try {
+          const body = JSON.parse(res.text) as { id?: number; number?: string }
+          if (body.id) made.push(body.id)
+          return res.status < 300 ? Number(String(body.number ?? '').match(/(\d+)\D*$/)?.[1] ?? NaN) : NaN
+        } catch {
+          return NaN
+        }
+      }
+      const custB = await seed(customers, { id: undefined, ownerId: B.id }, { canary: false }).catch(() => null)
+      if (custB) {
+        const first = await create(B.cookie, custB.id)
+        await create(A.cookie, custA.id)
+        await create(A.cookie, custA.id)
+        const second = await create(B.cookie, custB.id)
+        stats.invoices.push('numbers')
+        if (Number.isFinite(first) && Number.isFinite(second) && second - first > 1 && !GLOBAL_UNIQUE.includes('invoices.number')) {
+          errors.push({
+            check: 'rights',
+            file: f.file,
+            line: lineOfRoute(f.text, 'POST', '/'),
+            message: `POST /invoices numbers manager B's documents in one sequence with manager A's (B got ${first}, then ${second} after A made 2): B's numbers tell how many documents A made, and app/rights.ts does not declare 'invoices.number' one sequence for the app`,
+            fix: "ask the user whether numbers run for the whole company (the law of most countries wants one sequence); if yes, add 'invoices.number' to GLOBAL_UNIQUE in app/rights.ts; if not, number per owner",
+          })
+        }
+        // A line of manager A's put on manager B's own document (an import, a bug): B's views of the document (the JSON, the
+        // printable page, the PDF) show only lines B may see.
+        const docB = made[0]
+        const lineA = docB ? await seed(schema.invoiceLines, { id: undefined, invoiceId: docB, ownerId: A.id, customerId: custA.id }, { canary: true }).catch(() => null) : null
+        const tag = lineA ? tagOfRow.get(lineA) : undefined
+        if (lineA && tag) {
+          stats.invoices.push('lines')
+          for (const r of routesOf(f).filter((x) => x.method === 'GET' && x.path.startsWith('/:id'))) {
+            const res = await call(r.router, 'GET', fill(r.path, String(docB)), B.cookie)
+            if (res.status >= 300 || !markersIn(res.text).some((x) => x.tag === tag)) continue
+            errors.push({
+              check: 'ownership',
+              file: f.file,
+              line: lineOfRoute(f.text, 'GET', r.path),
+              message: `GET /invoices${r.path} showed manager B, on B's own document, a line of manager A's (invoiceLines of another owner)`,
+              fix: "read a document's lines with its owner and the reader's filter: and(linesOf(doc), visibleTo(user, invoiceLines.ownerId)) (loadView in app/api/_invoices.ts)",
+            })
+          }
+          await db.delete(schema.invoiceLines).where(orm.eq(schema.invoiceLines.id, lineA.id)).catch(() => {})
+        }
+        for (const id of made) {
+          await db.delete(schema.invoiceLines).where(orm.eq(schema.invoiceLines.invoiceId, id)).catch(() => {})
+          await db.delete(schema.invoices).where(orm.eq(schema.invoices.id, id)).catch(() => {})
+        }
+      }
+    }
+    const monthly = Object.entries(config.invoices.monthly ?? {}).filter(([t, m]) => schema[t] && m.link)
+    const core = monthly.length && schema.mailOutbox ? await import(join(apiDir, '_invoices.ts')).catch(() => null) : null
+    if (core?.monthlyRun && custA) {
+      const ccols = orm.getTableColumns(customers) as Record<string, any>
+      const emailKey = Object.keys(ccols).find((k) => /email/i.test(k) && ccols[k].dataType === 'string')
+      // Customer B with an address of its own; whose address is whose (the customers' own, their accounts').
+      const custB = await seed(customers, { id: undefined, ownerId: B.id, ...(emailKey ? { [emailKey]: 'probe-invoice-b@crmrails.invalid' } : {}) }, { canary: false }).catch(() => null)
+      // An address may be on several customers (the probe's copies of a planted row keep its text): all of them are its.
+      const ownerOfAddress = new Map<string, Set<unknown>>()
+      const own = (address: unknown, id: unknown) => ownerOfAddress.set(String(address), new Set([...(ownerOfAddress.get(String(address)) ?? []), id]))
+      for (const c of await db.select().from(customers)) if (emailKey && c[emailKey]) own(c[emailKey], c.id)
+      const kind = config.invoices.accounts
+      const acc = kind ? schema[`${kind}Accounts`] : undefined
+      const recordKey = kind ? config.accounts?.[kind]?.recordKey : undefined
+      if (acc && recordKey) for (const a of await db.select().from(acc)) own(a.email, a[recordKey])
+      for (const [table, m] of monthly) {
+        const link = m.link as string
+        const rowA = seeded.get(schema[table]) ?? (await seed(schema[table]).catch(() => null))
+        if (!rowA || !custB) continue
+        // m.plant: what makes a row due each month (--when status=active).
+        const due = (m.plant ?? {}) as Record<string, unknown>
+        const was = Object.fromEntries(Object.keys({ ...due, [link]: 1 }).map((k) => [k, rowA[k]]))
+        await db.update(schema[table]).set({ ...due, [link]: custA.id }).where(orm.eq(schema[table].id, rowA.id)).catch(() => {})
+        const feeB = await seed(schema[table], { id: undefined, ...due, [link]: custB.id, ownerId: B.id }, { canary: false }).catch(() => null)
+        // Put back afterwards: the planted rows stay as the other probes left them.
+        const putBack = async () => {
+          await db.update(schema[table]).set(was).where(orm.eq(schema[table].id, rowA.id)).catch(() => {})
+          if (feeB) await db.delete(schema[table]).where(orm.eq(schema[table].id, feeB.id)).catch(() => {})
+        }
+        const top = await outboxTop()
+        try {
+          await core.monthlyRun(table, `crmrails-probe-${table}`, new Date())
+        } catch (e) {
+          warnings.push({ check: 'invoices', message: `the monthly run of ${table} threw on the planted rows: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
+          await putBack()
+          continue
+        }
+        stats.invoices.push(`monthly ${table}`)
+        const sent = await db.select().from(schema.mailOutbox).where(orm.gt(schema.mailOutbox.id, top))
+        const docs = await db.select().from(schema.invoices).where(orm.eq(schema.invoices.period, `crmrails-probe-${table}`))
+        for (const msg of sent) {
+          const whose = ownerOfAddress.get(String(msg.to))
+          if (!whose) continue
+          const body = [msg.subject, msg.text, msg.html].filter(Boolean).join('\n')
+          const foreign = docs.find((d: Record<string, unknown>) => !whose.has(d.customerId) && new RegExp(`${String(d.number).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(body))
+          const marker = markersIn(body).find((x) => {
+            const planted = tagRows.get(x.tag)
+            return planted?.exp === table && planted.id === rowA.id && !whose.has(custA.id)
+          })
+          if (foreign || marker) {
+            errors.push({
+              check: 'jobs',
+              file: `app/jobs/${m.job ?? `${table}Invoices`}.ts`,
+              line: 1,
+              message: `the monthly run of ${table} mailed ${msg.to} ${foreign ? `the invoice ${foreign.number} of another ${config.invoices.customer.replace(/ies$/, 'y').replace(/s$/, '')}` : `the fees of another ${config.invoices.customer.replace(/ies$/, 'y').replace(/s$/, '')}`}`,
+              fix: 'make one invoice per customer of that customer\'s own rows (MONTHLY in app/api/_invoices.ts gives customerId per row; monthlyRun groups by it) and send it with sendDocument, which mails only recipientsOf(its customerId)',
+            })
+            break
+          }
+        }
+        await putBack()
+        for (const d of docs) {
+          await db.delete(schema.invoiceLines).where(orm.eq(schema.invoiceLines.invoiceId, d.id)).catch(() => {})
+          if (schema.payments) await db.delete(schema.payments).where(orm.and(orm.eq(schema.payments.paidTable, 'invoices'), orm.eq(schema.payments.paidId, d.id))).catch(() => {})
+          await db.delete(schema.invoices).where(orm.eq(schema.invoices.id, d.id)).catch(() => {})
+        }
+      }
+    }
+  }
+
   // ---- scheduled jobs and reminders: every message goes only to people who may see what it says ----
   // A deactivated user (when users has a column like disabledAt, active or accessUntil) owns copies of the planted rows.
   // Each reminder runs at several clocks (now, in an hour, a day, a week, a month) and each job once with the clock at its
@@ -2303,6 +2448,14 @@ async function main() {
       if (accountSeen.has(p.kind)) return accountSeen.get(p.kind)!
       const seen = new Set<string>()
       const ids = [...new Set([...p.rows.map(([, r]) => String(r.id)), String(p.recordA.id)])]
+      // Rows the database links to its record that the probe did not plant (a document a job made for it) are opened too.
+      // Only those: an id a list route returns is not proof the row is the account's, and a leaky list must not widen this.
+      for (const s of p.sees) {
+        const t = schema[s.table]
+        const col = t && (orm.getTableColumns(t) as Record<string, any>)[s.by]
+        if (!col) continue
+        for (const row of await db.select({ id: t.id }).from(t).where(orm.eq(col, p.recordA.id)).limit(50).catch(() => [])) if (!ids.includes(String(row.id))) ids.push(String(row.id))
+      }
       for (const f of files.filter((x) => x.kind === 'account' && x.account === p.kind))
         for (const r of routesOf(f)) {
           if (r.method !== 'GET') continue
@@ -2469,7 +2622,8 @@ async function paymentsProbe(ctx: {
     const account = conf.for && conf.for !== 'owner' ? ctx.accounts.find((a) => a.kind === conf.for) : undefined
     let row: Record<string, unknown>
     try {
-      row = await ctx.seed(t, { id: undefined, [conf.amount]: AMOUNT, [ownerKey]: ctx.A.id, ...(account && conf.link ? { [conf.link]: account.recordA.id } : {}) }, { canary: false })
+      // conf.plant: what makes a row payable (crmrails add invoices: a sent invoice with nothing paid yet).
+      row = await ctx.seed(t, { id: undefined, [conf.amount]: AMOUNT, [ownerKey]: ctx.A.id, ...(account && conf.link ? { [conf.link]: account.recordA.id } : {}), ...(conf.plant ?? {}) }, { canary: false })
     } catch (e) {
       errors.push({ check: 'payments', message: `could not plant a row of ${table}; its payment rules were not probed (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: `make the column that refused optional or give it a default; until the probe can plant a ${table} row, its payment rules are not checked` })
       continue

@@ -69,6 +69,7 @@ export const RU = {
   'Due: {amount}': 'К оплате: {amount}',
   'Not billed yet': 'Ещё без счёта',
   'this is paid already': 'Это уже оплачено',
+  'the amount owed changed; this charge is no longer used': 'Сумма к оплате изменилась; этот платёж больше не используется',
   'this pay link does not exist': 'Такой ссылки на оплату нет',
   'only a paid payment can be refunded': 'Вернуть можно только оплаченный платёж',
 }
@@ -109,7 +110,7 @@ function titleOf(root, table, singular) {
 }
 
 /** template/payments into the app, once: the ledger, providers, routes, pages, the test helper. */
-function ensureBase(root, out) {
+export function ensureBase(root, out) {
   if (existsSync(join(root, 'app', 'api', '_billing.ts'))) return false
   const { written, skipped } = copyDir(join(TEMPLATE_DIR, '..', 'payments'), root)
   addTableRight(root, 'payments', { rows: 'own', can: 'WORK' })

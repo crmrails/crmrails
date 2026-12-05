@@ -4,7 +4,7 @@
 //   The amount always comes from the row (PAYABLE[table].rows), never from a request.
 //   A payment becomes paid only in applyWebhook (a verified webhook) or markPaid (staff, manual payments).
 import { createHash, randomBytes } from 'node:crypto'
-import { and, desc, eq, inArray, ne, type SQL } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, ne, or, type SQL } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { db } from '../db/client'
 import { payments, paymentEvents } from '../db/schema'
@@ -59,10 +59,99 @@ async function insertCharge(tx: Tx | typeof db, table: string, row: PayableRow, 
  */
 export async function chargeFor(table: string, row: PayableRow): Promise<Payment> {
   const p = payableOf(table)
+  if (p.kind === 'balance') return balanceCharge(table, row)
   const period = p.kind === 'subscription' ? monthOf() : ''
   const where = and(eq(payments.paidTable, table), eq(payments.paidId, row.id), eq(payments.period, period), ne(payments.status, 'refunded'))
   const latest = async () => (await db.select().from(payments).where(where).orderBy(desc(payments.id)).limit(1))[0]
   return (await latest()) ?? (await insertCharge(db, table, row, period)) ?? (await latest())!
+}
+
+/**
+ * A row paid in parts (kind 'balance': an invoice): its open charge, which asks for what the row still owes (row.amountCents
+ * from PAYABLE.<table>.rows), or a new one. A charge already with a provider (pending) is kept while it asks for that much;
+ * once what is owed changes, followOwed sets it aside (SUPERSEDED) and the next Pay gets a charge of what is owed now.
+ */
+async function balanceCharge(table: string, row: PayableRow): Promise<Payment> {
+  if (row.amountCents <= 0) throw new HTTPException(409, { message: 'this is paid already' })
+  return db.transaction(async (tx) => {
+    const [open] = await tx
+      .select()
+      .from(payments)
+      .where(and(eq(payments.paidTable, table), eq(payments.paidId, row.id), inArray(payments.status, [...OPEN]), live))
+      .orderBy(desc(payments.id))
+      .limit(1)
+    if (open && open.amountCents === row.amountCents) return open
+    if (open?.status === 'pending') await supersede(tx, open)
+    else if (open) return (await tx.update(payments).set({ amountCents: row.amountCents }).where(eq(payments.id, open.id)).returning())[0]
+    return (await insertCharge(tx, table, row, ''))!
+  })
+}
+
+/**
+ * The note on a charge set aside because what its row owes changed while it was with a provider. It is never started or
+ * marked paid again and keeps its amount: if the provider still confirms it, the payment is recorded and the overpayment
+ * is noted on it (overpaid), so staff refund the difference.
+ */
+export const SUPERSEDED = 'superseded: the amount owed changed'
+const live = or(isNull(payments.problem), ne(payments.problem, SUPERSEDED))
+
+async function supersede(tx: Tx, charge: Payment) {
+  await tx.update(payments).set({ status: 'failed', problem: SUPERSEDED, linkHash: null }).where(and(eq(payments.id, charge.id), eq(payments.status, 'pending')))
+}
+
+/**
+ * After what a balance row owes changed (a payment, a credit note, a void): its open charges follow. One with a provider
+ * that asks for another amount is set aside; the waiting ones ask for what is owed now, or go when nothing is owed. A pay
+ * link of a charge set aside moves to a charge of what is owed now. `row.amountCents`: owed now (0 or less: nothing).
+ */
+export async function followOwed(tx: Tx, table: string, row: PayableRow) {
+  const mine = and(eq(payments.paidTable, table), eq(payments.paidId, row.id), live)
+  let link: string | null = null
+  for (const c of await tx.select().from(payments).where(and(mine, eq(payments.status, 'pending')))) {
+    if (row.amountCents > 0 && c.amountCents === row.amountCents) continue
+    await supersede(tx, c)
+    link ??= c.linkHash
+  }
+  const waiting = and(mine, inArray(payments.status, ['due', 'failed']))
+  if (row.amountCents <= 0) {
+    await tx.delete(payments).where(waiting)
+    return
+  }
+  await tx.update(payments).set({ amountCents: row.amountCents }).where(waiting)
+  if (!link) return
+  const [next] = await tx.select().from(payments).where(waiting).orderBy(desc(payments.id)).limit(1)
+  const target = next ?? (await insertCharge(tx, table, row, ''))
+  if (target) await tx.update(payments).set({ linkHash: link }).where(eq(payments.id, target.id))
+}
+
+/** What a balance row owes now (0 when nothing: paid, void). */
+async function owedNow(table: string, id: number) {
+  const p = payableOf(table)
+  const [row] = await p.rows(eq(p.id, id))
+  return { row, owed: Math.max(row?.amountCents ?? 0, 0) }
+}
+
+/** The charge to start for a balance row: this one while it asks for what is owed now, else one that does. */
+async function currentCharge(payment: Payment): Promise<Payment> {
+  const { row, owed } = await owedNow(payment.paidTable, payment.paidId)
+  if (!row || owed <= 0) throw new HTTPException(409, { message: 'this is paid already' })
+  if (payment.amountCents === owed && payment.problem !== SUPERSEDED) return payment
+  return balanceCharge(payment.paidTable, row)
+}
+
+/** Staff "Mark paid" on a balance row's charge: for what is owed now, never a charge set aside. */
+async function markedAmount(payment: Payment) {
+  if (payment.problem === SUPERSEDED) throw new HTTPException(409, { message: 'the amount owed changed; this charge is no longer used' })
+  const { owed } = await owedNow(payment.paidTable, payment.paidId)
+  if (owed <= 0) throw new HTTPException(409, { message: 'this is paid already' })
+  return { amountCents: owed }
+}
+
+/** A provider's payment of a balance row for more than it owed (a charge set aside, paid twice): recorded, and noted. */
+async function overpaid(payment: Payment, provider: string) {
+  const { owed } = await owedNow(payment.paidTable, payment.paidId)
+  if (payment.amountCents <= owed) return {}
+  return { problem: `overpaid by ${(payment.amountCents - owed) / 100} ${payment.currency}: more came in than was owed; refund the difference at ${provider}` }
 }
 
 /** A due charge for every active row of a subscription table for `period` (the monthly job); rows charged already are skipped. */
@@ -78,6 +167,7 @@ export async function chargeMonth(table: string, period: string) {
 /** Start paying a charge with the active provider. The payer comes back to returnUrl; that page changes nothing. */
 export async function startPayment(payment: Payment, returnUrl: string, { subscription = false } = {}) {
   if (payment.status === 'paid' || payment.status === 'refunded') throw new HTTPException(409, { message: 'this is paid already' })
+  if (payableOf(payment.paidTable).kind === 'balance') payment = await currentCharge(payment)
   const provider = activeProvider()
   const p = payableOf(payment.paidTable)
   const charge = {
@@ -144,7 +234,8 @@ async function setRefunded(tx: Tx, payment: Payment, refundedCents: number, set:
 
 /** Staff "Mark paid" for money that came outside the app (bank transfer, cash). */
 export async function markPaid(payment: Payment, userId: number) {
-  return db.transaction((tx) => setPaid(tx, payment, { provider: 'manual', markedBy: userId }))
+  const amount = payableOf(payment.paidTable).kind === 'balance' && payment.status !== 'paid' && payment.status !== 'refunded' ? await markedAmount(payment) : {}
+  return db.transaction((tx) => setPaid(tx, payment, { provider: 'manual', markedBy: userId, ...amount }))
 }
 
 /** Staff "Mark refunded" for a manual payment given back. Refunds of online payments come from the provider's webhook. */
@@ -197,7 +288,12 @@ export async function applyWebhook(provider: string, r: WebhookResult): Promise<
         const problem = `${provider} reported ${r.amountCents / 100} ${r.currency}, the charge is ${payment.amountCents / 100} ${payment.currency}`
         await tx.update(payments).set({ problem }).where(eq(payments.id, payment.id))
         outcome = 'amount differs'
-      } else outcome = (await setPaid(tx, payment, { provider, providerId: r.paymentId })) ? 'paid' : 'not open'
+      } else {
+        const note = payableOf(payment.paidTable).kind === 'balance' ? await overpaid(payment, provider) : {}
+        const done = await setPaid(tx, payment, { provider, providerId: r.paymentId })
+        if (done && 'problem' in note) await tx.update(payments).set(note).where(eq(payments.id, done.id))
+        outcome = done ? ('problem' in note ? 'paid, more than owed' : 'paid') : 'not open'
+      }
     } else if (payment && r.status === 'failed') {
       // Only the attempt that is still current: an old session expiring does not undo a newer one.
       const [done] = await tx
