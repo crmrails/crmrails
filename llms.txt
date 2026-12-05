@@ -134,7 +134,7 @@ cd my-app && bun run dev                   # http://localhost:3000, first accoun
 
 ## Not caught by the check
 
-Check is a safety net, not a proof: internal testing found leaks it does not report yet, and they will be fixed in the next versions; keep hand-written routes small and give every rule a row in `app/rights.ts`. Also outside it: whether `app/rights.ts` says what the user meant (check holds the code to it); routes written directly in `server.ts`; a migration that fails only on particular values; a reset link valid for a day or less instead of 30 minutes (expiry is tested at 25 hours). Guards placed in `app/api/index.ts` instead of the router file are not seen, so check reports those routes as open (a false failure). Without Bun, the probe and tests do not run; `check` falls back to a text search and says so. Output: at most 25 errors plus a `more` count.
+Check is a safety net, not a proof: internal testing keeps looking for leaks it does not report (0.8.1 fixes the known access leaks found by internal testing); keep hand-written routes small and give every rule a row in `app/rights.ts`. Also outside it: whether `app/rights.ts` says what the user meant (check holds the code to it); routes written directly in `server.ts`; a migration that fails only on particular values; a reset link valid for a day or less instead of 30 minutes (expiry is tested at 25 hours). Guards placed in `app/api/index.ts` instead of the router file are not seen, so check reports those routes as open (a false failure). Without Bun, the probe and tests do not run; `check` falls back to a text search and says so. Output: at most 25 errors plus a `more` count.
 
 ## Coming next
 

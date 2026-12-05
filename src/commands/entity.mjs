@@ -12,7 +12,7 @@ import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
 import { ensureKitParts, ensureTemplateFiles } from '../lib/upgrade.mjs'
-import { addTableRight, ensureRights } from '../lib/rights.mjs'
+import { addGlobalUnique, addTableRight, ensureRights } from '../lib/rights.mjs'
 import { addTexts, appLang, localeKeys, lit as quoted, localeFile, todoLine, written } from '../lib/i18n.mjs'
 
 const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--kind in,out] [--signed a,b]] [--external]
@@ -28,7 +28,7 @@ const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique
   :unique       = 409 on a second row with the same value of the same owner; :unique:global = across all owners (VIN, SKU)
   --owner-from  = which required link decides the owner of a new row (default: --parent, else the first required link
                   to an owned table); creator = whoever adds it
-  --assign      = the owner is picked in the form (ownerId in the body: anyone on the team; default whoever adds it);
+  --assign      = the owner is picked in the form (ownerId in the body: anyone on the team, for roles with reassign; default whoever adds it);
                   after a hand-over only the new owner and admins see the row (tasks are made so)
   --calendar f  = a month calendar of the rows by the date field f (crmrails add calendar <plural>.<f>)
   example: crmrails add entity deals title:text:required amount:money stage:status:new,won,lost contact:ref:contacts --kanban --flow new:won,lost
@@ -668,22 +668,27 @@ function apiFile(e) {
   L_.push(`    const data = c.req.valid('json')`)
   L_.push(...assertLines('data'))
   if (O) {
+    if (owned && e.links.some((L) => L.table === 'users')) L_.push(`    if (handsOver(user, '${T}', data) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
     L_.push(`    const ownerId = await ${ownerFn}(user, data.${O.key})`)
     L_.push(`    const [row] = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId${org} })\n      .returning()`)}${log('created')}`)
   } else if (e.assign) {
-    L_.push(`    // Handed to someone on the team (a manager may give it to a colleague), or kept by whoever adds it.`)
+    L_.push(`    // Handed to someone on the team (with reassign in app/rights.ts), or kept by whoever adds it.`)
     L_.push(`    const ownerId = data.ownerId ?? user.id`)
+    L_.push(`    if (handsOver(user, '${T}', data) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
     L_.push(`    await assertTeamMember(user, ownerId)`)
     L_.push(`    const [row] = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId${org} })\n      .returning()`)}${log('created')}`)
   } else {
+    if (owned && e.links.some((L) => L.table === 'users')) L_.push(`    if (handsOver(user, '${T}', data) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
     L_.push(`    const [row] = ${write(`db\n      .insert(${T})\n      .values({ ...data, ${e.ownerKey}: user.id${org} })\n      .returning()`)}${log('created')}`)
   }
   L_.push(`    return c.json(row)`)
   L_.push(`  })`)
   if (!e.ledger) {
     // changesOf (app/api/_activity.ts) writes what the edit changed: "stage lead → won, amount 100.00 → 250.00".
-    const moved = e.changes ? `${label} + changesOf(before, row)` : St ? `${label} + (row.${St.key} !== before.${St.key} ? \` → \${row.${St.key}}\` : '')` : label
-    const needBefore = !!St || e.changes
+    const moved = e.changes ? `${label} + changesOf(before, row, '${T}')` : St ? `${label} + (row.${St.key} !== before.${St.key} ? \` → \${row.${St.key}}\` : '')` : label
+    // A write that sets ownerId (--assign) or a link to users (an assignee) may hand the row to someone else: reassign.
+    const handing = owned && (e.assign || e.links.some((L) => L.table === 'users'))
+    const needBefore = !!St || e.changes || handing
     L_.push(`  .patch('/:id', body(${patchInput}), async (c) => {`)
     L_.push(`    const user = c.get('user')`)
     L_.push(`    const id = Number(c.req.param('id'))`)
@@ -696,11 +701,21 @@ function apiFile(e) {
         L_.push(`    const [before] = await db.select().from(${T}).where(visibleRow(user, id))`)
         L_.push(`    if (!before) notFound('${words(S)}')`)
         if (e.flow) L_.push(`    checkMove(before.${St.key}, data.${St.key})`)
+        if (handing) L_.push(`    if (handsOver(user, '${T}', data, before) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
       }
       if (O) {
         L_.push(`    // Moved to another ${words(O.name)}: it now belongs to that ${words(O.name)}'s owner.`)
         L_.push(`    const owner = data.${O.key} === undefined ? {} : { ownerId: await ${ownerFn}(user, data.${O.key}) }`)
         L_.push(`    const [row] = ${write(`db.update(${T}).set({ ...data, ...owner }).where(visibleRow(user, id)).returning()`)}`)
+      } else if (e.assign) {
+        L_.push(`    // Handed to another person: the rows that take their owner from it go along (add entity adds later tables at the marker).`)
+        L_.push(`    const [row] = ${write(`db.transaction(async (tx) => {
+      const rows = await tx.update(${T}).set(data).where(visibleRow(user, id)).returning()
+      if (rows[0] && rows[0].ownerId !== before.ownerId) {
+        // crmrails:${T}-handover-moves
+      }
+      return rows
+    })`)}`)
       } else {
         L_.push(`    const [row] = ${write(`db.update(${T}).set(data).where(visibleRow(user, id)).returning()`)}`)
       }
@@ -753,7 +768,7 @@ function apiFile(e) {
   H.push(`import { ${used(bare, ['requireUser', 'Env', 'SessionUser']).map((n) => (n === 'requireUser' ? n : `type ${n}`)).join(', ')} } from './_guard'`)
   H.push(`import { ${used(bare, ['body', 'query']).join(', ')} } from './_validate'`)
   H.push(`import { ${used(bare, ['assertVisible', 'inOrg', 'notFound', 'visibleTo']).join(', ')} } from './_owned'`)
-  H.push(`import { ${['allow', 'can'].filter((n) => n === 'allow' || new RegExp(`(^|[^\\w.$])${n}\\(`).test(bare)).join(', ')} } from './_rights'`)
+  H.push(`import { ${['allow', 'can', 'handsOver'].filter((n) => n === 'allow' || new RegExp(`(^|[^\\w.$])${n}\\(`).test(bare)).join(', ')} } from './_rights'`)
   if (files.length) H.push(`import { ${used(bare, ['removeStored', 'saveUpload', 'sendStored']).join(', ')} } from './_files'`)
   if (e.assign) H.push(`import { assertTeamMember } from './_team'`)
   H.push(`import { ${e.changes ? 'changesOf, logActivity' : 'logActivity'} } from '${e.logFrom}'`)
@@ -2029,7 +2044,9 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     tabs.push(`/#/${L.url}/:id`)
   }
   for (const ins of inserts) insertAtMarker(root, ins)
-  addTableRight(root, plural, { shared: e.shared, ledger: e.ledger })
+  addTableRight(root, plural, { shared: e.shared, ledger: e.ledger, assign: e.assign })
+  // :unique:global on an owned table: whether a value is taken is not private (app/rights.ts says so for check).
+  if (!e.shared) for (const f of e.fields.filter((x) => x.unique && x.global)) addGlobalUnique(root, `${plural}.${f.key}`)
   const todo = addTranslationStubs(root, e, opts)
 
   // What crmrails add form (and the next add entity) need to know about this entity.
@@ -2057,7 +2074,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   const out = entitySummary(e, Object.keys(files), tabs, activity.installed, opts.kind)
   const roles = Object.keys(loadConfig(root).roles ?? {})
   if (roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/${plural} until app/rights.ts gives it to them (crmrails help rights)`)
-  if (movesAdded.length) out.push(`  owners ${movesAdded.join(', ')}: a bulk owner change moves ${plural} along`)
+  if (movesAdded.length) out.push(`  owners ${movesAdded.join(', ')}: an owner change (bulk, or a handover of an --assign row) moves ${plural} along`)
   if (rightsUpgrade.changed.length) out.push(`upgraded to app/rights.ts: ${rightsUpgrade.changed.join(', ')}`)
   for (const h of rightsUpgrade.byHand) out.push(`  by hand: ${h}`)
   if (pagerAdded) out.push('app/ui/kit.tsx: added Pager (the list pages use it)')

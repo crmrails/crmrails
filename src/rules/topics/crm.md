@@ -12,7 +12,7 @@ On top of entities made by `add entity`; each command writes plain files and tes
 
 ## Tasks
 
-- `tasks` is an entity made with `--assign`: `title`, `due` (a moment), `status` open|done, a link to each `--on` table, `notes`. A task belongs to its assignee (`ownerId`): managers see the tasks assigned to them, admins all. Whoever adds one may give it to anyone on the team (`ownerId` in the body, checked by `assertTeamMember` in `app/api/_team.ts`); after that only that person and admins see it, also on the record's tab.
+- `tasks` is an entity made with `--assign`: `title`, `due` (a moment), `status` open|done, a link to each `--on` table, `notes`. A task belongs to its assignee (`ownerId`): managers see the tasks assigned to them, admins all. Whoever adds one may give it to anyone on the team when their role has `reassign` on tasks (managers do; `ownerId` in the body, checked by `assertTeamMember` in `app/api/_team.ts`); after that only that person and admins see it, also on the record's tab.
 - `/#/my-tasks` (`app/ui/pages/MyTasks.tsx`): open tasks of the signed-in person due by the end of today, overdue first: `GET /api/tasks?ownerId=<me>&status=open&dueTo=<end of today>`. Each `--on` record page gets a Tasks tab with a form (`TasksOfDeal` …); `/#/tasks-calendar` shows them by due.
 - `--remind 1h` = `add reminder tasks.due --before 1h --to owner --when status=open`: an e-mail to the assignee (`crmrails help jobs`).
 - `--assign` on any entity: the same picker and rule for its rows.

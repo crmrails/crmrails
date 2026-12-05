@@ -5,6 +5,7 @@
     "crm",
     "portal"
   ],
+  "reassign": ["tickets"],
   "dependencies": {},
   "inserts": [
     { "file": "app/db/schema.ts", "marker": "schema", "line": "export * from './helpdesk'" },

@@ -60,7 +60,8 @@ export function applyPack(root, name, report = { added: [], files: [], skipped: 
     for (const f of readdirSync(join(filesDir, 'app', 'api'))) {
       for (const m of readFileSync(join(filesDir, 'app', 'api', f), 'utf8').matchAll(/visibleTo\([^,()]+(?:\([^()]*\))?,\s*(\w+)\.(\w+)\)/g)) seen.add(m[1])
     }
-    for (const t of seen) addTableRight(root, t, { rows: 'own', can: t === 'activities' ? 'LOOK' : 'WORK' })
+    // pack.json "reassign": tables whose rows managers hand to a colleague by design (helpdesk tickets): reassign too.
+    for (const t of seen) addTableRight(root, t, { rows: 'own', can: t === 'activities' ? 'LOOK' : (pack.reassign ?? []).includes(t) ? 'EVERYTHING' : 'WORK' })
   }
 
   const pkgPath = join(root, 'package.json')
