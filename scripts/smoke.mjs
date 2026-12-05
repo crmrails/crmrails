@@ -266,6 +266,13 @@ let admin, mgr, mgr2, anon, mgrContact
 const AGENTS_MAX_BYTES = 6500
 /** AGENTS.md points to a recipe: `crmrails help <topic>` on its own, or the topic in the one line that lists them. */
 const pointsTo = (agents, topic) => agents.split('\n').some((l) => l.includes('crmrails help') && (l.includes(`help ${topic}`) || l.includes(`\`${topic}\``)))
+/** An Agent Skill's front matter: a name and a one-line description in plain YAML (no ": ", at most 1024 characters), or null. */
+function skillMeta(text) {
+  const m = /^---\nname: ([a-z0-9-]{1,64})\ndescription: ([^\n]+)\n---\n/.exec(text)
+  return m && m[2].length <= 1024 && !/: |\{\{|^[\s"'&*!|>%@`[{#-]/.test(m[2]) ? { name: m[1], description: m[2] } : null
+}
+const PKG_VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
+const SKILL_REL = join('.claude', 'skills', 'crmrails', 'SKILL.md')
 
 const SECTION_RUN = {
   main: mainSection,
@@ -362,6 +369,29 @@ async function mainSection() {
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
   const helpBad = spawnSync('node', [CLI, 'help', 'nope'], { encoding: 'utf8' })
   ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help check|database|deploy|import|lists|owners|public|rights|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
+  // The Agent Skills (0.9): one in every app (src/rules/skill.md), one in the repository's Claude Code plugin.
+  const skillPath = join(app, SKILL_REL)
+  const skill = existsSync(skillPath) ? readFileSync(skillPath, 'utf8') : ''
+  const meta = skillMeta(skill)
+  ok(meta?.name === 'crmrails' && meta.description.includes(`crmrails ${PKG_VERSION}`) && skill.includes('<!-- crmrails:skill ') && !skill.includes('{{') && !skill.includes('organizations') && ['add entity', 'add booking', 'add accounts', 'crmrails check', 'crmrails try', 'app/rights.ts', 'drizzle/'].every((x) => skill.includes(x)), `a new app has ${SKILL_REL} with valid front matter, the version and the first steps (${skill.length} bytes; ${JSON.stringify(meta)?.slice(0, 120)})`)
+  ok(!skillMeta(skill.replace('description: Change', 'description: Use: change')) && !skillMeta(skill.replace('description: ', `description: ${'x'.repeat(1025)}`)) && !skillMeta(skill.replace('---\n', '')), 'the front matter test refuses a description with ": ", one over 1024 characters and a file without front matter')
+  rmSync(join(app, '.claude'), { recursive: true, force: true })
+  const upSkill = cli('upgrade')
+  const readded = existsSync(skillPath) ? readFileSync(skillPath, 'utf8') : ''
+  writeFileSync(skillPath, readded.replace('<!-- crmrails:skill ', '<!-- ours ') + '\nOur own note.\n')
+  const upMine = cli('upgrade')
+  ok(upSkill.status === 0 && upSkill.stdout.includes(`${SKILL_REL} added`) && readded === skill && upMine.status === 0 && upMine.stdout.includes('left as is') && readFileSync(skillPath, 'utf8').includes('Our own note.'), `crmrails upgrade adds the skill to an app without it and leaves one taken over by hand (${(upSkill.stdout + upMine.stdout).trim().slice(0, 300)})`)
+  writeFileSync(skillPath, skill)
+  {
+    const plugin = JSON.parse(readFileSync(join(ROOT, 'plugin', '.claude-plugin', 'plugin.json'), 'utf8'))
+    const market = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'marketplace.json'), 'utf8'))
+    const entry = market.plugins?.find((p) => p.name === plugin.name)
+    const chooser = readFileSync(join(ROOT, 'plugin', 'skills', 'crmrails', 'SKILL.md'), 'utf8')
+    const evals = JSON.parse(readFileSync(join(ROOT, 'plugin', 'evals', 'trigger-eval.json'), 'utf8'))
+    const files = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).files
+    ok(plugin.name === 'crmrails' && plugin.version === PKG_VERSION && market.name === 'crmrails' && market.owner?.name && entry?.source === './plugin' && existsSync(join(ROOT, entry.source, '.claude-plugin', 'plugin.json')) && skillMeta(chooser)?.name === 'crmrails' && files.includes('plugin/skills'), `the Claude Code plugin: plugin.json and marketplace.json parse, the entry points at plugin/ under the same name, the version is the package's (${plugin.version}), its skill has valid front matter and ships in the npm package`)
+    ok(evals.filter((e) => e.should_trigger === true).length >= 30 && evals.filter((e) => e.should_trigger === false).length >= 30 && evals.every((e) => typeof e.query === 'string' && e.query.length > 20), `the skill's trigger eval set has at least 30 requests that should load it and 30 that should not (${evals.length})`)
+  }
   const t0 = Date.now()
   const raw = cli('check').stdout
   const check = JSON.parse(raw)
@@ -2640,6 +2670,8 @@ async function tenantsSection() {
   const fresh = readFileSync(join(base, 'plain', 'AGENTS.md'), 'utf8').replace(/<!-- crmrails:end -->[\s\S]*/, '')
   const extra = agents.replace(/<!-- crmrails:end -->[\s\S]*/, '').split('\n').filter((l) => !fresh.split('\n').includes(l))
   ok(extra.length === 1 && extra[0].includes('bunx crmrails help tenants') && !agents.includes('{{tenants}}') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 300, `AGENTS.md of a tenant app has one more line, pointing to crmrails help tenants (${Buffer.byteLength(agents)} bytes; ${JSON.stringify(extra)})`)
+  const tskill = existsSync(join(tapp, SKILL_REL)) ? readFileSync(join(tapp, SKILL_REL), 'utf8') : ''
+  ok(skillMeta(tskill)?.name === 'crmrails' && tskill.includes('This app has organizations') && !tskill.includes('{{tenants}}'), `the skill of a tenant app says which generators are refused there`)
   const helpTenants = tcli('help', 'tenants')
   ok(helpTenants.status === 0 && ['inOrg', 'orgId', '--org', 'newOrg()'].every((x) => helpTenants.stdout.includes(x)), 'crmrails help tenants prints the organization rules')
   const adds = [

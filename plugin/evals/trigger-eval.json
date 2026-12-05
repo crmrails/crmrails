@@ -1,0 +1,290 @@
+[
+  {
+    "query": "I run a 3-chair barbershop in Lisbon and pay 60 EUR a month for Booksy. Can you build us our own booking app? Clients pick a barber and a free slot online, each barber sees only their own appointments, I see everything.",
+    "should_trigger": true
+  },
+  {
+    "query": "need a simple CRM for our 5 person sales team: companies, contacts, deals in a pipeline with stages. each rep only sees their own deals, the manager sees all. we're leaving pipedrive and can export CSVs",
+    "should_trigger": true
+  },
+  {
+    "query": "Necesito una app para controlar el inventario de mi ferretería: productos, entradas y salidas, que el stock nunca quede en negativo, y que mis dos empleados registren ventas pero no puedan borrar movimientos.",
+    "should_trigger": true
+  },
+  {
+    "query": "Build an internal tool for our property management company: buildings, units, tenants and maintenance requests. Technicians only see requests assigned to them, and tenants log in to submit requests and follow their status.",
+    "should_trigger": true
+  },
+  {
+    "query": "We're a yoga studio. I want an app where members book classes with limited spots, join a waitlist when a class is full, and buy 10-class packs with Stripe. Mindbody has become way too expensive for us.",
+    "should_trigger": true
+  },
+  {
+    "query": "Können Sie mir eine Webanwendung für unsere Kfz-Werkstatt bauen? Kunden, Fahrzeuge, Aufträge mit Status (angenommen, in Arbeit, fertig), Mechaniker sehen nur ihre eigenen Aufträge, und am Ende ein druckbarer Arbeitsauftrag.",
+    "should_trigger": true
+  },
+  {
+    "query": "dealer portal: our ~40 distributors should log in, see only their own orders and invoices and download the price list. we manage everything from an admin panel on our side",
+    "should_trigger": true
+  },
+  {
+    "query": "My wife runs a small dog grooming business and keeps everything in a paper notebook. Could you make her a little web app to track clients, their dogs, appointments and what each visit cost?",
+    "should_trigger": true
+  },
+  {
+    "query": "Create a back-office app for our neighborhood tool library: members, tools, loans with due dates, an overdue list, and a public page that shows which tools are available right now.",
+    "should_trigger": true
+  },
+  {
+    "query": "We have a Google Sheet with about 800 leads from our website form. I want a proper lead tracker: import the sheet, split leads between 3 salespeople, statuses, and new website form submissions should land in it directly.",
+    "should_trigger": true
+  },
+  {
+    "query": "Quero montar um sistema para minha escola de idiomas: alunos, turmas, mensalidades, quem está devendo, e os pais podem entrar e ver as cobranças dos filhos.",
+    "should_trigger": true
+  },
+  {
+    "query": "J'ai besoin d'une petite application de gestion pour mon cabinet de kiné : patients, rendez-vous, chaque praticien ne voit que ses patients, et un rappel par e-mail la veille du rendez-vous.",
+    "should_trigger": true
+  },
+  {
+    "query": "build an equipment rental tracker: items, customers, rentals by the day, never double-book the same item, deposits, and a report of revenue per month",
+    "should_trigger": true
+  },
+  {
+    "query": "Our nonprofit runs a food bank. Volunteers register households and record each pickup, and we need monthly totals by neighborhood. Only coordinators may edit household details.",
+    "should_trigger": true
+  },
+  {
+    "query": "we pay $400/mo for Jobber for our cleaning company (6 cleaners) and use maybe 20% of it: clients, jobs, the schedule, invoices. can we just build our own thing instead?",
+    "should_trigger": true
+  },
+  {
+    "query": "I want a client portal for my accounting practice: each client logs in, uploads their documents, sees the status of their tax return, and never sees anyone else's files.",
+    "should_trigger": true
+  },
+  {
+    "query": "Make me an app to run our coworking space: members, hourly bookings of desks and meeting rooms, and monthly membership fees.",
+    "should_trigger": true
+  },
+  {
+    "query": "Construye un CRM para mi inmobiliaria: propiedades, clientes interesados, visitas agendadas, y que cada agente vea solo a sus clientes.",
+    "should_trigger": true
+  },
+  {
+    "query": "We need an internal approvals tool: employees submit expense requests with receipts, their manager approves or rejects, and finance sees everything and exports it to Excel each month.",
+    "should_trigger": true
+  },
+  {
+    "query": "Small craft brewery here. I need to track batches and kegs: which bar has which keg, and which bars still owe us kegs. 3 staff users.",
+    "should_trigger": true
+  },
+  {
+    "query": "set up a membership app for our climbing gym: members, check-ins, monthly dues through Stripe, and a front-desk role that can check people in but can't see payments",
+    "should_trigger": true
+  },
+  {
+    "query": "We're a clinic with 4 doctors. We need an appointment system where patients book online, each doctor has their own working hours, and the receptionist can see and move every appointment.",
+    "should_trigger": true
+  },
+  {
+    "query": "Build a small order-tracking app for my furniture workshop: customer orders, materials stock that gets used up per order, and order stages from design to delivery.",
+    "should_trigger": true
+  },
+  {
+    "query": "Мне нужно приложение для учёта заявок на ремонт техники: клиент оставляет заявку на сайте, мастер берёт её в работу, есть статусы, и клиент видит, на каком этапе его заявка.",
+    "should_trigger": true
+  },
+  {
+    "query": "We run summer camps. Parents register their kids for sessions with limited places, we track payments and medical notes, and each counselor sees only their own group.",
+    "should_trigger": true
+  },
+  {
+    "query": "I need an admin panel for our fleet of 25 delivery vans: vehicles, drivers, a maintenance schedule with reminders before inspection dates, and fuel logs.",
+    "should_trigger": true
+  },
+  {
+    "query": "Our HubSpot bill just tripled. We only use contacts, companies, deals, tasks and one web form. I want something we host and own; what's the quickest way to build it and move our data over?",
+    "should_trigger": true
+  },
+  {
+    "query": "Build a booking app for our event venue: rooms are booked by whole days, people request a date on a public page, and we confirm or decline.",
+    "should_trigger": true
+  },
+  {
+    "query": "a portal for our franchise partners: each of 12 locations logs in and submits weekly sales numbers, and head office sees totals per location",
+    "should_trigger": true
+  },
+  {
+    "query": "Wir sind eine kleine Hausverwaltung. Mieter sollen Schäden online melden können, Hausmeister sehen nur ihre Gebäude, und wir brauchen eine Übersicht aller offenen Meldungen.",
+    "should_trigger": true
+  },
+  {
+    "query": "Track certifications for our 60 field technicians: each certificate has an expiry date, show what expires in the next 30 days, and email the technician a week before.",
+    "should_trigger": true
+  },
+  {
+    "query": "hey can you whip up a web app for my music school? teachers, students, weekly lessons, and who has paid for this month",
+    "should_trigger": true
+  },
+  {
+    "query": "Need an order intake system for our catering business: customers send a request through a form on our website, we quote, confirm and schedule the event, and kitchen staff see the events of the week.",
+    "should_trigger": true
+  },
+  {
+    "query": "build a back office for my small travel agency: clients, tours with a limited number of seats per date, bookings, payments received vs outstanding",
+    "should_trigger": true
+  },
+  {
+    "query": "I'm the office manager at a 30-person engineering firm. We keep projects, clients and timesheets in Excel and it's a mess. Can you build us a simple internal web app with logins, where engineers log hours against projects and only the partners see the billing rates?",
+    "should_trigger": true
+  },
+  {
+    "query": "Our veterinary practice wants to stop paying for a vertical SaaS. We need pet owners, pets, visits with notes, vaccination due dates with reminders, and the front desk takes payments. Can we build our own?",
+    "should_trigger": true
+  },
+  {
+    "query": "Set up an online store for my candle brand: product pages with variants, a cart, checkout with Stripe and shipping rates by country.",
+    "should_trigger": false
+  },
+  {
+    "query": "I want to start a blog about sourdough baking with a nice theme, categories, comments and a newsletter signup.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build an iOS and Android app for our gym members to see the class schedule and get push notifications when a class is cancelled.",
+    "should_trigger": false
+  },
+  {
+    "query": "I'm building a SaaS for podcasters: users sign up, connect their RSS feed, get listener analytics, and pay a monthly subscription through Stripe Billing with tiered plans and usage-based pricing.",
+    "should_trigger": false
+  },
+  {
+    "query": "Make a marketplace where freelance tutors list their services, students book and pay them, and we take a 15% commission through Stripe Connect.",
+    "should_trigger": false
+  },
+  {
+    "query": "Create a landing page for my dental clinic: services, team photos, opening hours and a contact section, optimized for local SEO.",
+    "should_trigger": false
+  },
+  {
+    "query": "Write a pipeline that takes our product photos, removes the background, generates lifestyle shots with an image model and uploads them to S3.",
+    "should_trigger": false
+  },
+  {
+    "query": "Our Django CRM's deal list takes 4 seconds to load 2,000 deals. Can you profile the ORM queries and make it fast?",
+    "should_trigger": false
+  },
+  {
+    "query": "Add a Stripe checkout button to the pricing page of our existing Next.js app.",
+    "should_trigger": false
+  },
+  {
+    "query": "Help me choose between HubSpot and Pipedrive for a 10-person sales team. We don't want to build anything, just pick one.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build a 2D platformer game in the browser with Phaser, with three levels and a boss.",
+    "should_trigger": false
+  },
+  {
+    "query": "Write a Python script that reads our CRM export CSV and emails each salesperson a list of their overdue deals every Monday.",
+    "should_trigger": false
+  },
+  {
+    "query": "Set up Metabase dashboards on top of our existing Postgres sales database: revenue by month, top customers, churn.",
+    "should_trigger": false
+  },
+  {
+    "query": "Create a WordPress site for a restaurant with an online menu and an OpenTable reservation widget.",
+    "should_trigger": false
+  },
+  {
+    "query": "I need a Chrome extension that saves LinkedIn profiles to our Airtable base with one click.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build a real-time multiplayer chat app with rooms, typing indicators and read receipts using WebSockets.",
+    "should_trigger": false
+  },
+  {
+    "query": "Make a personal finance tracker CLI in Rust that categorizes the transactions in my bank's CSV export.",
+    "should_trigger": false
+  },
+  {
+    "query": "Train a model in a Jupyter notebook that predicts customer churn from our CRM data.",
+    "should_trigger": false
+  },
+  {
+    "query": "Write Terraform to deploy our existing Rails app to AWS ECS with an RDS Postgres database.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build a Telegram bot that answers guests' questions about our hotel using GPT and our FAQ document.",
+    "should_trigger": false
+  },
+  {
+    "query": "Design a REST API in Go for an ad-click tracking service that has to ingest 50k events per second.",
+    "should_trigger": false
+  },
+  {
+    "query": "Create a documentation site for our open-source library with Docusaurus and versioned docs.",
+    "should_trigger": false
+  },
+  {
+    "query": "Fix the CSS so the booking calendar on our Laravel site doesn't overflow on mobile screens.",
+    "should_trigger": false
+  },
+  {
+    "query": "Make a Zapier automation that copies new Typeform responses into a Google Sheet and posts them to Slack.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build a social network for dog owners: profiles, a photo feed, likes, follows and direct messages.",
+    "should_trigger": false
+  },
+  {
+    "query": "I want to sell Lightroom presets as digital downloads with instant delivery after payment, coupon codes and affiliate links.",
+    "should_trigger": false
+  },
+  {
+    "query": "Crea una tienda online para mi marca de ropa con carrito, tallas y colores, y pago con Mercado Pago.",
+    "should_trigger": false
+  },
+  {
+    "query": "Ich brauche eine Flutter-App für unsere Lieferfahrer mit Offline-Karten und Barcode-Scanner.",
+    "should_trigger": false
+  },
+  {
+    "query": "Write an n8n workflow that turns our weekly sales numbers into a short video with an AI voice-over and posts it to YouTube.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build a SaaS boilerplate with Next.js, Clerk auth, Stripe subscriptions and a landing page; I'll figure out the product later.",
+    "should_trigger": false
+  },
+  {
+    "query": "Set up a Ghost site for our company news with a members-only newsletter.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build a booking screen in React Native for our salon's existing iOS app.",
+    "should_trigger": false
+  },
+  {
+    "query": "I have a Supabase project with a deals table. Write a row level security policy so sales reps only see their own rows.",
+    "should_trigger": false
+  },
+  {
+    "query": "Build an Airbnb-style platform where hosts list apartments and guests search, book and pay.",
+    "should_trigger": false
+  },
+  {
+    "query": "Make me a 10-slide pitch deck for our CRM startup idea, with market size and competitors.",
+    "should_trigger": false
+  },
+  {
+    "query": "Explain the difference between a CRM and an ERP for my business class essay, with examples.",
+    "should_trigger": false
+  }
+]

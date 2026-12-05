@@ -14,9 +14,11 @@ crmrails {{version}} is built to be driven by an AI coding agent (Claude Code, C
 | Where | What | When |
 |---|---|---|
 | `AGENTS.md` in the app (about 6.5 KB; `CLAUDE.md` points to it) | commands, generator cheat-sheet, where code goes, the rules `check` enforces | first, in every app |
+| `.claude/skills/crmrails/SKILL.md` in the app ({{since: 0.9.0}}) | which generator and help topic a request starts with, what to leave alone ([Agent Skill](https://crmrails.com/docs/agent-skill)) | when a request matches its description (Claude Code and other agents that read skills) |
 | `bunx crmrails help <topic>` | a recipe: {{topicCommands}} | when the request touches that topic |
 | What each generator prints | routes, JSON fields, pages, files, where business rules go | after every generator |
 | [https://crmrails.com/llms.txt](https://crmrails.com/llms.txt) | an index of this site, every page as Markdown | before creating the app, to decide and plan |
+| [The crmrails skill](https://crmrails.com/SKILL.md), installed as a Claude Code plugin or in `~/.claude/skills/` ({{since: 0.9.0}}) | when to choose crmrails and when not, how to start, where the rules live | when a request for a business app matches its description |
 | [Framework reference](https://crmrails.com/docs/reference) | the whole framework in one file (also `llms.txt` in the npm package) | when a detail is not in the recipes |
 
 ## The loop

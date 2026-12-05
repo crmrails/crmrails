@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { PACKS_DIR, RULES_DIR, VERSION } from './paths.mjs'
 import { copyDir, loadConfig, readJSON, saveConfig, writeJSON } from './project.mjs'
 import { addTableRight } from './rights.mjs'
@@ -104,4 +104,27 @@ export function renderAgents(root) {
 
   const claude = join(root, 'CLAUDE.md')
   if (!existsSync(claude)) writeFileSync(claude, '@AGENTS.md\n')
+  renderSkill(root)
+}
+
+export const SKILL_FILE = '.claude/skills/crmrails/SKILL.md'
+const SKILL_MARK = '<!-- crmrails:skill '
+
+/**
+ * The app's Agent Skill (.claude/skills/crmrails/SKILL.md, from src/rules/skill.md): which generator and help topic a
+ * request starts with. Written by create, rewritten by upgrade (and every add) while its crmrails:skill line is there;
+ * a file without that line was taken over by hand and is left alone. Returns 'added', 'updated', 'by hand' or null.
+ */
+export function renderSkill(root) {
+  const config = loadConfig(root)
+  const text = readFileSync(join(RULES_DIR, 'skill.md'), 'utf8')
+    .replaceAll('{{VERSION}}', VERSION)
+    .replace(/^\{\{tenants\}\}(.*\n)\n?/gm, config.tenants ? '$1\n' : '')
+  const path = join(root, SKILL_FILE)
+  const old = existsSync(path) ? readFileSync(path, 'utf8') : null
+  if (old === text) return null
+  if (old !== null && !old.includes(SKILL_MARK)) return 'by hand'
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+  return old === null ? 'added' : 'updated'
 }
