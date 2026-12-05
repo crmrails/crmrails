@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.1 — unreleased
+## 0.8.1 — 2026-12-05
 
 - 0.8.1 fixes known access leaks found by internal testing. `check` has more probes for derived data, account flows and imports.
 - **Changed:** some generated code. Existing apps get it with `bunx crmrails upgrade` (or their next `add`), which writes a migration where a table changes and names any file changed by hand with what to do. New names: `GLOBAL_UNIQUE` in `app/rights.ts`, `handsOver()` in `app/api/_rights.ts`, `allowAccount()` in `app/api/_<kind>.ts`; managers get `reassign` on `--assign` tables. `crmrails help rights`, `help check` and `help accounts` describe them.

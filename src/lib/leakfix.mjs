@@ -1,6 +1,6 @@
 // crmrails 0.8.1: generated code of apps made by 0.8.0 and earlier, brought up to date where it is still as crmrails wrote
 // it (what changed by hand is listed for the person to do). Run by every add and by crmrails upgrade.
-//   accounts — an invite never takes over an account that exists (forgot-password links name their account: a new column);
+//   accounts — invites to an e-mail that already has an account are refused (forgot-password links name their account: a new column);
 //              account routes read app/rights.ts ACCOUNT_RIGHTS at runtime (allowAccount) and drop its hidden columns;
 //   --assign — handing a row to another person needs reassign in app/rights.ts; managers keep it on these tables.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -71,7 +71,7 @@ export function leakFixes(root) {
             old,
             [
               `    const [existing] = await db.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email))`,
-              `    // An invite never takes over an account that exists: its password, sessions and record stay; its owner signs in.`,
+              `    // An invite to an e-mail that already has an account answers 409; that person signs in or uses "Forgot your password?".`,
               `    if (existing && invite.accountId !== existing.id) throw new HTTPException(409, { message: 'this email already has an account; sign in instead' })`,
               `    const passwordHash = await hashPassword(password)`,
               `    const accountId = await db.transaction(async (tx) => {`,
@@ -83,7 +83,7 @@ export function leakFixes(root) {
           )
           .replace(forgot, `${k}Invites).values({ tokenHash: hashToken(token), ${R}: account.${R}, accountId: account.id, email,`)
         writeFileSync(join(root, authRel), auth)
-        changed.push(`${authRel} (an invite never takes over an existing account)`)
+        changed.push(`${authRel} (account invites)`)
       } else byHand.push(`${authRel}: in POST /join, refuse (409) an invite whose e-mail already has an account unless the link is that account's forgot-password link (invite.accountId); never change its record by a link`)
     }
     // The guard: allowAccount reads ACCOUNT_RIGHTS.

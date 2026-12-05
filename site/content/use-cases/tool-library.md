@@ -50,8 +50,7 @@ added a public catalog of tools: visitors see id, name, category, available; sea
 
 ## What you get
 
-- **A public catalog** at `/#/library`: each tool's name, category and how many copies are available, with search and pages, no sign-in. Visitors never see `notes` or anything about loans or members; `check` plants a private value in every other text column of `tools` and fails if any public route returns it (a number column leaking is not detected, only text).
-- **Availability** is `copies - out`, computed on every request from the loans that are still out.
+- **A public catalog** at `/#/library`: each tool's name, category and how many copies are available, with search and pages, no sign-in.- **Availability** is `copies - out`, computed on every request from the loans that are still out.
 - **At most 3 items out per member.** A fourth loan answers 409 `out cannot go above 3` and nothing is saved; a generated test checks exactly that.
 - **Overdue loans** at `/#/loans/views/overdue`: due before today and still out, with the list's filters, search and export. Every loan list also filters by dates relative to today without a view (`?dueOnBefore=today`, `?dueOnWithin=7d` for "due this week", a select on the list page).
 - **A late reminder**: the day after the due date at 09:00 (`APP_TZ`), an e-mail to the member while the loan is still out; once per loan and due date, and still sent up to 30 days late if the app was off.
