@@ -93,7 +93,7 @@ The 0.6.0 section of the changelog has **no Changed: lines**. What to expect in 
 - **Apps made with the frozen CRM pack** (`--with crm`) keep their copy of the pack, whose contacts list, export and card and deals list joined companies and contacts without the owner filter. Add `visibleTo(c.get('user'), companies.ownerId)` to those joins by hand, or let `check` point at them.
 - **Optional:** `bunx crmrails ship fly` (Fly.io, no server of your own), `ship init --provider hetzner|digitalocean`, and off-server backups with the `BACKUP_S3_*` lines in `.env.production`. These were tested against fakes, not yet against the real services. Recipe: `bunx crmrails help deploy`; [Deploy](https://crmrails.com/docs/deploy).
 
-## From 0.6.0 or 0.7.0 to 0.8.0 (unreleased)
+## From 0.6.0 or 0.7.0 to 0.8.0
 
 ```bash
 bunx crmrails upgrade        # writes app/rights.ts and wires it in; every add does it too

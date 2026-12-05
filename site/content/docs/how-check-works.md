@@ -43,7 +43,7 @@ Without `--pretty` the same is one line of JSON: `{"ok":false,"errors":[{"check"
 
 ## Rights: one table, every role against every route {#rights}
 
-Since 0.8 (unreleased) who may do what is one file per app, `app/rights.ts`: for each role and each kind of outside account, per table, which rows (`own`, `all`, `none`, a link to users such as `assigneeId`, or a rule you write), which actions (`read`, `create`, `update`, `delete`, `export`, `reassign`), which columns are hidden, and which columns of linked tables the role sees by design (`shows`). The generators write it; `visibleTo` and `allow('<table>')` on every generated router read it. A role or table it does not list gets nothing.
+Since 0.8 who may do what is one file per app, `app/rights.ts`: for each role and each kind of outside account, per table, which rows (`own`, `all`, `none`, a link to users such as `assigneeId`, or a rule you write), which actions (`read`, `create`, `update`, `delete`, `export`, `reassign`), which columns are hidden, and which columns of linked tables the role sees by design (`shows`). The generators write it; `visibleTo` and `allow('<table>')` on every generated router read it. A role or table it does not list gets nothing.
 
 `check` then calls every staff route as a person of each role (managers included) and holds the answers to that table:
 
@@ -61,7 +61,7 @@ The self-test makes again the 15 leaks that an independent audit found after 100
     fix: filter the query that reads tickets with visibleTo(c.get('user'), tickets.ownerId) from ./_owned (it follows app/rights.ts), or answer 403 unless can(user, 'tickets', 'read') from ./_rights
 ```
 
-What this does not prove: that `app/rights.ts` says what the owner meant (check holds the code to the table, not the table to the owner); the probe's people own nothing and are assigned nothing; a lookup by a parameter name the route does not read is not tried. Apps made before it: `bunx crmrails upgrade` writes `app/rights.ts` from `crmrails.json`. Recipe: `crmrails help rights`.
+What this does not prove: that `app/rights.ts` says what the owner meant (check holds the code to the table, not the table to the owner); and check is a safety net, not a proof: internal testing found leaks it does not report yet, which will be fixed in the next versions. Apps made before it: `bunx crmrails upgrade` writes `app/rights.ts` from `crmrails.json`. Recipe: `crmrails help rights`.
 
 ## Payments: the rules check enforces {#payments}
 
