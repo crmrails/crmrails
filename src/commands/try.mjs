@@ -10,7 +10,7 @@
 // and downloads a file, B and the visitor are refused it, and the file goes from the disk with its row.
 // In an app with organizations (crmrails.json "tenants") the admin signs up a first organization and the admin of
 // a second one sees, edits and links to none of its rows; forms are sent to the first organization's slug.
-// Staff roles (crmrails add role): a person of each role gets 403 on tables it has no right to and on writes where it
+// Staff roles (crmrails add role, as crmrails.json recorded them): a person of each role gets 403 on tables it has no right to and on writes where it
 // may only read, and sees only its rows (own, all, or assigned to it). Accounts (crmrails add accounts): staff invite two
 // accounts of each kind to two records; each sees and adds only rows of its own record, never opens staff routes, and
 // staff never open theirs. File fields follow the row: a role or an account downloads a file exactly when it sees the row.
@@ -348,8 +348,8 @@ export async function tryApp({ root = findRoot() } = {}) {
         const blank = await A('PATCH', `${url}/${id}`, {})
         if (!want(problems, blank, 400)) problems.push(`  an empty PATCH must answer 400 (${file}: if (!Object.keys(data).length) throw new HTTPException(400, ...))`)
       } else {
-        want(problems, await A('PATCH', `${url}/${id}`, {}), 404, 405)
-        want(problems, await A('DELETE', `${url}/${id}`), 404, 405)
+        want(problems, await A('PATCH', `${url}/${id}`, {}), 403, 404, 405)
+        want(problems, await A('DELETE', `${url}/${id}`), 403, 404, 405)
       }
       want(problems, await admin('GET', `${url}/${id}`), 200)
       // A row the admin links to A's record belongs to A (crmrails.json ownerFrom: the link that decides the owner).
@@ -500,7 +500,7 @@ export async function tryApp({ root = findRoot() } = {}) {
         const g = given[plural]
         const url = `/${plural}`
         const row = rowsOfA.get(plural)
-        const fix = ` (app/db/roles.ts gives the ${role} ${g ? `${g.can} on ${plural}, rows: ${g.rows}` : `nothing on ${plural}`}; app/api/${plural}.ts: .use('*', requireUser, allow('${plural}')))`
+        const fix = ` (crmrails.json, as add role wrote it, gives the ${role} ${g ? `${g.can} on ${plural}, rows: ${g.rows}` : `nothing on ${plural}`}; app/api/${plural}.ts: .use('*', requireUser, allow('${plural}')))`
         if (!g) {
           const r = await R('GET', url)
           if (r.status === 200) problems.push(`${shown(r)}: answered 200; expected 403${fix}`)

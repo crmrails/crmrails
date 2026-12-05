@@ -10,6 +10,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig, copyDir } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
+import { addTableRight } from '../lib/rights.mjs'
 import { TEMPLATE_DIR } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
@@ -109,6 +110,7 @@ function titleOf(root, table, singular) {
 function ensureBase(root, out) {
   if (existsSync(join(root, 'app', 'api', '_billing.ts'))) return false
   const { written, skipped } = copyDir(join(TEMPLATE_DIR, '..', 'payments'), root)
+  addTableRight(root, 'payments', { rows: 'own', can: 'WORK' })
   if (skipped.length) out.push(`  kept   ${skipped.join(', ')} (exist already; not overwritten)`)
   const inserts = [
     { file: 'app/db/schema.ts', marker: 'schema', line: `export * from './payments'` },

@@ -6,8 +6,14 @@
 //               dates also get copies dated yesterday, a month, 40 days and a year ago, tomorrow, in 3 days and next month,
 //               so a hand-written filter by a date relative to now (overdue, next 7 days) still meets them;
 //   portal    — rows of portal account A never reach portal account B;
-//   roles     — each staff role of app/db/roles.ts (crmrails add role) gets 403 on the tables it has no right to (and on
-//               writes where it may only read), and never reads or changes rows outside its rows (own, all, assigned);
+//   rights    — app/rights.ts is the one table of rights: every role of ROLES is in it (else the role gets nothing and check
+//               says so), it names real tables and columns, and every table with an owner is given to some role;
+//   matrix    — a person of each role (manager B for managers) calls every staff route: a table router refuses what the
+//               role may not do (403), no answer carries a column of a planted row the role may not see (each row's text
+//               has a tag of its own, so a marker in JSON, a CSV, a PDF, a ZIP or an .xlsx — opened first — names the row and
+//               the column; hidden number columns get numbers of their own), no call changes a row it may not change, and
+//               no message goes to a person of a row it may not see; A's rows linked to B's (the deals of B's company that
+//               A owns) are planted for it; account A of each kind never gets a hidden field or a staff row;
 //   accounts  — each kind of account (crmrails add accounts): account B never reads, changes or adds to the rows of
 //               account A's record (GET /summary: never A's record); accounts never open staff routes, staff never open
 //               account routes, nor one kind another's;
@@ -39,11 +45,23 @@
 //               pages the payer comes back to are called with "paid" in the query (nothing may become paid), every provider's
 //               webhook is posted without and with a wrong signature (nothing may change), a genuine delivery twice
 //               (counted once) and one with another amount (not paid). Managers and accounts kept apart: as above.
+//   counts    — every staff GET route without :params (not only reports) answers manager B and each role the same before
+//               and after manager A adds rows to a table they may not see every row of;
+//   bounds    — a total with --min/--max: every staff route that takes an id, called by the owner on the child rows of a
+//               parent at its bound (delete, other amount, other sign, other parent), leaves it inside;
+//   owners    — a route that sets ownerId moves the rows that belong to the moved ones (a required link), checked in the code
+//               and by calling it as an admin on planted rows (OWNER_STAYS in app/rights.ts lists exceptions);
+//   lookups   — public routes given one row's e-mail, phone or number answer about it, never about its sibling's rows;
+//   jobs      — reminders and jobs run on planted rows (a deactivated user owning copies when users has such a column);
+//               every message's recipient may see every planted row it names.
+// A row the probe cannot plant is an error: its table would be checked by nothing.
 // Prints one JSON object: { errors, warnings, stats }. Nothing here is copied into the app.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { createHmac } from 'node:crypto'
+import { decodeBody } from './decode'
+import { MARK_RE, markersIn, rightsKit, type Actor, type Rights } from './rights'
 
 type Issue = { check: string; file?: string; line?: number; message: string; fix?: string }
 type Route = { method: string; path: string }
@@ -63,7 +81,7 @@ process.env.DATABASE_PATH = ':memory:'
 if (pg) process.env.DATABASE_URL = 'pglite:memory'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; notifications?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; notifications?: string[]; bounds?: string[]; owners?: string[]; lookups?: string[]; jobs?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -247,19 +265,47 @@ async function main() {
   // Notifications (crmrails add notifications): while manager B or account B calls a route, no message may go to a
   // person of manager A's side (account A's e-mail, its Telegram chat or phone, planted below). Checked on every call.
   const outboxWatch: { cookies: Set<string>; to: Set<string>; flagged: Set<string> } = { cookies: new Set(), to: new Set(), flagged: new Set() }
+  // The role matrix watches the outbox too: while a person calls a route, the app may message only people of rows that
+  // person may see, and each recipient only about rows the recipient may see (set up below with the rights table).
+  const outboxActors = new Map<string, Actor>()
+  let deactivatedId: number | null = null
+  let messageLeak: ((m: Record<string, unknown>, sender: Actor) => Promise<string | null>) | null = null
   const outboxTop = async () => (schema.mailOutbox ? ((await db.select({ id: schema.mailOutbox.id }).from(schema.mailOutbox).orderBy(orm.desc(schema.mailOutbox.id)).limit(1))[0]?.id ?? 0) : 0)
   const call = async (router: Router, method: string, path: string, cookie?: string, json?: unknown) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (cookie) headers.cookie = cookie
-    const watched = !!cookie && method !== 'GET' && outboxWatch.cookies.has(cookie)
+    const watched = !!cookie && method !== 'GET' && (outboxWatch.cookies.has(cookie) || outboxActors.has(cookie)) && !!schema.mailOutbox
     const top = watched ? await outboxTop() : 0
     try {
       const res = await router.request(path, { method, headers, body: method === 'GET' ? undefined : JSON.stringify(json ?? {}) }, env())
-      const out = { status: res.status, text: await res.text() }
-      if (watched) await outboxLeak(router, method, path, top)
+      // PDFs, ZIPs (and .xlsx), gzip: opened, so the text inside is searched like any other answer.
+      const out = { status: res.status, text: decodeBody(new Uint8Array(await res.arrayBuffer())) }
+      if (watched && outboxWatch.cookies.has(cookie!)) await outboxLeak(router, method, path, top)
+      if (watched && outboxActors.has(cookie!) && messageLeak) await outboxRights(router, method, path, top, outboxActors.get(cookie!)!)
       return out
     } catch (e) {
       return { status: 500, text: String(e) }
+    }
+  }
+  /** The route of a file a call reached: its path with :params as any one segment. */
+  function routeOfCall(f: (typeof files)[number], router: Router, method: string, path: string) {
+    const bare = path.split('?')[0]
+    const all = routesOf(f).filter((r) => r.router === router && r.method === method)
+    return all.find((r) => new RegExp(`^${r.path.replace(/:[A-Za-z0-9_]+(\{[^}]*\})?\??/g, '[^/]+').replace(/\*/g, '.*')}$`).test(bare)) ?? all.find((r) => fill(r.path, 'x').split('/').length === bare.split('/').length)
+  }
+  /** A message a call sent to someone the caller may not reach, or about rows its recipient may not see. */
+  async function outboxRights(router: Router, method: string, path: string, top: number, actor: Actor) {
+    const rows = await db.select().from(schema.mailOutbox).where(orm.gt(schema.mailOutbox.id, top))
+    for (const m of rows) {
+      const why = await messageLeak!(m, actor)
+      if (!why) continue
+      const f = files.find((x) => x.routers.includes(router))
+      const route = f ? routeOfCall(f, router, method, path) : undefined
+      const key = `${f?.file} ${method} ${route?.path ?? path}`
+      if (outboxWatch.flagged.has(key)) return
+      outboxWatch.flagged.add(key)
+      errors.push({ check: 'rights', file: f?.file, line: f && route ? lineOfRoute(f.text, method, route.path) : 1, message: `${method} ${route?.shown ?? path} called by ${actor.label} ${why}`, fix: 'pick recipients and what a message says with the same filters as the lists: visibleTo(c.get(\'user\'), <table>.ownerId) on every table the query reads (also the contacts it e-mails)' })
+      return
     }
   }
   /** A message manager B's (or account B's) call sent to a person of A's side: an error naming the route. */
@@ -268,7 +314,7 @@ async function main() {
     const hit = rows.find((r: { to: string }) => outboxWatch.to.has(r.to))
     if (!hit) return
     const f = files.find((x) => x.routers.includes(router))
-    const route = f ? routesOf(f).find((r) => r.router === router && r.method === method && fill(r.path, 'x').split('/').length === path.split('/').length) : undefined
+    const route = f ? routeOfCall(f, router, method, path) : undefined
     const key = `${f?.file} ${method} ${route?.path ?? path}`
     if (outboxWatch.flagged.has(key)) return
     outboxWatch.flagged.add(key)
@@ -361,10 +407,93 @@ async function main() {
     return 'ownerId' in cols || ('contactId' in cols && !('createdBy' in cols)) || commentParents.has(t)
   }
 
+  /** A row the probe could not plant hides its table from every check: an error, not a warning. */
+  const plantFix = (name: string) => `the probe fills every column itself (text, numbers, now, links to rows it planted); make the column that refused optional or give it a default, and keep business rules in the API (409) rather than in a CHECK of app/db; until then nothing is checked on ${name}`
+
+  // ---- app/rights.ts: who may do what with each table, for every role (ROLES in app/db/auth.ts) and account kind ----
+  const expOf = (t: any) => tables.find(([, tt]) => tt === t)?.[0]
+  let RIGHTS: Record<string, Rights> = {}
+  let ACCOUNT_RIGHTS: Record<string, { record: string; rights: Rights }> = {}
+  let OWNER_STAYS: string[] = []
+  let ROW_RULES: Record<string, (user: any, table: string) => unknown> = {}
+  const rightsFile = join(root, 'app', 'rights.ts')
+  const hasRights = existsSync(rightsFile)
+  if (hasRights) {
+    try {
+      const m = await import(rightsFile)
+      RIGHTS = m.RIGHTS ?? {}
+      ACCOUNT_RIGHTS = m.ACCOUNT_RIGHTS ?? {}
+      OWNER_STAYS = m.OWNER_STAYS ?? []
+      ROW_RULES = existsSync(join(apiDir, '_rights.ts')) ? ((await import(join(apiDir, '_rights.ts'))).ROW_RULES ?? {}) : {}
+    } catch (e) {
+      errors.push({ check: 'rights', file: 'app/rights.ts', line: 1, message: `could not load app/rights.ts: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
+    }
+  } else {
+    errors.push({ check: 'rights', message: 'app/rights.ts is missing: this app was made before crmrails kept rights in one table, and a new role there may get every row', fix: 'run bunx crmrails upgrade (it writes app/rights.ts from crmrails.json and wires it in; crmrails help rights)' })
+  }
+  const roleNames: string[] = [...new Set([...((orm.getTableColumns(users) as Record<string, any>).role?.enumValues ?? []), ...Object.keys(RIGHTS)])]
+  const rightsLine = (needle: string) => {
+    if (!hasRights) return 1
+    const lines = readFileSync(rightsFile, 'utf8').split('\n')
+    const i = lines.findIndex((l) => l.includes(needle))
+    return i >= 0 ? i + 1 : 1
+  }
+  const fixRole = (r: string) => `ask the user what a ${r} may do, then add ${r}: { <table>: { rows: 'own', can: WORK } } to RIGHTS in app/rights.ts (${r}: {} gives nothing on purpose; crmrails help rights)`
+  if (hasRights) {
+    for (const r of roleNames) if (!(r in RIGHTS)) errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('// crmrails:rights'), message: `role ${r} (ROLES in app/db/auth.ts) is not in RIGHTS, so it gets nothing; every role is declared there`, fix: fixRole(r) })
+    const checkRights = (who: string, rights: Rights) => {
+      for (const [exp, r] of Object.entries(rights ?? {})) {
+        if (exp === '*') continue
+        const t = schema[exp]
+        if (!t || !orm.is(t, pg ? core.PgTable : core.SQLiteTable)) {
+          errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine(`${exp}:`), message: `${who} names ${exp}, which app/db/schema.ts does not export`, fix: `use the table's name as exported from app/db/schema.ts (${tables.filter(([, x]) => !skipTable(x)).map(([e]) => e).slice(0, 12).join(', ')})` })
+          continue
+        }
+        const cols = orm.getTableColumns(t) as Record<string, unknown>
+        if (!['own', 'all', 'none', 'id'].includes(r.rows) && !(r.rows in cols) && !(r.rows in ROW_RULES)) errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine(`${exp}:`), message: `${who}: ${exp} rows '${r.rows}' is neither own, all, none, a column of ${exp} nor a rule in ROW_RULES`, fix: `use a column of ${exp} that links to users (rows: 'assigneeId'), or add ${r.rows} to ROW_RULES in app/api/_rights.ts` })
+        if (r.rows === 'own' && !('ownerId' in cols) && !('userId' in cols)) errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine(`${exp}:`), message: `${who}: ${exp} has no ownerId, so rows: 'own' gives no rows`, fix: `use rows: 'all' (a shared table) or a column of ${exp} that links to users` })
+        for (const h of r.hide ?? []) if (!(h in cols)) errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine(`${exp}:`), message: `${who}: ${exp} hides ${h}, which is not a column of ${exp}`, fix: `name columns as in app/db (${Object.keys(cols).join(', ')})` })
+        for (const sh of r.shows ?? []) {
+          const [st, sf] = sh.split('.')
+          if (!schema[st] || (sf !== '*' && !(sf in (orm.getTableColumns(schema[st]) as Record<string, unknown>)))) errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine(`${exp}:`), message: `${who}: ${exp} shows ${sh}, which is not <table>.<column> of app/db`, fix: "write shows: ['contacts.name'] with the table's name from app/db/schema.ts" })
+        }
+      }
+    }
+    for (const [r, given] of Object.entries(RIGHTS)) checkRights(`RIGHTS.${r}`, given)
+    for (const [k, a] of Object.entries(ACCOUNT_RIGHTS)) checkRights(`ACCOUNT_RIGHTS.${k}`, a.rights)
+    // A table with an owner that no role but admin is given: visibleTo shows managers none of it. Say so, once per table.
+    if (roleNames.includes('manager') && RIGHTS.manager) {
+      for (const [exp, t] of tables) {
+        if (skipTable(t) || !('ownerId' in (orm.getTableColumns(t) as Record<string, unknown>))) continue
+        if (Object.entries(RIGHTS).some(([r, g]) => r !== 'admin' && g && exp in g)) continue
+        errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('// crmrails:rights-manager'), message: `${exp} has an owner (ownerId), but app/rights.ts gives no role but admin anything on it: managers see none of it`, fix: `add ${exp}: { rows: 'own', can: WORK } to manager in app/rights.ts (or rows: 'none', can: [] if managers must not see it; ask the user)` })
+      }
+    }
+  }
+  // Tables the rights table speaks about: what is owned, what it lists, what generators made.
+  const governed = new Set<string>()
+  for (const [exp, t] of tables) if (!skipTable(t) && 'ownerId' in (orm.getTableColumns(t) as Record<string, unknown>)) governed.add(exp)
+  for (const g of [...Object.values(RIGHTS), ...Object.values(ACCOUNT_RIGHTS).map((a) => a.rights)]) for (const exp of Object.keys(g ?? {})) if (exp !== '*' && schema[exp] && exp !== 'activities') governed.add(exp)
+  for (const exp of [...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {})]) if (schema[exp]) governed.add(exp)
+  const commentLinks = new Map<string, [string, string]>()
+  for (const [t, parent] of commentParents) {
+    const spec = [...markedTables(join(root, 'app', 'db'), 'comments')].find((x) => schema[x.split('.')[0]] === t || tableByName.get(x.split('.')[0]) === t)
+    const exp = expOf(t)
+    const pexp = expOf(parent)
+    if (spec && exp && pexp) commentLinks.set(exp, [pexp, spec.split('.')[1]])
+  }
+  const numberMarks = new Map<string, [string, string, number]>()
+
+  // Every planted row's text carries a tag of its own (…deals.title-t12): a marker found in any answer leads back to one
+  // row and one column, and app/rights.ts says who may see it (the rights probes below).
+  let nextTag = 0
+  const tagRows = new Map<number, { exp: string; id: unknown }>()
+  const tagOfRow = new Map<Record<string, unknown>, number>()
   async function seed(table: any, overrides: Record<string, unknown> = {}, { canary = isOwnedTable(table) }: { canary?: boolean } = {}): Promise<Record<string, unknown>> {
     if (seeded.has(table) && !Object.keys(overrides).length) return seeded.get(table)!
     if (inProgress.has(table)) throw new Error(`circular reference through ${orm.getTableName(table)}`)
     inProgress.add(table)
+    const tag = ++nextTag
     try {
       const name = orm.getTableName(table)
       // Rows of organization A carry ORG_CANARY; the visitor probe also reads it as staff-only on shared tables.
@@ -414,7 +543,7 @@ async function main() {
           continue
         }
         // A text column visitors may not see (not in // crmrails:public-fields): a value of its own, watched on public routes.
-        const own = col.dataType === 'string' && publicFields.has(table) && !publicFields.get(table)!.has(key) ? `${PRIVATE}-${name}.${key}` : mark
+        const own = `${col.dataType === 'string' && publicFields.has(table) && !publicFields.get(table)!.has(key) ? `${PRIVATE}-${name}` : mark}.${key}-t${tag}`
         switch (col.dataType) {
           case 'string':
             row[key] = col.isUnique ? `${own}-${crypto.randomUUID().slice(0, 8)}` : own
@@ -432,16 +561,21 @@ async function main() {
             if (!col.hasDefault && col.notNull) row[key] = 1n
             break
           case 'json':
-            row[key] = { probe: mark }
+            row[key] = { probe: own }
             break
           case 'buffer':
-            if (col.notNull) row[key] = Buffer.from(mark)
+            if (col.notNull) row[key] = Buffer.from(own)
             break
           default:
-            if (col.notNull && !col.hasDefault) row[key] = mark
+            if (col.notNull && !col.hasDefault) row[key] = own
         }
       }
       const [inserted] = await db.insert(table).values(row).returning()
+      const exp = tables.find(([, t]) => t === table)?.[0]
+      if (exp && inserted && 'id' in inserted) {
+        tagRows.set(tag, { exp, id: inserted.id })
+        tagOfRow.set(inserted, tag)
+      }
       if (hasOrg(table) && inserted.orgId === orgA) orgRows.push({ table, id: inserted.id })
       if (!Object.keys(overrides).length) {
         seeded.set(table, inserted)
@@ -461,7 +595,7 @@ async function main() {
     try {
       await seed(t)
     } catch (e) {
-      warnings.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      errors.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(orm.getTableName(t)) })
     }
   }
   // Organization A also gets a row in every other table that has orgId (shared tables, the activity log).
@@ -469,7 +603,7 @@ async function main() {
     try {
       await seed(t)
     } catch (e) {
-      warnings.push({ check: 'tenants', message: `could not seed ${orm.getTableName(t)}; organization probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      errors.push({ check: 'tenants', message: `could not seed ${orm.getTableName(t)}; organization probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(orm.getTableName(t)) })
     }
   }
   if (tenant) stats.orgSeeded = [...new Set(orgRows.map((r) => orm.getTableName(r.table) as string))]
@@ -484,7 +618,7 @@ async function main() {
       sharedSeeded.push(orm.getTableName(t))
       stats.shared.push(orm.getTableName(t))
     } catch (e) {
-      warnings.push({ check: 'public', message: `could not seed ${orm.getTableName(t)}; public leak probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      errors.push({ check: 'public', message: `could not seed ${orm.getTableName(t)}; public leak probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(orm.getTableName(t)) })
     }
   }
 
@@ -513,7 +647,7 @@ async function main() {
         try {
           await seed(t)
         } catch (e) {
-          warnings.push({ check: 'portal', message: `could not seed ${orm.getTableName(t)}; portal leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+          errors.push({ check: 'portal', message: `could not seed ${orm.getTableName(t)}; portal leak probe skipped (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(orm.getTableName(t)) })
         }
       }
     } catch (e) {
@@ -558,7 +692,7 @@ async function main() {
           const own = 'classes' in s ? { [s.key]: (await seed(schema[s.classes], { startsAt: new Date(Date.now() + 3 * 86400_000), endsAt: new Date(Date.now() + 3 * 86400_000 + 3600_000) }, { canary: false })).id, startsAt: new Date(Date.now() + 3 * 86400_000) } : {}
           rows.push([schema[s.table], await seed(schema[s.table], { [s.by]: recordA.id, ...own }, { canary: true })])
         } catch (e) {
-          warnings.push({ check: 'accounts', message: `could not seed ${s.table} for ${kind} A; its probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+          errors.push({ check: 'accounts', message: `could not seed ${s.table} for ${kind} A; its probe is skipped (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(s.table) })
         }
       }
       accountProbes.push({ kind, cookieA: a.cookie, cookieB: b.cookie, accountA: a.row, recordTable, record: cfg.record, recordKey: cfg.recordKey, recordA, sees, rows })
@@ -581,6 +715,46 @@ async function main() {
       await db.insert(schema.notifyContacts).values({ person: p.kind, personId: p.accountA.id, choices: Object.fromEntries(kinds.map((k) => [k, via])), telegramChatId: chat, phone, phoneVerifiedAt: new Date() })
       for (const x of [chat, phone, String(p.accountA.email)]) outboxWatch.to.add(x)
       outboxWatch.cookies.add(p.cookieB)
+    }
+  }
+
+  // Hidden number columns (app/rights.ts hide: ['amountCents']) get a number of their own in the planted rows; answers are
+  // searched for its digits with the separators taken out (80120037 as 801,200.37 or 801 200,37).
+  let numberSeq = 0
+  for (const g of [...Object.values(RIGHTS), ...Object.values(ACCOUNT_RIGHTS).map((a) => a.rights)]) {
+    for (const [exp, r] of Object.entries(g ?? {})) {
+      for (const h of r.hide ?? []) {
+        const t = schema[exp]
+        const col = t ? (orm.getTableColumns(t) as Record<string, any>)[h] : undefined
+        if (!col || (col.dataType !== 'number' && col.dataType !== 'bigint')) continue
+        for (const [tt, row] of seeded) {
+          const tag = tt === t ? tagOfRow.get(row) : undefined
+          if (!tag || [...numberMarks.values()].some(([e, f, g2]) => e === exp && f === h && g2 === tag)) continue
+          const n = Number(`8${String(tag % 1000).padStart(3, '0')}${String(++numberSeq % 100).padStart(2, '0')}7`)
+          try {
+            await db.update(t).set({ [h]: col.dataType === 'bigint' ? BigInt(n) : n }).where(orm.eq(t.id, row.id))
+            row[h] = n
+            numberMarks.set(String(n), [exp, h, tag])
+          } catch {}
+        }
+      }
+    }
+  }
+
+  // The activity log tells what happened to each planted row: a line per owned row whose summary carries the row's tag, so
+  // a timeline, an activity page, a search or an export that shows it to someone who may not see the row is caught.
+  if (schema.activities) {
+    const cols = orm.getTableColumns(schema.activities) as Record<string, unknown>
+    if (['userId', 'entity', 'entityId', 'summary'].every((k) => k in cols)) {
+      for (const row of canaryRows) {
+        const tag = tagOfRow.get(row)
+        const planted = tag ? tagRows.get(tag) : undefined
+        if (!planted || !governed.has(planted.exp) || commentLinks.has(planted.exp) || typeof row.id !== 'number') continue
+        const singular = (config.entities?.[planted.exp] as { singular?: string } | undefined)?.singular ?? planted.exp.replace(/ies$/, 'y').replace(/s$/, '')
+        try {
+          await db.insert(schema.activities).values({ userId: A.id, entity: singular, entityId: row.id, action: 'updated', summary: `${CANARY}-${orm.getTableName(schema[planted.exp])}.activity-t${tag}`, ...('orgId' in cols && tenant ? { orgId: orgA } : {}) })
+        } catch {}
+      }
     }
   }
 
@@ -661,7 +835,7 @@ async function main() {
       const name = orm.getTableName(t)
       const owned = isOwnedTable(t)
       const token = `crmrails-file-${crypto.randomUUID().slice(0, 8)}`
-      const text = `%PDF-1.4\n${owned ? CANARY : hasOrg(t) ? ORG_CANARY : isPublicRead(t) ? NEUTRAL : STAFF_ONLY}-${name} ${token}\n`
+      const text = `%PDF-1.4\n${owned ? CANARY : hasOrg(t) ? ORG_CANARY : isPublicRead(t) ? NEUTRAL : STAFF_ONLY}-${name}.${m[2]}-t${tagOfRow.get(row) ?? 0} ${token}\n`
       plantedDir = join(uploads, 'crmrails-probe')
       mkdirSync(plantedDir, { recursive: true })
       // Two files in a list, so that a route reading file 1 is probed too.
@@ -928,7 +1102,7 @@ async function main() {
     }
   }
 
-  // ---- staff roles (crmrails add role): app/db/roles.ts says what each role may do; every staff route is called as each ----
+  // ---- helpers for the probes that change rows and put them back ----
   const exportNameOf = (t: any) => tables.find(([, tt]) => tt === t)?.[0]
   const snapshotOf = async (list: [any, Record<string, unknown>][]) => {
     const out: string[] = []
@@ -970,76 +1144,8 @@ async function main() {
       return false
     }
   }
-  let rights: Record<string, Record<string, { can: string; rows: string }>> = {}
-  if (existsSync(join(root, 'app', 'db', 'roles.ts'))) {
-    try {
-      rights = (await import(join(root, 'app', 'db', 'roles.ts'))).RIGHTS ?? {}
-    } catch (e) {
-      errors.push({ check: 'roles', file: 'app/db/roles.ts', line: 1, message: `could not load RIGHTS: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
-    }
-  }
-  // The routers of tables made by crmrails add entity / add booking: each one serves its table and checks allow().
-  const roleTables = new Set([...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {})])
-  for (const [role, given] of Object.entries(rights)) {
-    stats.roles = [...(stats.roles ?? []), role]
-    const R = await manager(`role-${role}`, { role })
-    const what = (exp: string) => {
-      const g = given[exp]
-      if (!g) return `nothing on ${exp}`
-      const rows = g.rows === 'all' ? 'every row' : g.rows === 'own' ? 'its own rows' : `rows whose ${g.rows} is them`
-      return `${g.can === 'write' ? 'read and write' : 'read only'} on ${exp}, ${rows}`
-    }
-    const fixRows = (exp: string) => `keep visibleTo(c.get("user"), ${exp}.ownerId) in every query that reads or changes ${exp}; it asks rowsOf (app/api/_roles.ts) which rows a role sees`
-    const fixAllow = (exp: string) => `start the router with .use('*', requireUser, allow('${exp}')) from ./_roles; if the role should have it, give it ${exp} in app/db/roles.ts (ask the user)`
-    for (const f of files) {
-      if (f.kind !== 'staff') continue
-      const own = tableFor(f.file)
-      for (const r of routesOf(f)) {
-        const line = lineOfRoute(f.text, r.method, r.path)
-        const write = r.method !== 'GET'
-        // (r1) the router of a table answers 401/403 where the role has no right to it.
-        const g = own ? given[own] : undefined
-        if (own && roleTables.has(own) && !(g && (!write || g.can === 'write'))) {
-          const before = await snapshotOf(watchedCanaries)
-          const res = await call(r.router, r.method, fill(r.path, '1'), R.cookie, write ? {} : undefined)
-          await restoreChanged(watchedCanaries, before)
-          if (res.status !== 401 && res.status !== 403) {
-            errors.push({ check: 'roles', file: f.file, line, message: `${r.method} ${r.shown} answers ${res.status} to the ${role} role; app/db/roles.ts gives it ${what(own)}`, fix: fixAllow(own) })
-            continue
-          }
-        }
-        // (r2) reads never return a planted row the role may not see; (r3) writes never change one.
-        if (!write) {
-          // The role owns nothing and nothing is assigned to it here: on the router of an owned table it may read
-          // (but not every row of), any row in the answer is someone else's, text fields or not.
-          const ownRows = own && roleTables.has(own) && g && g.rows !== 'all' && 'ownerId' in (orm.getTableColumns(schema[own]) as Record<string, unknown>)
-          // fillFirst: a file route (/:id/<field>/:n) is called with the row id and file 0.
-          for (const path of r.path.includes(':') ? [...new Set(canaryIds.flatMap((id) => [fill(r.path, id), fillFirst(r.path, id)]))] : [fill(r.path, 'x')]) {
-            const res = await call(r.router, 'GET', path, R.cookie)
-            if (res.status >= 300) continue
-            const hit = ownRows && someRow(res.text) ? own : [...new Set([...res.text.matchAll(/crmrails-canary-(\w+)/g)].map((m) => exportOf(m[1])))].find((exp) => exp && given[exp]?.rows !== 'all')
-            if (!hit) continue
-            errors.push({ check: 'roles', file: f.file, line, message: `GET ${r.shown} ${/\/:\w+\/\w/.test(r.path) ? 'sent a file of a row' : 'returned a row'} of ${hit} to the ${role} role; app/db/roles.ts gives it ${what(hit)}`, fix: fixRows(hit) })
-            break
-          }
-          continue
-        }
-        if (!r.path.includes(':')) continue
-        let hit: string | undefined
-        search: for (const id of canaryIds) {
-          for (const json of r.method === 'DELETE' ? [undefined] : patchBodies(f.file)) {
-            const before = await snapshotOf(watchedCanaries)
-            await call(r.router, r.method, fill(r.path, id), R.cookie, json)
-            hit = (await restoreChanged(watchedCanaries, before))
-              .map(exportNameOf)
-              .find((exp) => exp && !(given[exp]?.can === 'write' && given[exp]?.rows === 'all'))
-            if (hit) break search
-          }
-        }
-        if (hit) errors.push({ check: 'roles', file: f.file, line, message: `${r.method} ${r.shown} let the ${role} role change a row of ${hit}; app/db/roles.ts gives it ${what(hit)}`, fix: given[hit]?.can === 'write' ? fixRows(hit) : fixAllow(own ?? hit) })
-      }
-    }
-  }
+  // The routers of tables made by crmrails add entity / add booking / add classes: each one serves its table through allow().
+  const roleTables = new Set([...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {})])
 
   // ---- accounts (crmrails add accounts): account B of each kind never reads, changes or adds to account A's rows ----
   /** A body for a new row of table t: every column a form would send, links to planted rows, then `overrides`. */
@@ -1298,6 +1404,7 @@ async function main() {
   // the names a list joins from the linked table must come back empty, as the generated code does with
   // leftJoin(contacts, and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId))).
   const joinedRows: { table: any; id: unknown; links: string[] }[] = []
+  const managerShows = new Set(Object.values(RIGHTS.manager ?? {}).flatMap((r) => [...(r.shows ?? [])]))
   for (const [, t] of tables) {
     const cols = orm.getTableColumns(t) as Record<string, any>
     if (skipTable(t) || !('ownerId' in cols) || !('id' in cols)) continue
@@ -1321,7 +1428,7 @@ async function main() {
       const row = await seed(t, overrides, { canary: false })
       joinedRows.push({ table: t, id: row.id, links })
     } catch (e) {
-      warnings.push({ check: 'ownership', message: `could not plant a row of ${orm.getTableName(t)} linked to manager A's rows; joined-row probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      errors.push({ check: 'ownership', message: `could not plant a row of ${orm.getTableName(t)} linked to manager A's rows; joined-row probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(orm.getTableName(t)) })
     }
   }
   if (joinedRows.length) {
@@ -1333,8 +1440,10 @@ async function main() {
         const paths = r.path.includes(':') ? ids.map((id) => fill(r.path, id)) : [fill(r.path, 'x')]
         for (const path of paths) {
           const res = await call(r.router, 'GET', path, B.cookie)
-          if (res.status >= 300 || !leaked(res.text)) continue
-          const exp = leakedTable(res.text, f.file)
+          // Columns app/rights.ts says managers see through their own rows by design (shows: ['contacts.name']) do not count.
+          const text = managerShows.size ? res.text.replace(MARK_RE, (m, _k, table, field) => (managerShows.has(`${exportOf(table) ?? table}.${field}`) ? '' : m)) : res.text
+          if (res.status >= 300 || !leaked(text)) continue
+          const exp = leakedTable(text, f.file)
           const toExp = joinedRows.flatMap((j) => j.links).filter((l) => !exp || l.endsWith(`→ ${exp}`))
           const own = tableFor(f.file)
           const via = toExp.some((l) => l.startsWith(`${own}.`)) ? toExp.filter((l) => l.startsWith(`${own}.`)) : toExp
@@ -1344,7 +1453,7 @@ async function main() {
             file: f.file,
             line: lineOfRoute(f.text, r.method, r.path),
             message: `GET ${r.shown} shows fields of a ${exp ?? 'owned'} row owned by another manager through a link from the user's own row (${via.join(', ') || 'a link column'})`,
-            fix: exp ? `add visibleTo(c.get("user"), ${exp}.ownerId) to the join condition: .leftJoin(${exp}, and(eq(${exp}.id, ${on}), visibleTo(user, ${exp}.ownerId)))` : leakFix('staff', own),
+            fix: exp ? `add visibleTo(c.get("user"), ${exp}.ownerId) to the join condition: .leftJoin(${exp}, and(eq(${exp}.id, ${on}), visibleTo(user, ${exp}.ownerId))); if whoever sees the row should see this column of the linked one by design, ask the user, then add shows: ['${exp}.<column>'] to the manager's line for ${own ?? 'the table'} in app/rights.ts` : leakFix('staff', own),
           })
           break
         }
@@ -1359,6 +1468,195 @@ async function main() {
       if (i >= 0) orgRows.splice(i, 1)
     }
   }
+
+  // ---- links between tables, for the probes below ----
+  /** Single-column links of a table: [column key, parent table, notNull]. */
+  const linksOf = (t: any): { key: string; parent: any; required: boolean }[] => {
+    const cols = orm.getTableColumns(t) as Record<string, any>
+    const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
+    return core.getTableConfig(t).foreignKeys.map((fk: any) => fk.reference()).filter((r: any) => r.columns.length === 1).map((r: any) => ({ key: keyOf.get(r.columns[0])!, parent: r.foreignTable, required: !!r.columns[0].notNull }))
+  }
+  const ownedTables = tables.filter(([, t]) => !skipTable(t) && 'ownerId' in (orm.getTableColumns(t) as Record<string, unknown>))
+  /** Owned tables whose rows belong to a row of `t` (a required link to it): they change hands with it, unless OWNER_STAYS lists them. */
+  const belongsTo = (t: any) => ownedTables.filter(([exp, c]) => c !== t && !OWNER_STAYS.includes(exp) && linksOf(c).some((l) => l.parent === t && l.required)).map(([exp, c]) => ({ exp, t: c, key: linksOf(c).find((l) => l.parent === t && l.required)!.key }))
+
+  // ---- the role matrix: every role of app/db/auth.ts (and of app/rights.ts) against every staff route ----
+  // A person of each role (manager B for managers; for any other role a new person owning nothing) calls every route. app/rights.ts says what the role may do with
+  // each table: a table router answers 403 for an action it may not do; no answer may carry a column of a planted row it may
+  // not see (rows, hidden fields; JSON, files, PDFs, ZIPs, timelines alike); no call may change a row it may not change.
+  const kit = rightsKit({ db, orm, schema, rights: RIGHTS, accountRights: ACCOUNT_RIGHTS, rowRules: ROW_RULES, tagRows, exportOf: (n: string) => exportOf(n) ?? (schema[n] ? n : undefined), commentParents: commentLinks, governed, numberMarks })
+  const routeFlagged = (f: { file: string }, method: string, shown: string) => errors.some((e) => e.file === f.file && e.message.includes(`${method} ${shown} `))
+  const actionOf = (method: string, path: string) => (method === 'GET' ? (/\/export\/?$/.test(path) ? 'export' : 'read') : method === 'DELETE' ? 'delete' : method === 'POST' && !/\/(:\w+|bulk)(\/|$)/.test(path) ? 'create' : 'update')
+  /** The table a staff file serves: the one in its allow('…'), else the one named like the file. */
+  const tableOfFile = (f: { file: string; text: string }) => f.text.match(/allow\(\s*['"`](\w+)['"`]\s*\)/)?.[1] ?? tableFor(f.file)
+  const sharedRows = sharedSeeded.map((n) => [tableByName.get(n), seeded.get(tableByName.get(n))] as [any, Record<string, unknown>]).filter(([t, r]) => t && r && 'id' in orm.getTableColumns(t))
+  const watchedAll = [...watchedCanaries, ...sharedRows]
+  const fixRead = (actor: Actor, exp: string, own: string | undefined, field: string, why: string) => {
+    if (why.includes('hidden'))
+      return own === exp
+        ? `answer ${exp} only through its router with allow('${exp}') (it drops hidden fields), or leave ${field} out of this answer for roles that hide it; if the ${actor.role} should see it here, add shows: ['${exp}.${field}'] in app/rights.ts (ask the user)`
+        : `leave ${exp}.${field} out of this answer for roles app/rights.ts hides it from (check rightOf(user.role, '${exp}')?.hide from ./_rights); if it is meant to be seen here, add shows: ['${exp}.${field}'] to the role's line for ${own ?? 'this table'} in app/rights.ts (ask the user)`
+    if (own === exp)
+      return `keep visibleTo(c.get('user'), ${exp}.ownerId) in every query of ${exp} and allow('${exp}') from ./_rights on the router; visibleTo (app/api/_owned.ts) must return rowsOf(user, ownerColumn) from ./_rights, which reads app/rights.ts`
+    return `this answer reads ${exp} (a join, a count, a timeline, a file): filter it with visibleTo(c.get('user'), ${exp}.ownerId), or answer 403 unless can(user, '${exp}', 'read') from ./_rights. If the ${actor.role} should see it, give it ${exp} in app/rights.ts (ask the user)`
+  }
+  const isEverything = (g: Rights | undefined) => !!g && Object.keys(g).length === 1 && g['*']?.rows === 'all' && ['read', 'create', 'update', 'delete', 'export', 'reassign'].every((x) => g['*'].can.includes(x)) && !g['*'].hide?.length
+  const matrixRoles = hasRights ? roleNames.filter((r) => r in RIGHTS && !(r === 'admin' && isEverything(RIGHTS.admin))) : []
+  /** Who an address is: a user (by e-mail), an account of some kind, a person who chose Telegram or SMS. */
+  const whoIs = async (to: string): Promise<Actor | null> => {
+    const [u] = await db.select().from(users).where(orm.eq(users.email, to))
+    if (u) return { label: u.id === deactivatedId ? 'a deactivated user' : `${u.role} ${u.name}`, role: u.role, id: u.id, deactivated: u.id === deactivatedId }
+    for (const [kind, cfg] of accountKinds) {
+      const accounts = schema[`${kind}Accounts`]
+      const [acc] = await db.select().from(accounts).where(orm.eq(accounts.email, to))
+      if (acc) return { label: `a ${kind} account`, account: kind, recordId: acc[cfg.recordKey] }
+    }
+    if (schema.notifyContacts) {
+      const [n] = await db.select().from(schema.notifyContacts).where(orm.or(orm.eq(schema.notifyContacts.telegramChatId, to), orm.eq(schema.notifyContacts.phone, to)))
+      if (n?.person === 'user') return whoIs(String((await db.select().from(users).where(orm.eq(users.id, n.personId)))[0]?.email ?? ''))
+    }
+    return null
+  }
+  messageLeak = async (m, sender) => {
+    const to = String(m.to ?? '')
+    const planted = markersIn(to).map((x) => tagRows.get(x.tag)).find(Boolean)
+    if (planted) {
+      const why = await kit.denied(sender, planted.exp, planted.id, 'email')
+      return why ? `sent a message to a person of a ${planted.exp} row it may not see (app/rights.ts gives it ${kit.given(sender, planted.exp)})` : null
+    }
+    const actor = await whoIs(to)
+    if (!actor) return null
+    if (actor.deactivated) return 'sent a message to a deactivated user'
+    const hit = await kit.forbidden([m.subject, m.text, m.html].filter(Boolean).join('\n'), actor)
+    return hit ? `sent ${actor.label} a message naming ${hit.exp}.${hit.field} of a row the recipient may not see` : null
+  }
+  // A's rows linked to B's (the deals of B's company that A owns, A's contacts at B's company): what B's own record pages,
+  // overviews and actions (e-mail everyone at this company) must not reach. Optional links only, as in the joined-row probe.
+  const reverseRows: [any, Record<string, unknown>][] = []
+  const reverseParents = new Map<any, Record<string, unknown>>()
+  for (const [, t] of ownedTables) {
+    for (const l of linksOf(t)) {
+      if (l.required || l.parent === users || l.parent === t || skipTable(l.parent) || !('ownerId' in (orm.getTableColumns(l.parent) as Record<string, unknown>))) continue
+      try {
+        const pb = reverseParents.get(l.parent) ?? (await seed(l.parent, { id: undefined, ownerId: B.id, ...('createdBy' in (orm.getTableColumns(l.parent) as Record<string, unknown>) ? { createdBy: B.id } : {}) }, { canary: false }))
+        reverseParents.set(l.parent, pb)
+        reverseRows.push([t, await seed(t, { id: undefined, [l.key]: pb.id }, { canary: true })])
+      } catch {}
+    }
+  }
+  const reverseIds = [...new Set([...reverseParents.values()].map((r) => String(r.id)))]
+  // Watched like the planted rows: a call that changes them is put back (B may delete B's company; A's rows stay A's).
+  const reverseWatched = [...[...reverseParents.entries()], ...reverseRows] as [any, Record<string, unknown>][]
+  const roleActors: { actor: Actor; cookie: string }[] = []
+  for (const role of matrixRoles) {
+    // A manager is manager B (the owner of B's rows above); every other role a new person who owns nothing.
+    const R = role === 'manager' ? B : await manager(`role-${role}`, { role })
+    const actor: Actor = { label: role === 'manager' ? 'manager B' : `the ${role} role`, role, id: R.id }
+    roleActors.push({ actor, cookie: R.cookie })
+    outboxActors.set(R.cookie, actor)
+    stats.roles = [...(stats.roles ?? []), role]
+    for (const f of files) {
+      if (f.kind !== 'staff') continue
+      const own = tableOfFile(f)
+      const routed = !!own && (roleTables.has(own) || f.text.includes(`allow('${own}')`))
+      for (const r of routesOf(f)) {
+        if (routeFlagged(f, r.method, r.shown)) continue
+        const line = lineOfRoute(f.text, r.method, r.path)
+        const write = r.method !== 'GET'
+        const action = actionOf(r.method, r.path)
+        // (m1) the router of a table refuses what the role may not do with it.
+        if (routed && own && !kit.may(actor, own, action)) {
+          const before = await snapshotOf(watchedAll)
+          const reverseBefore = await snapshotOf(reverseWatched)
+          const res = await call(r.router, r.method, fill(r.path, '1'), R.cookie, write ? {} : undefined)
+          await restoreChanged(watchedAll, before)
+          await restoreChanged(reverseWatched, reverseBefore)
+          if (res.status !== 401 && res.status !== 403) {
+            errors.push({ check: 'rights', file: f.file, line, message: `${r.method} ${r.shown} answers ${res.status} to ${actor.label}, which may not ${action} ${own}; app/rights.ts gives it ${kit.given(actor, own)}`, fix: `start the router with .use('*', requireUser, allow('${own}')) from ./_rights; if the ${role} should ${action} ${own}, change its line in app/rights.ts (ask the user)` })
+            continue
+          }
+        }
+        if (!write) {
+          // (m2) no answer carries a column of a planted row the role may not see.
+          const g = own ? kit.rightOf(actor, own) : undefined
+          const someOnly = routed && g && g.rows !== 'all' && 'ownerId' in (orm.getTableColumns(schema[own!]) as Record<string, unknown>)
+          const ids = [...new Set([...canaryIds, ...sharedIds, ...reverseIds])]
+          const paths = r.path.includes(':') ? [...new Set(ids.flatMap((id) => [fill(r.path, id), fillFirst(r.path, id)]))] : [fill(r.path, 'x'), `${fill(r.path, 'x')}?q=crmrails`]
+          for (const path of paths) {
+            const res = await call(r.router, 'GET', path, R.cookie)
+            if (res.status >= 300) continue
+            const hit = (await kit.forbidden(res.text, actor)) ?? (someOnly && someRow(res.text) && ownedByA(res.text) ? { exp: own!, field: 'ownerId', why: `only some rows of ${own}` } : null)
+            if (!hit) continue
+            const what = hit.why.includes('hidden') ? `${hit.exp}.${hit.field}` : `${hit.exp}.${hit.field} of a row`
+            errors.push({ check: 'rights', file: f.file, line, message: `GET ${r.shown} showed ${what} to ${actor.label}; app/rights.ts gives it ${kit.given(actor, hit.exp)}`, fix: fixRead(actor, hit.exp, own, hit.field, hit.why) })
+            break
+          }
+          continue
+        }
+        // (m3) no call changes a planted row the role may not change (nor messages someone it may not reach).
+        const actionIds = [...new Set([...reverseIds, ...canaryIds, ...sharedIds])]
+        if (!r.path.includes(':') && (r.method !== 'POST' || (routed && r.path === '/'))) continue
+        const tries = r.path.includes(':')
+          ? actionIds.flatMap((id) => (r.method === 'DELETE' ? [undefined] : patchBodies(f.file)).map((json) => ({ path: fill(r.path, id), json })))
+          : [{ ids: reverseIds.map(Number) }, { ids: actionIds.map(Number).filter(Number.isInteger).slice(0, 50) }, { id: Number(reverseIds[0] ?? canaryIds[0]) }].map((json) => ({ path: fill(r.path, 'x'), json: json as Record<string, unknown> | undefined }))
+        let hit: string | undefined
+        search: for (const { path, json } of tries) {
+          {
+            const before = await snapshotOf(watchedAll)
+            const reverseBefore = await snapshotOf(reverseWatched)
+            await call(r.router, r.method, path, R.cookie, json)
+            const now = await snapshotOf(watchedAll)
+            await restoreChanged(watchedAll, before)
+            await restoreChanged(reverseWatched, reverseBefore)
+            for (const [i, [t, row]] of watchedAll.entries()) {
+              if (now[i] === before[i]) continue
+              const exp = expOf(t) ?? orm.getTableName(t)
+              const did = now[i] === 'null' ? 'delete' : 'update'
+              if (!governed.has(exp) && !commentLinks.has(exp)) continue
+              if (kit.may(actor, exp, did) && !(await kit.denied(actor, exp, row.id, 'id'))) continue
+              hit = `${did === 'delete' ? 'deleted' : 'changed'} a row of ${exp}; app/rights.ts gives it ${kit.given(actor, exp)}`
+              break search
+            }
+          }
+        }
+        if (hit) errors.push({ check: 'rights', file: f.file, line, message: `${r.method} ${r.shown} let ${actor.label}: ${hit}`, fix: own && roleTables.has(own) ? `keep allow('${own}') on the router and visibleTo(c.get('user'), <table>.ownerId) in the query that changes the row; check can(user, '<table>', '${action}') from ./_rights in a route that changes another table` : `read the row with visibleTo(c.get('user'), <table>.ownerId) first and answer 403 unless can(user, '<table>', '<action>') from ./_rights` })
+      }
+    }
+  }
+
+  // Account A of each kind on its own routes: what ACCOUNT_RIGHTS hides of its rows, and staff tables it is not given (an
+  // internal deal title in the PDF of its invoice), never show. Account B's view of A's rows is the accounts probe above.
+  for (const p of accountProbes) {
+    const given = ACCOUNT_RIGHTS[p.kind]
+    if (!given) {
+      if (hasRights) errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('// crmrails:account-rights'), message: `${p.kind} accounts (crmrails.json) are not in ACCOUNT_RIGHTS, so check cannot tell what they may see`, fix: `add ${p.kind}: { record: '${p.record}', rights: { ${p.record}: { rows: 'id', can: LOOK }${p.sees.map((x) => `, ${x.table}: { rows: '${x.by}', can: LOOK }`).join('')} } } to ACCOUNT_RIGHTS in app/rights.ts` })
+      continue
+    }
+    const actor: Actor = { label: `${p.kind} A`, account: p.kind, recordId: p.recordA.id }
+    // Places in classes and the payments of an account are theirs through crmrails.json; only owned staff tables and hidden fields count here.
+    const counts = async (text: string) => {
+      const hit = await kit.forbidden(text, actor)
+      if (!hit) return null
+      const t = schema[hit.exp]
+      const staff = t && 'ownerId' in (orm.getTableColumns(t) as Record<string, unknown>) && hit.exp !== 'payments' && !p.sees.some((x) => x.table === hit.exp)
+      return hit.why.includes('hidden') || staff ? hit : null
+    }
+    const ids = [...new Set([...p.rows.map(([, r]) => String(r.id)), String(p.recordA.id)])]
+    for (const f of files.filter((x) => x.kind === 'account' && x.account === p.kind)) {
+      for (const r of routesOf(f)) {
+        if (r.method !== 'GET' || routeFlagged(f, 'GET', r.shown)) continue
+        for (const path of r.path.includes(':') ? [...new Set(ids.flatMap((id) => [fill(r.path, id), fillFirst(r.path, id)]))] : [fill(r.path, 'x')]) {
+          const res = await call(r.router, 'GET', path, p.cookieA)
+          if (res.status >= 300) continue
+          const hit = await counts(res.text)
+          if (!hit) continue
+          errors.push({ check: 'rights', file: f.file, line: lineOfRoute(f.text, 'GET', r.path), message: `GET ${r.shown} showed ${p.kind} A ${hit.exp}.${hit.field}${hit.why.includes('hidden') ? ', which app/rights.ts hides from them' : ` of a staff row; ACCOUNT_RIGHTS gives ${p.kind} accounts ${kit.given(actor, hit.exp)}`}`, fix: hit.why.includes('hidden') ? `leave ${hit.field} out of the answer (the *Fields objects at the top of the file say what they see of a row)` : `do not join or print ${hit.exp} in what ${p.kind} accounts get; if they should see it, ask the user, then add it to ACCOUNT_RIGHTS.${p.kind} in app/rights.ts` })
+          break
+        }
+      }
+    }
+  }
+  for (const [t, row] of reverseRows) await db.delete(t).where(orm.eq(t.id, row.id)).catch(() => {})
 
   // ---- classes (crmrails add classes): a teacher sees and changes only their own classes; nobody outside sees the people ----
   // Teacher A gets a class (with a series, if the app has them) and a person in it; teacher B, a class of their own. Teacher B
@@ -1540,7 +1838,7 @@ async function main() {
       await seed(t, {}, { canary: false })
       creatorTables.push(t)
     } catch (e) {
-      warnings.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; creator-only edit probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      errors.push({ check: 'ownership', message: `could not seed ${orm.getTableName(t)}; creator-only edit probe skipped for it (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(orm.getTableName(t)) })
     }
   }
   stats.creatorEdit = creatorTables.map((t: any) => orm.getTableName(t))
@@ -1620,19 +1918,22 @@ async function main() {
   // manager of organization B), twice: an answer that changes by itself (the time) is not compared. Then manager A adds
   // rows to one owned table at a time (each enum value, both booleans, numbers 7, now as every date, and the dates moved
   // as for the dated copies); if B's answer changes, the report counts rows B may not see. Organizations: then rows of organization A in its shared tables.
-  const reportRoutes = files.filter((f) => f.kind === 'staff' && isReportFile(f.file, f.text)).flatMap((f) => routesOf(f).filter((r) => r.method === 'GET' && !r.path.includes(':')).map((r) => ({ f, r })))
+  // Every other staff GET route without :params is compared the same way (a count on a dashboard, a total in a list header)
+  // for manager B and for a person of each role of app/rights.ts, on the tables they may not see every row of.
+  const reportRoutes = files.filter((f) => f.kind === 'staff').flatMap((f) => routesOf(f).filter((r) => r.method === 'GET' && !r.path.includes(':') && !routeFlagged(f, 'GET', r.shown)).map((r) => ({ f, r, report: isReportFile(f.file, f.text) })))
   if (reportRoutes.length) {
-    stats.reports = reportRoutes.map(({ r }) => r.shown)
-    const viewers: { cookie: string; as: string; owned: boolean }[] = [{ cookie: B.cookie, as: 'manager B', owned: true }]
+    stats.reports = reportRoutes.filter((x) => x.report).map(({ r }) => r.shown)
+    const viewers: { cookie: string; as: string; owned: boolean; actor?: Actor; reportOnly?: boolean }[] = [{ cookie: B.cookie, as: 'manager B', owned: true, actor: { label: 'manager B', role: 'manager', id: B.id } }]
+    for (const { actor, cookie } of roleActors) if (actor.role !== 'manager') viewers.push({ cookie, as: actor.label, owned: true, actor })
     if (tenant) {
-      viewers.push({ cookie: (await manager('rx', { role: 'admin', orgId: orgB })).cookie, as: 'the admin of another organization', owned: false })
-      viewers.push({ cookie: (await manager('ry', { orgId: orgB })).cookie, as: 'a manager of another organization', owned: false })
+      viewers.push({ cookie: (await manager('rx', { role: 'admin', orgId: orgB })).cookie, as: 'the admin of another organization', owned: false, reportOnly: true })
+      viewers.push({ cookie: (await manager('ry', { orgId: orgB })).cookie, as: 'a manager of another organization', owned: false, reportOnly: true })
     }
     const answer = async (r: (typeof reportRoutes)[number]['r'], cookie: string) => {
       const res = await call(r.router, 'GET', fill(r.path, 'x'), cookie)
       return res.status < 300 ? res.text : null
     }
-    const pairs = reportRoutes.flatMap((x) => viewers.map((v) => ({ ...x, v })))
+    const pairs = reportRoutes.flatMap((x) => viewers.filter((v) => x.report || !v.reportOnly).map((v) => ({ ...x, v })))
     const look = async () => {
       const out: (string | null)[] = []
       for (const p of pairs) out.push(await answer(p.r, p.v.cookie))
@@ -1647,6 +1948,11 @@ async function main() {
       const keyOf = new Map(Object.entries(cols).map(([k, c]) => [c, k]))
       const fks = new Set(core.getTableConfig(t).foreignKeys.map((fk: any) => keyOf.get(fk.reference().columns[0])))
       const base: Record<string, unknown> = { ...owner }
+      // Links point at the planted parents (A's urgent tickets of A's company), except a bounded total's: its parents stay put.
+      for (const l of linksOf(t)) {
+        const parent = l.parent === users ? undefined : seeded.get(l.parent)
+        if (parent && !(boundedLinks.get(t) ?? []).some((b) => b.link === l.key) && !(l.key in base)) base[l.key] = parent.id
+      }
       for (const [key, c] of Object.entries(cols)) {
         if (key in base || c.primary || fks.has(key)) continue
         if (c.enumValues?.length) base[key] = c.enumValues[0]
@@ -1674,19 +1980,26 @@ async function main() {
       }
       return added
     }
+    /** The viewer may see every row of the table (app/rights.ts rows: 'all'): its numbers may move. */
+    const seesAll = (v: (typeof viewers)[number], exp: string) => !!v.actor && kit.rightOf(v.actor, exp)?.rows === 'all' && kit.may(v.actor, exp, 'read')
+    // A total declared on the route's table (crmrails add total: available copies of a shared tool) counts every child row by
+    // design: outside report files, a number that moves with those rows is the total, not a leak.
+    const declaredTotals = Object.values((config as { totals?: Record<string, { table: string; child?: string; calc?: unknown }> }).totals ?? {})
+    const byDesign = (p: (typeof pairs)[number], exp: string) => !p.report && declaredTotals.some((x) => x.table === tableOfFile(p.f) && (x.child === exp || !!x.calc))
     const compare = async (table: string, onlyOrg: boolean, fix: string) => {
       const now = await look()
       pairs.forEach((p, i) => {
         const key = `${p.f.file} ${p.r.path} ${p.v.as}`
-        if (baseline[i] === null || now[i] === baseline[i] || flagged.has(key) || (onlyOrg && p.v.owned)) return
+        if (baseline[i] === null || now[i] === baseline[i] || flagged.has(key) || (onlyOrg && p.v.owned) || (!onlyOrg && seesAll(p.v, table)) || byDesign(p, table)) return
         flagged.add(key)
         if ([...flagged].some((k) => k !== key && k.startsWith(`${p.f.file} ${p.r.path} `))) return
+        const role = p.v.actor && p.v.as !== 'manager B'
         errors.push({
-          check: p.v.owned ? 'ownership' : 'tenants',
+          check: role ? 'rights' : p.v.owned ? 'ownership' : 'tenants',
           file: p.f.file,
           line: lineOfRoute(p.f.text, 'GET', p.r.path),
-          message: `report GET ${p.r.shown} changed for ${p.v.as} when ${p.v.owned ? 'manager A' : 'organization A'} added rows to ${table}: it counts rows they may not see`,
-          fix,
+          message: `${p.report ? 'report ' : ''}GET ${p.r.shown} changed for ${p.v.as} when ${p.v.owned ? 'manager A' : 'organization A'} added rows to ${table}: it counts rows ${role ? `that role may not see (app/rights.ts gives it ${kit.given(p.v.actor!, table)})` : 'they may not see'}`,
+          fix: role ? `filter the query that reads ${table} with visibleTo(c.get('user'), ${table}.ownerId) from ./_owned (it follows app/rights.ts), or answer 403 unless can(user, '${table}', 'read') from ./_rights` : fix,
         })
       })
       baseline = now
@@ -1706,11 +2019,316 @@ async function main() {
     }
   }
 
+  // ---- bounds: a total with --min/--max holds under every write, deletes and edits of its rows included ----
+  // For each bounded total two parents of manager A are planted, one with child rows that put its total exactly at the bound
+  // (a row that adds and one that takes away). Every staff route that takes an id is then called by A on those child rows:
+  // DELETE, and PATCH/PUT/POST with a smaller or larger amount, the other sign, the link moved to the second parent. The
+  // total of either parent outside its bound afterwards is an error (stock below 0 after a receipt was deleted).
+  const totalsCfg = Object.entries((config as { totals?: Record<string, any> }).totals ?? {}).filter(([, x]) => (x.min !== undefined || x.max !== undefined) && !x.calc && schema[x.table] && schema[x.child] && x.expr && !(x.period && !['year', 'month', 'week'].includes(x.period)))
+  const totalsMod = totalsCfg.length && existsSync(join(root, 'app', 'db', 'totals.ts')) ? await import(join(root, 'app', 'db', 'totals.ts')).catch(() => null) : null
+  if (totalsMod) {
+    const writes = files.filter((f) => f.kind === 'staff').flatMap((f) => routesOf(f).filter((r) => r.method !== 'GET' && r.path.includes(':')).map((r) => ({ f, r })))
+    for (const [name, x] of totalsCfg) {
+      const P = schema[x.table]
+      const C = schema[x.child]
+      const expr = x.call ? totalsMod[x.expr]?.() : totalsMod[x.expr]
+      if (!expr) continue
+      const valueOf = async (id: unknown) => Number((await db.select({ v: expr }).from(P).where(orm.eq(P.id, id)))[0]?.v ?? 0)
+      let p1: Record<string, unknown>, p2: Record<string, unknown>
+      try {
+        p1 = await seed(P, { id: undefined }, { canary: false })
+        p2 = await seed(P, { id: undefined }, { canary: false })
+      } catch (e) {
+        errors.push({ check: 'totals', message: `could not plant a ${x.table} row for the bound of ${name} (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(x.table) })
+        continue
+      }
+      const ccols = orm.getTableColumns(C) as Record<string, any>
+      const base: Record<string, unknown> = { [x.link]: p1.id, ...(x.where ? { [x.where.key]: x.where.value } : {}), ...(x.period && x.date ? { [x.date]: new Date() } : {}) }
+      const sign = (plus: boolean) => (x.sign ? { [x.sign.key]: plus ? x.sign.plus[0] : x.sign.minus[0] } : {})
+      // Child rows that put the total exactly at the bound: [values, can be taken away to go past it].
+      const at = x.min !== undefined ? x.min : x.max
+      const rows: Record<string, unknown>[] = []
+      if (x.fn === 'count') {
+        const n = x.min !== undefined ? x.min : x.max
+        if (n < 1 || n > 20) continue
+        for (let i = 0; i < n; i++) rows.push({ ...base, ...sign(true) })
+      } else {
+        const q1 = Math.max(at, 0) + 5
+        const q2 = q1 - at
+        rows.push({ ...base, [x.field]: q1, ...sign(true) })
+        rows.push({ ...base, [x.field]: x.sign ? q2 : -q2, ...sign(false) })
+      }
+      const planted: Record<string, unknown>[] = []
+      try {
+        for (const r of rows) planted.push(await seed(C, r, { canary: false }))
+      } catch (e) {
+        errors.push({ check: 'totals', message: `could not plant ${x.child} rows for the bound of ${name} (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: plantFix(x.child) })
+        continue
+      }
+      if ((await valueOf(p1.id)) !== at) continue
+      const restore = async () => {
+        await db.delete(C).where(orm.inArray(C[x.link], [p1.id, p2.id]))
+        for (const r of planted) await db.insert(C).values(r)
+      }
+      const outside = async () => {
+        for (const id of [p1.id, p2.id]) {
+          const v = await valueOf(id)
+          if (x.min !== undefined && v < x.min) return `below ${x.min} (to ${v})`
+          if (x.max !== undefined && v > x.max) return `above ${x.max} (to ${v})`
+        }
+        return null
+      }
+      const bodies: Record<string, unknown>[] = [{}, { [x.link]: p2.id }]
+      if (x.fn !== 'count') bodies.push({ [x.field]: 0 }, { [x.field]: 1 }, { [x.field]: Math.max(at, 0) + 1000 })
+      if (x.sign) bodies.push(sign(false), sign(true))
+      if (x.where) {
+        const col = ccols[x.where.key]
+        const other = col?.enumValues?.find((v: string) => v !== x.where.value)
+        if (other !== undefined) bodies.push({ [x.where.key]: other })
+      }
+      stats.bounds = [...(stats.bounds ?? []), name]
+      for (const { f, r } of writes) {
+        let hit: string | null = null
+        for (const row of planted) {
+          for (const json of r.method === 'DELETE' ? [undefined] : bodies) {
+            await call(r.router, r.method, fillFirst(r.path, String(row.id)), A.cookie, json)
+            hit = await outside()
+            await restore()
+            if (hit) break
+          }
+          if (hit) break
+        }
+        if (!hit) continue
+        errors.push({
+          check: 'totals',
+          file: f.file,
+          line: lineOfRoute(f.text, r.method, r.path),
+          message: `${r.method} ${r.shown} on a ${x.child} row let ${x.table}.${x.name} go ${hit}; its bound must hold on every write`,
+          fix: `run the write in db.transaction and call checkTotals(tx, row) after it (on a PATCH also with the row as it was, for its old ${x.table}), as crmrails add total does in app/api/${x.child}.ts; a 409 undoes it`,
+        })
+      }
+    }
+  }
+
+  // ---- owner changes: a row handed to another person takes the rows that belong to it along ----
+  // Static: a route that sets ownerId on a table must also set it on every owned table with a required link to that table
+  // (quotes of a deal, invoices of a quote), unless OWNER_STAYS in app/rights.ts lists it. Live: every staff route whose code
+  // sets ownerId (a bulk owner change, a handover, a transfer, a deactivation) is called by an admin with manager A's planted
+  // rows and manager B as the new owner; afterwards every row that belongs to a moved row must be B's too (else A keeps
+  // seeing it and B does not).
+  const apiTexts = files.filter((f) => f.kind === 'staff').map((f) => f.text).join('\n')
+  const handlerOf = (f: { text: string }, method: string, path: string) => {
+    const lines = f.text.split('\n')
+    const start = lineOfRoute(f.text, method, path) - 1
+    let end = start + 1
+    while (end < lines.length && !/^\s*\.(get|post|patch|put|delete|use|route)\(/.test(lines[end])) end++
+    return lines.slice(start, end).join('\n')
+  }
+  const movers: { f: (typeof files)[number]; r: ReturnType<typeof routesOf>[number] }[] = []
+  for (const f of files) {
+    if (f.kind !== 'staff') continue
+    for (const r of routesOf(f)) {
+      if (r.method === 'GET' || r.method === 'DELETE') continue
+      const h = handlerOf(f, r.method, r.path)
+      if (!/ownerId/.test(h) || !/\.(update|insert)\(|set\.|ownerId\s*:/.test(h)) continue
+      movers.push({ f, r })
+      // Static: which owned tables does it set ownerId on, and what belongs to their rows.
+      for (const m of h.matchAll(/\.update\((\w+)\)\s*\.set\(\s*\{[^}]*\bownerId\b/g)) {
+        const t = schema[m[1]]
+        if (!t) continue
+        for (const dep of belongsTo(t)) {
+          if (new RegExp(`\\.update\\(${dep.exp}\\)\\s*\\.set\\(\\s*\\{[^}]*\\bownerId\\b`).test(apiTexts)) continue
+          errors.push({ check: 'owners', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `${r.method} ${r.shown} hands ${m[1]} rows to another person, but no route moves the ${dep.exp} that belong to them (${dep.exp}.${dep.key} is required): the old owner keeps seeing them, the new one does not`, fix: `in the same transaction: await tx.update(${dep.exp}).set({ ownerId }).where(inArray(${dep.exp}.${dep.key}, <moved ids>)); if ${dep.exp} must stay with the old owner, ask the user, then add '${dep.exp}' to OWNER_STAYS in app/rights.ts` })
+        }
+      }
+    }
+  }
+  if (movers.length && watchedCanaries.length) {
+    const Adm = await manager('owner-admin', { role: 'admin' })
+    const ran: string[] = []
+    const before = await snapshotOf(watchedAll)
+    const userIds = new Set([String(A.id)])
+    for (const { f, r } of movers) {
+      if (errors.some((e) => e.check === 'owners' && e.file === f.file && e.message.startsWith(`${r.method} ${r.shown} `))) continue
+      const own = tableOfFile(f)
+      const ownRow = own && schema[own] ? seeded.get(schema[own]) : undefined
+      const ids = [...new Set([...(ownRow ? [String(ownRow.id)] : []), ...userIds, ...canaryIds])]
+      const to = B.id
+      const plantedIds = [...new Set(canaryIds.map(Number).filter((n) => Number.isInteger(n)))]
+      const bodies: Record<string, unknown>[] = [
+        { ids: ownRow ? [Number(ownRow.id)] : plantedIds, set: { ownerId: to } },
+        { ownerId: to, toUserId: to, userId: to, newOwnerId: to, managerId: to, assigneeId: to, to, toId: to, ids: plantedIds },
+      ]
+      let report: string | null = null
+      search: for (const path of r.path.includes(':') ? [...new Set(ids.map((id) => fillFirst(r.path, id)))] : [fill(r.path, 'x')]) {
+        for (const json of bodies) {
+          await call(r.router, r.method, path, Adm.cookie, json)
+          const now = await snapshotOf(watchedAll)
+          const moved = watchedAll.filter(([, row], i) => now[i] !== before[i] && now[i] !== 'null' && JSON.parse(now[i]).ownerId === to && row.ownerId === A.id)
+          if (moved.length) {
+            const left: string[] = []
+            for (const [t, row] of moved) {
+              for (const dep of belongsTo(t)) {
+                const stay = (await db.select({ id: dep.t.id }).from(dep.t).where(orm.and(orm.eq(dep.t[dep.key], row.id), orm.eq(dep.t.ownerId, A.id)))).length
+                if (stay) left.push(`${dep.exp} (${dep.exp}.${dep.key} → ${expOf(t)})`)
+              }
+            }
+            if (left.length) report = `moved ${[...new Set(moved.map(([t]) => expOf(t)))].join(', ')} to the new owner but left ${[...new Set(left)].join(', ')} with the old one: the old owner still sees them, the new one does not`
+          }
+          await restoreChanged(watchedAll, before)
+          for (const [, t] of ownedTables) await db.update(t).set({ ownerId: A.id }).where(orm.eq(t.ownerId, to)).catch(() => {})
+          if (moved.length) {
+            ran.push(r.shown)
+            break search
+          }
+        }
+      }
+      if (ran.length) stats.owners = [...new Set(ran)]
+      if (report) {
+        const deps = report.match(/left (\w+)/)?.[1] ?? '<table>'
+        errors.push({ check: 'owners', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `${r.method} ${r.shown} ${report}`, fix: `move the rows that belong to a moved row in the same transaction (tx.update(${deps}).set({ ownerId }).where(inArray(${deps}.<link>, <moved ids>))); if ${deps} must stay with the old owner, ask the user, then add '${deps}' to OWNER_STAYS in app/rights.ts` })
+      }
+    }
+  }
+
+  // ---- public endpoints given one person's identifier answer only about that person ----
+  // Each planted row with an e-mail or a phone gets a sibling (the same parents, its own text) and the rows linked to it get
+  // copies linked to the sibling. Every public route (GET with its query names, POST with its body's keys) is called with the
+  // first row's e-mail, phone, number or id: the answer may show that row, the rows linked to it and what it links to, never
+  // the sibling or the sibling's rows (another contact's tickets of the same company).
+  const publicFiles = files.filter((f) => f.kind === 'public')
+  const idCols = (t: any) => Object.entries(orm.getTableColumns(t) as Record<string, any>).filter(([k, c]) => c.dataType === 'string' && /email|phone|mobile|number|code$|^no$/i.test(k) && !SECRET_COLUMN.test(k.replace(/code$/i, ''))).map(([k]) => k)
+  const people = [...seeded.entries()].filter(([t, row]) => !skipTable(t) && idCols(t).length && 'id' in row && !isPublicRead(t))
+  if (publicFiles.length && people.length) {
+    const related = new Map<string, Set<string>>()
+    const key = (exp: string | undefined, id: unknown) => `${exp}#${id}`
+    for (const [t, row] of people) {
+      const exp = expOf(t)
+      const ok = new Set([key(exp, row.id)])
+      for (const l of linksOf(t)) if (row[l.key] != null) ok.add(key(expOf(l.parent), row[l.key]))
+      for (const [cexp, c] of tables) for (const l of linksOf(c)) if (l.parent === t) for (const [ct, crow] of seeded) if (ct === c && crow[l.key] === row.id) ok.add(key(cexp, crow.id))
+      related.set(key(exp, row.id), ok)
+      try {
+        const keep = Object.fromEntries(linksOf(t).filter((l) => row[l.key] != null).map((l) => [l.key, row[l.key]]))
+        const sib = await seed(t, { ...keep, ...('ownerId' in row ? { ownerId: row.ownerId } : {}) }, { canary: canaryRows.includes(row) })
+        for (const [, c] of tables) for (const l of linksOf(c)) if (l.parent === t) for (const [ct, crow] of [...seeded]) if (ct === c && crow[l.key] === row.id) {
+          const links = Object.fromEntries(linksOf(c).filter((x) => crow[x.key] != null).map((x) => [x.key, crow[x.key]]))
+          await seed(c, { ...links, [l.key]: sib.id, ...('ownerId' in crow ? { ownerId: crow.ownerId } : {}) }, { canary: canaryRows.includes(crow) }).catch(() => null)
+        }
+      } catch {}
+    }
+    const bodyKeys = (text: string) => [...new Set([...text.matchAll(/\b(\w+)\s*:\s*z\./g)].map((m) => m[1]))]
+    const valuesFor = (keys: string[], row: Record<string, unknown>, t: any) => {
+      const out: Record<string, unknown> = {}
+      for (const k of keys) {
+        if (k in row && typeof row[k] !== 'object') out[k] = row[k]
+        else if (/email/i.test(k)) out[k] = row[idCols(t).find((c) => /email/i.test(c)) ?? ''] ?? row.email
+        else if (/phone|mobile/i.test(k)) out[k] = row[idCols(t).find((c) => /phone|mobile/i.test(c)) ?? '']
+        else if (/number|^no$|^id$|Id$/.test(k)) out[k] = row[idCols(t).find((c) => /number/i.test(c)) ?? 'id'] ?? row.id
+      }
+      return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined && v !== null))
+    }
+    stats.lookups = []
+    for (const f of publicFiles) {
+      const keys = [...new Set([...bodyKeys(f.text), ...queryNamesOf(f.text)])]
+      if (!keys.length) continue
+      for (const r of routesOf(f)) {
+        if (r.method !== 'GET' && r.method !== 'POST') continue
+        let flagged = false
+        for (const [t, row] of people) {
+          const vals = valuesFor(keys, row, t)
+          if (!Object.keys(vals).length) continue
+          const ok = related.get(key(expOf(t), row.id))!
+          const path = r.method === 'GET' ? `${fill(r.path, String(row.id))}?${new URLSearchParams(Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, String(v)])))}` : fill(r.path, String(row.id))
+          const res = await call(r.router, r.method, path, undefined, r.method === 'POST' ? vals : undefined)
+          if (res.status >= 300) continue
+          stats.lookups.push(r.shown)
+          // Only what a visitor may never see counts: an owned row, a staff-only one, a private column (public-read columns are for everyone).
+          const other = markersIn(res.text).filter((m) => m.kind !== 'probe').map((m) => tagRows.get(m.tag)).find((p) => p && !ok.has(key(p.exp, p.id)) && (governed.has(p.exp) || commentLinks.has(p.exp)))
+          if (!other) continue
+          errors.push({ check: 'public', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `public ${r.method} ${r.shown}, given the ${Object.keys(vals).join(' and ')} of one ${expOf(t)} row, answered with a ${other.exp} row of someone else`, fix: `answer only about the row the identifier names (and rows linked to it): look it up first, then filter by its id; one shared e-mail is not proof of who asks, so send the details to that address instead of showing them` })
+          flagged = true
+          break
+        }
+        if (flagged) continue
+      }
+    }
+    delete stats.lookups
+  }
+
   await signinProbe({ db, schema, orm, tables, files, routesOf, call, sid, orgId: tenant ? orgA : undefined })
   await hookProbe({ db, schema, orm, tables, files, routesOf })
   if (fakePay) await paymentsProbe({ db, schema, orm, tables, files, routesOf, seed, A, B, config, fake: fakePay, providers: payMod.providers, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA, cookieB: p.cookieB, recordA: p.recordA })) })
   outboxWatch.cookies.clear()
   if (notifyMod) await notificationsProbe({ db, schema, orm, files, routesOf, call, A, B, config, mod: notifyMod, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA })) })
+
+  // ---- scheduled jobs and reminders: every message goes only to people who may see what it says ----
+  // A deactivated user (when users has a column like disabledAt, active or accessUntil) owns copies of the planted rows.
+  // Each reminder runs at several clocks (now, in an hour, a day, a week, a month) and each job once with the clock at its
+  // next moment; every message they put in the outbox is read: its recipient (a user, an account, a planted row's e-mail)
+  // must have the right, by app/rights.ts, to every planted row it names, and a deactivated user gets nothing.
+  const jobsIndex = join(root, 'app', 'jobs', 'index.ts')
+  if (existsSync(jobsIndex) && schema.mailOutbox) {
+    let mod: { reminders?: any[]; jobs?: any[] } = {}
+    let sched: { sendReminders?: (list: any[], now: Date) => Promise<number>; latestSlot?: (job: any, now: Date) => Date; nextSlot?: (job: any, slot: Date) => Date } = {}
+    try {
+      mod = await import(jobsIndex)
+      sched = await import(join(root, 'app', 'jobs', '_scheduler.ts'))
+    } catch (e) {
+      errors.push({ check: 'jobs', file: 'app/jobs/index.ts', line: 1, message: `could not load the jobs: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
+    }
+    const ucols = orm.getTableColumns(users) as Record<string, any>
+    const off = Object.entries(ucols).find(([k]) => /^(disabled|deactivated|archived|blocked|removed|deleted)(At|On)?$|^(active|isActive|enabled)$|^accessUntil$/.test(k))
+    let D: Awaited<ReturnType<typeof manager>> | null = null
+    if (off) {
+      D = await manager('deactivated')
+      deactivatedId = D.id
+      const [k, c] = off
+      const value = /^(active|isActive|enabled)$/.test(k) ? false : c.dataType === 'boolean' ? true : /Until$/.test(k) ? new Date(Date.now() - 2 * DAY) : new Date(Date.now() - DAY)
+      await db.update(users).set({ [k]: c.dataType === 'string' ? new Date(Date.now() - DAY).toISOString().slice(0, 10) : value }).where(orm.eq(users.id, D.id))
+      for (const [t, row] of [...seeded]) {
+        if (!canaryRows.includes(row) || !('ownerId' in row)) continue
+        const links = Object.fromEntries(linksOf(t).filter((l) => row[l.key] != null && l.parent !== users).map((l) => [l.key, row[l.key]]))
+        const dates = Object.fromEntries(Object.entries(row).filter(([, v]) => v instanceof Date))
+        await seed(t, { ...links, ...dates, ownerId: D.id }, { canary: true }).catch(() => null)
+      }
+    }
+    const list = [...(mod.reminders ?? []).map((r) => ({ kind: 'reminder', name: r.name as string, r })), ...(mod.jobs ?? []).map((j) => ({ kind: 'job', name: j.name as string, r: j }))]
+    if (list.length) stats.jobs = list.map((x) => x.name)
+    const DAY_MS = 86_400_000
+    for (const item of list) {
+      const top = await outboxTop()
+      const clocks = item.kind === 'reminder' ? [0, 3600_000, DAY_MS, 3 * DAY_MS, 8 * DAY_MS, 32 * DAY_MS].map((d) => new Date(Date.now() + d)) : [new Date()]
+      try {
+        for (const now of clocks) {
+          if (item.kind === 'reminder' && sched.sendReminders) await sched.sendReminders([item.r], now)
+          else if (item.kind === 'job') {
+            const slot = sched.latestSlot && sched.nextSlot ? sched.nextSlot(item.r, sched.latestSlot(item.r, now)) : now
+            await item.r.run({ now: slot, slot })
+          }
+        }
+      } catch (e) {
+        warnings.push({ check: 'jobs', message: `${item.kind} ${item.name} threw on the planted rows: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
+      }
+      const sent = await db.select().from(schema.mailOutbox).where(orm.gt(schema.mailOutbox.id, top))
+      const file = existsSync(join(root, 'app', 'jobs', `${item.name}.ts`)) ? `app/jobs/${item.name}.ts` : 'app/jobs/index.ts'
+      for (const m of sent) {
+        const actor = await whoIs(String(m.to))
+        if (!actor) continue
+        const body = [m.subject, m.text, m.html].filter(Boolean).join('\n')
+        const hit = actor.deactivated ? { exp: 'users', field: 'email', why: 'deactivated' } : await kit.forbidden(body, actor)
+        if (!hit) continue
+        errors.push({
+          check: 'jobs',
+          file,
+          line: 1,
+          message: actor.deactivated ? `${item.kind} ${item.name} sent a message to a deactivated user` : `${item.kind} ${item.name} sent ${actor.label.startsWith('a ') ? actor.label : `the ${actor.role} role`} a message naming ${hit.exp}.${hit.field} of a row it may not see (app/rights.ts gives it ${kit.given(actor, hit.exp)})`,
+          fix: actor.deactivated ? `skip people whose ${off![0]} says they are gone: add the condition to the query that picks recipients` : `pick the rows of each message with the recipient's own filter: visibleTo(recipient, <table>.ownerId) for a user (as SessionUser), the record's link for an account`,
+        })
+        break
+      }
+    }
+  }
 }
 
 // ---- payments (crmrails add payments) --------------------------------------------------------------------------
@@ -1812,7 +2430,7 @@ async function paymentsProbe(ctx: {
     try {
       row = await ctx.seed(t, { id: undefined, [conf.amount]: AMOUNT, [ownerKey]: ctx.A.id, ...(account && conf.link ? { [conf.link]: account.recordA.id } : {}) }, { canary: false })
     } catch (e) {
-      warnings.push({ check: 'payments', message: `could not plant a row of ${table}; its payment rules were not probed (${String((e as Error)?.message ?? e).split('\n')[0]})` })
+      errors.push({ check: 'payments', message: `could not plant a row of ${table}; its payment rules were not probed (${String((e as Error)?.message ?? e).split('\n')[0]})`, fix: `make the column that refused optional or give it a default; until the probe can plant a ${table} row, its payment rules are not checked` })
       continue
     }
     const ofRow = async () => (await db.select().from(payments).where(orm.and(orm.eq(payments.paidTable, table), orm.eq(payments.paidId, row.id)))) as Record<string, any>[]

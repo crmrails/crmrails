@@ -1,17 +1,18 @@
 // Ownership rules for tables with an ownerId column (records that belong to one user).
 //   .where(and(eq(cars.id, id), visibleTo(c.get('user'), cars.ownerId)))   — in every query
 //   await assertVisible(user, contacts, data.contactId, 'contact')           — before saving a link
-// Admins see everything; everyone else only their own rows. `crmrails check` calls every route as
-// another manager and fails when one of A's rows reaches B.
+// Which rows a role sees is app/rights.ts (admins every row, managers their own; a role or table it does not list: none).
+// `crmrails check` calls every route as another manager and as each role, and fails when a row reaches someone it may not.
 import { and, eq, type SQL } from 'drizzle-orm'
 import type { SQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { HTTPException } from 'hono/http-exception'
 import { db } from '../db/client'
 import type { SessionUser } from './_guard'
+import { rowsOf } from './_rights'
 
-/** Filter for "records this user may see": admins see all, others only their own. */
+/** Filter for "records this user may see", as app/rights.ts says (rowsOf in ./_rights). */
 export function visibleTo(user: SessionUser, ownerColumn: SQLiteColumn): SQL | undefined {
-  return user.role === 'admin' ? undefined : eq(ownerColumn, user.id)
+  return rowsOf(user, ownerColumn)
 }
 
 export function notFound(what: string): never {

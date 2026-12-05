@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { PACKS_DIR, RULES_DIR, VERSION } from './paths.mjs'
 import { copyDir, loadConfig, readJSON, saveConfig, writeJSON } from './project.mjs'
+import { addTableRight } from './rights.mjs'
 
 export function availablePacks() {
   return readdirSync(PACKS_DIR)
@@ -51,6 +52,15 @@ export function applyPack(root, name, report = { added: [], files: [], skipped: 
 
   for (const ins of pack.inserts ?? []) {
     if (insertAtMarker(root, ins)) report.inserts.push(`${ins.file}: ${ins.line.trim()}`)
+  }
+
+  // Tables the pack reads through visibleTo: managers get their own rows of them in app/rights.ts.
+  if (existsSync(join(filesDir, 'app', 'api'))) {
+    const seen = new Set()
+    for (const f of readdirSync(join(filesDir, 'app', 'api'))) {
+      for (const m of readFileSync(join(filesDir, 'app', 'api', f), 'utf8').matchAll(/visibleTo\([^,()]+(?:\([^()]*\))?,\s*(\w+)\.(\w+)\)/g)) seen.add(m[1])
+    }
+    for (const t of seen) addTableRight(root, t, { rows: 'own', can: t === 'activities' ? 'LOOK' : 'WORK' })
   }
 
   const pkgPath = join(root, 'package.json')

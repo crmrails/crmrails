@@ -8,6 +8,7 @@ import { notifyAccount } from './notifications.mjs'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
+import { addAccountRights, accountRights, ensureRights } from '../lib/rights.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
@@ -163,7 +164,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
     }
   }
   const title = opts.title ?? K
-  const roles = existsSync(join(root, 'app', 'api', '_roles.ts'))
+  const roles = true
   // The totals of their record (crmrails add total): balance owed, hours logged; shown on their summary page.
   const totals = Object.values(config.totals ?? {})
     .filter((x) => x.table === opts.record)
@@ -238,6 +239,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
     [k]: { record: opts.record, recordKey: rec.key, sees: sees.map((e) => ({ table: e.plural, by: e.by.key, ...(e.create ? { create: true } : {}) })), reads: opts.reads, signup: opts.signup },
   }
   saveConfig(root, fresh)
+  const rightsAdded = addAccountRights(root, k, opts.record, accountRights(fresh.accounts[k]))
 
   const out = [`added ${k} accounts: each belongs to one ${rec.singular} (${opts.record}) and sees ${[...sees.map((e) => `its ${e.plural}${e.create ? ' (and adds them)' : ''}`), ...reads.map((r) => `every ${r.plural} row, read-only`)].join(', ')}`]
   out.push(`  sign-in /#/${k} (cookie ${k}_sid, separate from staff): ${opts.signup ? 'sign-up open to anyone, or ' : ''}an invite link staff send from ${tab ? `the "${title} access" tab of /#/${opts.record}/:id` : `POST /api/${k}-access { ${rec.key}, email, name }`}`)
@@ -246,7 +248,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   out.push(`  files  ${Object.keys(written).join(' ')}`)
   out.push(`  rules  every query in app/api/${k}.ts keeps mine(c.get('account'), <table>.${sees[0]?.by.key ?? rec.key}); what they see of a row: the *Fields objects at its top`)
   if (!tab) out.push(`  by hand: ${card} has no tabs marker; put <${K}Access ${rec.key}={…} /> from ./${K}Access where staff should invite`)
-  if (roles) out.push(`  roles  staff roles invite only with write on ${opts.record} (app/db/roles.ts)`)
+  if (rightsAdded) out.push(`  rights app/rights.ts ACCOUNT_RIGHTS.${k}: what they see (check compares their answers with it); staff invite only with create on ${opts.record} there`)
   if (config.notifications) out.push(`  notify ${notifyAccount(root, k).join(' ')}: "Where to notify me" in their cabinet (/#/${k}/notifications)`)
   out.push(`snapshot: ${snap}`)
   if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
@@ -513,14 +515,15 @@ import { ${rec.plural}, ${k}Accounts, ${k}Invites } from '../db/schema'
 import { requireUser, type Env } from './_guard'
 import { body, query } from './_validate'
 import { assertVisible, notFound } from './_owned'
-${roles ? `import { allow } from './_roles'\n` : ''}import { hashToken } from './_${k}'
+import { allow } from './_rights'
+import { hashToken } from './_${k}'
 import { sendMail } from './_mail'
 import { t } from '../i18n'
 
 const INVITE_DAYS = 7
 
 export const ${k}AccessRoutes = new Hono<Env>()
-  .use('*', requireUser${roles ? `, allow('${rec.plural}')` : ''})
+  .use('*', requireUser, allow('${rec.plural}'))
   // ?${R}=5: who has access to that ${words(rec.singular)}.
   .get('/', query(z.object({ ${R}: z.coerce.number().int() })), async (c) => {
     const { ${R} } = c.req.valid('query')

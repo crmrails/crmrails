@@ -332,6 +332,7 @@ const shortCrumb = (h1) => (h1.length > 48 ? h1.split(/[:—(]/)[0].trim() : h1)
 const RECIPE_USE_CASES = {
   accounts: ['client-portal', 'memberships-and-fees', 'yoga-studio-classes'],
   booking: ['clinic-booking', 'salon-booking'],
+  check: ['internal-tool-with-roles', 'client-portal', 'crm-from-hubspot'],
   classes: ['yoga-studio-classes'],
   crm: ['crm-from-hubspot'],
   database: [],
@@ -346,6 +347,7 @@ const RECIPE_USE_CASES = {
   payments: ['yoga-studio-classes', 'memberships-and-fees'],
   public: ['leads-from-website', 'client-portal', 'tool-library', 'yoga-studio-classes'],
   reports: ['inventory', 'crm-from-hubspot'],
+  rights: ['internal-tool-with-roles', 'client-portal', 'crm-from-hubspot'],
   roles: ['internal-tool-with-roles', 'inventory', 'clinic-booking'],
   signin: ['internal-tool-with-roles', 'client-portal'],
   tenants: [],
@@ -359,6 +361,7 @@ for (const t of TOPICS) if (!(t in RECIPE_USE_CASES)) fail(`topic ${t} is missin
 const RECIPE_META = {
   accounts: ['Customer, dealer and tenant sign-in — crmrails recipe', 'Give customers, dealers or tenants their own sign-in that sees only rows of their record: add accounts, invites, what check probes.'],
   booking: ['Online booking: hours, slots and seats — crmrails recipe', 'Booking with crmrails: working hours, days off, free slots, no double booking, seats, whole days, staff schedules, a public page.'],
+  check: ['What crmrails check probes — crmrails recipe', 'The route probe: every route as a visitor, another manager, each role and account kind; PDFs, ZIPs, counts, owner changes, bounds, jobs, public lookups.'],
   classes: ['Group classes with places and a waitlist — crmrails recipe', 'Timetable classes (yoga, dance, courses): places taken without overbooking, weekly series, a waitlist, a public schedule, attendance, teachers.'],
   database: ['SQLite or Postgres as the app database — crmrails recipe', 'Pick SQLite or Postgres: DATABASE_URL, PGlite for local work and check, deploys with pg_dump backups, moving a SQLite app to Postgres.'],
   crm: ['CRM tasks, calendar, views, bulk edit — crmrails recipe', 'Make a CRM people use daily: tasks with assignees, My tasks, calendars, saved views, bulk edit, comments and change history.'],
@@ -373,6 +376,7 @@ const RECIPE_META = {
   payments: ['Payments with Stripe or manual — crmrails recipe', 'Take money for rows: a payments ledger, pay links, Stripe Checkout or manual, class packs as credits, monthly charges, verified webhooks.'],
   public: ['Public pages without sign-in — crmrails recipe', 'Pages visitors use without signing in: public catalogs (add catalog), public-read tables, rate limits, lookups by code, and what check calls.'],
   reports: ['Reports, CSV/Excel export, print forms — crmrails recipe', 'Sums and counts by field or period with a chart, CSV and Excel export of every list, printable invoices and work orders.'],
+  rights: ['Who may do what: app/rights.ts — crmrails recipe', 'One table of rights per app: rows, actions, hidden and by-design columns per role and account kind; default deny; how check holds the code to it.'],
   roles: ['Staff roles and assigned rows — crmrails recipe', 'Roles beyond admin and manager (technician, doctor, team lead): rights per table, rows assigned to the person, 403s, what check probes.'],
   signin: ['Password reset, invites and two-factor — crmrails recipe', 'Sign-in in every crmrails app: password reset, invites by e-mail, password change, two-factor codes, and the misuse check tries.'],
   tenants: ['Multi-company apps with organizations — crmrails recipe', 'Apps where each company signs up and sees only its own data (--tenants): orgId on every table, forms per organization, limits.'],

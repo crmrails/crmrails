@@ -2,14 +2,15 @@
 //   .where(and(eq(cars.id, id), visibleTo(c.get('user'), cars.ownerId)))   — owned rows (ownerId)
 //   .where(inOrg(c.get('user'), tools.orgId))                               — shared rows (no ownerId)
 //   await assertVisible(user, contacts, data.contactId, 'contact')           — before saving a link
-// The organization comes first: nobody, an admin included, sees another organization's rows. Inside it, admins
-// see every owned row, others only their own. orgId is set from c.get('user').orgId, never from the request body.
+// The organization comes first: nobody, an admin included, sees another organization's rows. Inside it, app/rights.ts
+// says which rows a role sees (admins every owned row, managers their own). orgId is set from c.get('user').orgId, never from the request body.
 // `crmrails check` calls every route as users of another organization and as another manager, and fails on a leak.
 import { and, eq, getTableColumns, getTableName, type SQL } from 'drizzle-orm'
 import type { SQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core'
 import { HTTPException } from 'hono/http-exception'
 import { db } from '../db/client'
 import type { SessionUser } from './_guard'
+import { rowsOf } from './_rights'
 
 /** Filter for "rows of this user's organization". */
 export function inOrg(user: SessionUser, orgColumn: SQLiteColumn): SQL {
@@ -23,9 +24,9 @@ function orgColumnOf(column: SQLiteColumn): SQLiteColumn {
   return org
 }
 
-/** Filter for "owned rows this user may see": their organization, then all rows for admins, their own for others. */
+/** Filter for "owned rows this user may see": their organization, then what app/rights.ts gives the role. */
 export function visibleTo(user: SessionUser, ownerColumn: SQLiteColumn): SQL | undefined {
-  return and(inOrg(user, orgColumnOf(ownerColumn)), user.role === 'admin' ? undefined : eq(ownerColumn, user.id))
+  return and(inOrg(user, orgColumnOf(ownerColumn)), rowsOf(user, ownerColumn))
 }
 
 export function notFound(what: string): never {

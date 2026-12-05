@@ -44,7 +44,7 @@ Sites shared by everyone; requests with a status that can only move along the fl
 ## What check and try proved
 
 ```json
-{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":7,"routes":33,"seeded":["requests"],…,"roles":["technician","teamLead"],…},"tests":{"ran":true,"files":6,"passed":27,"failed":0}}
+{"ok":true,"errors":[],"warnings":[],"probe":{"ran":true,"files":7,"routes":33,"seeded":["requests"],…,"roles":["manager","technician","teamLead"],…},"tests":{"ran":true,"files":6,"passed":27,"failed":0}}
 ```
 
 ```text
@@ -60,7 +60,7 @@ all passed
 
 ## Not generated
 
-Rights are per table and action, not per field or per status move (a technician who may move a request to "done" but not back is code by hand in `app/api/requests.ts`). No approval chains, no SLA timers, no e-mail per request (comments per record exist: `add comments`). A table added later answers 403 to the roles until you add it to `RIGHTS` in `app/db/roles.ts`. `allow()` missing from a hand-written router is not caught by `check`.
+Rights are per table, action and hidden column, not per status move (a technician who may move a request to "done" but not back is code by hand in `app/api/requests.ts`). No approval chains, no SLA timers, no e-mail per request (comments per record exist: `add comments`). A table added later answers 403 to the roles until you add it to `RIGHTS` in `app/rights.ts`. A hand-written router without `allow()` is caught when it shows a role a row or column the table does not give it; one that shows nothing planted is not.
 
 ## Recipes used
 

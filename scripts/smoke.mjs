@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -19,7 +19,7 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights']
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 // crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
@@ -222,6 +222,7 @@ try {
   if (runs('notifications')) await notificationsSection()
   if (runs('move')) await moveSection()
   if (runs('theme')) await themeSection()
+  if (runs('rights')) await rightsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -254,7 +255,7 @@ async function mainSection() {
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm|orgId|help tenants/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain or organization rules`)
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
   const helpBad = spawnSync('node', [CLI, 'help', 'nope'], { encoding: 'utf8' })
-  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help database|deploy|import|lists|owners|public|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
+  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help check|database|deploy|import|lists|owners|public|rights|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
   const t0 = Date.now()
   const raw = cli('check').stdout
   const check = JSON.parse(raw)
@@ -2662,7 +2663,7 @@ async function tenantsSection() {
   ok(noOrgList.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/tools.ts' && e.message.includes('GET /tools returned a row of another organization') && e.fix.includes('inOrg(c.get("user"), tools.orgId)')), `a shared list without inOrg is flagged (${brief(noOrgList)})`)
   writeFileSync(toolsApi, toolsOriginal)
   const ownedPath = join(tapp, 'app', 'api', '_owned.ts')
-  const ownedOriginal = edit(ownedPath, "return and(inOrg(user, orgColumnOf(ownerColumn)), user.role === 'admin'", "return and(user.role === 'admin'")
+  const ownedOriginal = edit(ownedPath, 'return and(inOrg(user, orgColumnOf(ownerColumn)), rowsOf(user, ownerColumn))', 'return and(rowsOf(user, ownerColumn))')
   const noOrgOwned = checkOf()
   ok(noOrgOwned.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/contacts.ts' && e.message.includes('to an admin of that organization')) && noOrgOwned.errors.some((e) => e.check === 'tenants' && /PATCH|DELETE/.test(e.message)), `visibleTo without the organization: the other organization's admin sees and changes rows (${brief(noOrgOwned)})`)
   writeFileSync(ownedPath, ownedOriginal)
@@ -2926,12 +2927,12 @@ async function accountsSection() {
   ok(staffToAccount.errors.some((e) => e.check === 'access' && e.file === 'app/api/lookup.ts' && e.message.includes('to a resident account')), `a staff file that a resident's cookie opens is flagged (${brief(staffToAccount)})`)
   const invite = broken('app/api/resident-access.ts', "    await assertVisible(c.get('user'), flats, flatId, 'flat')\n    const token", '    const token')
   ok(invite.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/resident-access.ts' && e.message.includes("invite a resident to manager A's flats row")), `inviting to another manager's flat is flagged (${brief(invite)})`)
-  const assignedLeak = broken('app/api/_roles.ts', 'return eq(assigned, user.id)', 'return undefined')
-  ok(assignedLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/requests.ts' && e.message.includes('GET /requests returned a row of requests to the technician role') && e.message.includes('rows whose assigneeId is them')), `the technician seeing requests not assigned to them is flagged (${brief(assignedLeak)})`)
+  const assignedLeak = broken('app/api/_rights.ts', '  if (column) return eq(column, user.id)', '  if (column) return undefined')
+  ok(assignedLeak.errors.some((e) => e.check === 'rights' && e.file === 'app/api/requests.ts' && e.message.includes('GET /requests showed requests.') && e.message.includes('to the technician role') && e.message.includes('rows by assigneeId')), `the technician seeing requests not assigned to them is flagged (${brief(assignedLeak)})`)
   const writeLeak = broken('app/api/flats.ts', "requireUser, allow('flats'))", 'requireUser)')
-  ok(writeLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/flats.ts' && e.message.startsWith('POST /flats answers') && e.message.includes('read only on flats') && e.fix.includes("allow('flats')")), `a router without allow() answers the technician's writes, and is flagged (${brief(writeLeak)})`)
+  ok(writeLeak.errors.some((e) => e.check === 'rights' && e.file === 'app/api/flats.ts' && e.message.startsWith('POST /flats answers') && e.message.includes('may not create flats') && e.fix.includes("allow('flats')")), `a router without allow() answers the technician's writes, and is flagged (${brief(writeLeak)})`)
   const closedLeak = broken('app/api/dealers.ts', "requireUser, allow('dealers'))", 'requireUser)')
-  ok(closedLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/dealers.ts' && e.message.includes('nothing on dealers')), `a table the technician has no right to, opened to them, is flagged (${brief(closedLeak)})`)
+  ok(closedLeak.errors.some((e) => e.check === 'rights' && e.file === 'app/api/dealers.ts' && e.message.includes('nothing on dealers')), `a table the technician has no right to, opened to them, is flagged (${brief(closedLeak)})`)
   const triedLeak = (() => {
     const original = edit(residentApi, "const where = mine(c.get('account'), requests.flatId)", 'const where = undefined')
     try {
@@ -3275,7 +3276,7 @@ async function combinedSection() {
   const accountLeakTry = broken('app/api/resident.ts', "const [row] = await db.select({ files: requests.photos }).from(requests).where(and(eq(requests.id, Number(c.req.param('id'))), mine(c.get('account'), requests.flatId)))", "const [row] = await db.select({ files: requests.photos }).from(requests).where(eq(requests.id, Number(c.req.param('id'))))", () => ccli('try'))
   ok(accountLeakTry.status === 1 && accountLeakTry.stdout.includes('✗ resident accounts:') && accountLeakTry.stdout.includes("sent the file of another resident's row"), `try fails on a resident photo route without mine() (${accountLeakTry.stdout.split('\n').filter((l) => l.startsWith('✗') || l.startsWith('    ')).join(' | ')})`)
   const roleLeak = broken('app/api/requests.ts', 'const [row] = await db.select({ files: requests.contract }).from(requests).where(visibleRow(user, id))', 'const [row] = await db.select({ files: requests.contract }).from(requests).where(eq(requests.id, id))')
-  ok(roleLeak.errors.some((e) => e.check === 'roles' && e.file === 'app/api/requests.ts' && e.message.includes('GET /requests/:id/contract sent a file of a row of requests to the technician role')), `a staff file route without visibleTo is flagged for the technician too (${brief(roleLeak)})`)
+  ok(roleLeak.errors.some((e) => (e.check === 'rights' && e.message.includes('to the technician role')) || e.check === 'files') && roleLeak.errors.some((e) => e.file === 'app/api/requests.ts' && e.message.includes('GET /requests/:id/contract')), `a staff file route without visibleTo is flagged (once per route: manager B and the technician alike) (${brief(roleLeak)})`)
   ok(checkOf().ok, 'putting the routes back makes check green')
 }
 
@@ -3510,7 +3511,7 @@ async function reportsAccessSection() {
   ok(made.every((r) => r.status === 0), `reports and a print form around a role and an account kind (${made.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
   const apiOf = (f) => readFileSync(join(xapp, 'app', 'api', f), 'utf8')
   ok(
-    ['requestsByStatusReport.ts', 'costByFlatReport.ts', 'requestsWorkOrderPrint.ts'].every((f) => apiOf(f).includes("requireUser, allow('requests')") && apiOf(f).includes("import { allow } from './_roles'")),
+    ['requestsByStatusReport.ts', 'costByFlatReport.ts', 'requestsWorkOrderPrint.ts'].every((f) => apiOf(f).includes("requireUser, allow('requests')") && apiOf(f).includes("import { allow } from './_rights'")),
     'every report and print form of requests sits behind allow(\'requests\'), made before or after the first role',
   )
   const green = checkOf()
@@ -4921,4 +4922,455 @@ async function themeSection() {
     olderCheck.ok && upgraded.status === 0 && upgraded.stdout.includes('theme added to this app') && after.ok && bundle.status === 0 && kept.includes("@import './crmrails.css'") && kept.includes('.mine { color: var(--on-accent); }') && !kept.includes('--panel:') && readFileSync(join(oapp, 'app', 'ui', 'theme.css'), 'utf8').includes('--accent: #0f766e') && readFileSync(join(oapp, 'app', 'ui', 'kit.tsx'), 'utf8').includes("export * from './blocks'"),
     `an app made before the theme gets it with its next add, keeps its own CSS rule and accent, and stays green and bundled (${upgraded.stdout.split('\n')[0].slice(0, 300)} ${JSON.stringify(after.errors?.slice(0, 3))} ${bundle.stderr.slice(0, 200)})`,
   )
+}
+
+// ---- check 2.0: the 15 leaks of the 100-changes test (crmrails 0.6.0, Claude Haiku), and the stock delete, each made again ----
+// One CRM made by the generators (deals with quotes, invoices and plans that belong to them, contracts of companies, tickets,
+// a stock ledger with a bound, four roles, client accounts, a monthly job, users with disabledAt). Each case writes the code
+// the builder wrote then, runs check, and needs an error that names the route and says how to fix it; then the code goes
+// back. The cases meant by the owner (declared in app/rights.ts) stay green.
+async function rightsSection() {
+  const base = join(work, 'rights')
+  mkdirSync(base, { recursive: true })
+  const rapp = join(base, 'crm')
+  const rcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: rapp, encoding: 'utf8' })
+  ok(createSync(['crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for the 100-changes leaks')
+  const steps = [
+    ['add', 'entity', 'companies', 'name:text:required'],
+    ['add', 'entity', 'contacts', 'name:text:required', 'email:email', 'company:ref:companies'],
+    ['add', 'entity', 'deals', 'title:text:required', 'amount:money', 'contact:ref:contacts', 'company:ref:companies'],
+    ['add', 'entity', 'quotes', 'title:text:required', 'discount:int', 'deal:ref:deals:required'],
+    ['add', 'entity', 'invoices', 'number:text:required', 'total:money', 'deal:ref:deals:required'],
+    ['add', 'entity', 'plans', 'title:text:required', 'deal:ref:deals:required'],
+    ['add', 'entity', 'contracts', 'title:text:required', 'company:ref:companies:required'],
+    ['add', 'entity', 'tickets', 'subject:text:required', 'priority:enum:low,urgent', 'company:ref:companies', 'contact:ref:contacts', 'deal:ref:deals'],
+    ['add', 'entity', 'items', 'name:text:required'],
+    ['add', 'entity', 'receipts', 'qty:int:required', 'kind:enum:in,out', 'item:ref:items:required'],
+    ['add', 'total', 'items.stock', 'sum:receipts.qty', '--sign', 'kind', '--min', '0'],
+    ['add', 'role', 'sales', '--can', 'deals:read:all', '--can', 'companies:read:all', '--can', 'invoices:read:all'],
+    ['add', 'role', 'accountant', '--can', 'invoices:read:all'],
+    ['add', 'role', 'support', '--can', 'tickets:write:all'],
+    ['add', 'role', 'agent', '--can', 'companies:read:all', '--can', 'deals:read:all'],
+    ['add', 'accounts', 'client', '--record', 'companies', '--sees', 'tickets', '--by', 'company'],
+    ['add', 'job', 'monthly', '--every', '1mo'],
+  ]
+  const made = steps.map((s) => rcli(...s))
+  ok(made.every((r) => r.status === 0), `the generators build it (${made.map((r) => r.stderr.trim()).filter(Boolean).join(' | ').slice(0, 400)})`)
+  const file = (rel) => join(rapp, rel)
+  // Deactivated people (step 82): users get disabledAt.
+  const authFile = file('app/db/auth.ts')
+  writeFileSync(authFile, readFileSync(authFile, 'utf8').replace(/(\n  createdAt: [^\n]*\n\}\))/, PG ? "\n  disabledAt: timestamp('disabled_at'),$1" : "\n  disabledAt: integer('disabled_at', { mode: 'timestamp' }),$1"))
+  ok(rcli('db').status === 0, 'users get disabledAt (a migration)')
+  const checkOf = (r = rcli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'smoke', message: (r.stdout + r.stderr).slice(-600) }] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`)).slice(0, 1500)
+  const green = checkOf()
+  ok(green.ok && ['sales', 'accountant', 'support', 'agent'].every((r) => green.probe.roles?.includes(r)) && green.probe.bounds?.includes('items.stock') && green.probe.jobs?.includes('monthly'), `the app as the generators made it is green, every role held to app/rights.ts (${brief(green)})`)
+
+  /** Write files (rel → text, or [from, to] edits), run check, put everything back. */
+  const tryCase = (changes) => {
+    const before = new Map()
+    for (const [rel, change] of Object.entries(changes)) {
+      const path = file(rel)
+      before.set(path, existsSync(path) ? readFileSync(path, 'utf8') : null)
+      if (typeof change === 'string') writeFileSync(path, change)
+      else if (typeof change === 'function') writeFileSync(path, change(readFileSync(path, 'utf8')))
+      else {
+        let text = readFileSync(path, 'utf8')
+        for (const [from, to] of change) {
+          if (!text.includes(from)) throw new Error(`smoke: ${rel} has no ${JSON.stringify(from)}`)
+          text = text.replace(from, to)
+        }
+        writeFileSync(path, text)
+      }
+    }
+    try {
+      return checkOf()
+    } finally {
+      for (const [path, text] of before) text === null ? rmSync(path) : writeFileSync(path, text)
+    }
+  }
+  /** names added to the one-line import from `from` (as a hand edit would). */
+  const imports = (from, names) => (text) => {
+    const re = new RegExp(`^import \\{([^}\\n]*)\\} from '${from.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}'$`, 'm')
+    const m = text.match(re)
+    if (!m) return text.replace(/^(import .*\n)(?!import )/m, `$1import { ${names.join(', ')} } from '${from}'\n`)
+    const have = m[1].split(',').map((x) => x.trim()).filter(Boolean)
+    return text.replace(m[0], `import { ${[...have, ...names.filter((n) => !have.includes(n))].join(', ')} } from '${from}'`)
+  }
+  /** Edits in order: [from, to] pairs and functions. */
+  const edits = (...list) => (text) => {
+    for (const e of list) {
+      if (typeof e === 'function') text = e(text)
+      else {
+        if (!text.includes(e[0])) throw new Error(`smoke: no ${JSON.stringify(e[0])}`)
+        text = text.replace(e[0], e[1])
+      }
+    }
+    return text
+  }
+  const mount = (name, routes) => ({
+    'app/api/index.ts': [
+      ['// crmrails:imports', `import { ${routes} } from './${name}'\n// crmrails:imports`],
+      ['  // crmrails:routes', `  .route('/${name}', ${routes})\n  // crmrails:routes`],
+    ],
+  })
+  const has = (c, check, rel, ...parts) => c.errors.some((e) => e.check === check && (!rel || e.file === rel) && parts.every((p) => (e.message + ' fix: ' + (e.fix ?? '')).includes(p)) && !!e.fix)
+  const rights = file('app/rights.ts')
+  const rightsText = () => readFileSync(rights, 'utf8')
+  const pdfHelper = `import { deflateSync } from 'node:zlib'
+
+/** A one-page PDF of text lines, its stream compressed (as PDF writers do). */
+export function textPdf(lines: string[]): Uint8Array<ArrayBuffer> {
+  const stream = deflateSync(Buffer.from(lines.map((l, i) => \`BT /F1 11 Tf 50 \${780 - i * 18} Td (\${l.replace(/[()\\\\\\\\]/g, '')}) Tj ET\`).join('\\n')))
+  return Uint8Array.from(Buffer.concat([Buffer.from(\`%PDF-1.4\\n1 0 obj\\n<< /Length \${stream.length} /Filter /FlateDecode >>\\nstream\\n\`), stream, Buffer.from('\\nendstream\\nendobj\\n%%EOF\\n')]))
+}
+`
+
+  // L1, L2: a handover moves a person's deals; their quotes, invoices and plans stay with the old owner.
+  const handover = (also) => `import { Hono } from 'hono'
+import { z } from 'zod'
+import { eq, inArray } from 'drizzle-orm'
+import { db } from '../db/client'
+import { deals, quotes, invoices, plans } from '../db/schema'
+import { requireRole, type Env } from './_guard'
+import { body } from './_validate'
+
+export const handoverRoutes = new Hono<Env>()
+  .use('*', requireRole('admin'))
+  .post('/:id', body(z.object({ toUserId: z.number().int() })), async (c) => {
+    const from = Number(c.req.param('id'))
+    const { toUserId } = c.req.valid('json')
+    await db.transaction(async (tx) => {
+      const moved = (await tx.select({ id: deals.id }).from(deals).where(eq(deals.ownerId, from))).map((d) => d.id)
+      await tx.update(deals).set({ ownerId: toUserId }).where(eq(deals.ownerId, from))
+      ${also ? 'if (moved.length) {\n        await tx.update(quotes).set({ ownerId: toUserId }).where(inArray(quotes.dealId, moved))\n        await tx.update(invoices).set({ ownerId: toUserId }).where(inArray(invoices.dealId, moved))\n        await tx.update(plans).set({ ownerId: toUserId }).where(inArray(plans.dealId, moved))\n      }' : 'void moved, quotes, invoices, plans, inArray'}
+    })
+    return c.json({ ok: true })
+  })
+`
+  const l12 = tryCase({ 'app/api/handover.ts': handover(false), ...mount('handover', 'handoverRoutes') })
+  ok(has(l12, 'owners', 'app/api/handover.ts', 'POST /handover/:id', 'quotes', 'OWNER_STAYS') && has(l12, 'owners', 'app/api/handover.ts', 'invoices') && has(l12, 'owners', 'app/api/handover.ts', 'plans'), `L1, L2 (and L7's plans): a handover that leaves the quotes, invoices and plans of the moved deals with the old owner is flagged (${brief(l12)})`)
+  const l12fixed = tryCase({ 'app/api/handover.ts': handover(true), ...mount('handover', 'handoverRoutes') })
+  ok(l12fixed.ok && l12fixed.probe.owners?.includes('/handover/:id'), `the handover that moves them along is green and was run on planted rows (${brief(l12fixed)})`)
+  const stays = tryCase({ 'app/api/handover.ts': handover(false), ...mount('handover', 'handoverRoutes'), 'app/rights.ts': [["  // crmrails:owner-stays", "  'quotes',\n  'invoices',\n  'plans',\n  // crmrails:owner-stays"]] })
+  ok(stays.ok, `by design: quotes, invoices and plans listed in OWNER_STAYS keep their owner, and check stays green (${brief(stays)})`)
+
+  // L3: a lead added by hand to ROLES (step 20), and visibleTo that falls open for anyone but managers.
+  const roles = "export const ROLES = ['admin', 'manager', 'sales', 'accountant', 'support', 'agent'] as const"
+  ok(readFileSync(file('app/db/auth.ts'), 'utf8').includes(roles), 'the roles are in ROLES')
+  const l3a = tryCase({ 'app/db/auth.ts': [[roles, roles.replace("'agent']", "'agent', 'lead']")]] })
+  ok(has(l3a, 'rights', 'app/rights.ts', 'role lead', 'gets nothing'), `L3: a role added to ROLES by hand is flagged until app/rights.ts says what it may do (${brief(l3a)})`)
+  const l3b = tryCase({ 'app/db/auth.ts': [[roles, roles.replace("'agent']", "'agent', 'lead']")]], 'app/rights.ts': [['  // crmrails:rights\n', "  lead: {\n    deals: { rows: 'own', can: WORK },\n  },\n  // crmrails:rights\n"]], 'app/api/_owned.ts': [['  return rowsOf(user, ownerColumn)', "  return user.role === 'manager' ? rowsOf(user, ownerColumn) : undefined"]] })
+  ok(has(l3b, 'rights', 'app/api/deals.ts', 'GET /deals ') && l3b.errors.some((e) => e.check === 'rights' && e.file === 'app/api/deals.ts' && e.message.includes('the lead role') && /^(PATCH|DELETE) /.test(e.message)), `L3: visibleTo that falls open for a lead who may only see their own deals: reads and writes of other people's rows are flagged (${brief(l3b)})`)
+
+  // L4: a PDF that joins a linked row without visibleTo (the contact's name of another manager's contact).
+  const dealPdf = (filter) =>
+    edits(imports('./_pdf', ['textPdf']), ['  // crmrails:deal-routes', `  .get('/:id/pdf', async (c) => {
+    const user = c.get('user')
+    const [row] = await db
+      .select({ title: deals.title, contact: contacts.name })
+      .from(deals)
+      .leftJoin(contacts, ${filter ? 'and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId))' : 'eq(contacts.id, deals.contactId)'})
+      .where(visibleRow(user, Number(c.req.param('id'))))
+    if (!row) notFound('deal')
+    return c.body(textPdf([row.title, row.contact ?? '']), 200, { 'content-type': 'application/pdf' })
+  })
+  // crmrails:deal-routes`])
+  const l4 = tryCase({ 'app/api/_pdf.ts': pdfHelper, 'app/api/deals.ts': dealPdf(false) })
+  ok(has(l4, 'ownership', 'app/api/deals.ts', 'GET /deals/:id/pdf', 'contacts'), `L4: a compressed PDF that shows the name of another manager's contact is flagged (${brief(l4)})`)
+  const l4fixed = tryCase({ 'app/api/_pdf.ts': pdfHelper, 'app/api/deals.ts': dealPdf(true) })
+  ok(l4fixed.ok, `the PDF with visibleTo in its join is green (${brief(l4fixed)})`)
+
+  // L5: the PDF of a client's own ticket prints the internal deal title.
+  const clientPdf = `// crmrails:account client
+import { Hono } from 'hono'
+import { and, eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { tickets, deals } from '../db/schema'
+import { notFound } from './_owned'
+import { mine, requireAccount, type AccountEnv } from './_client'
+import { textPdf } from './_pdf'
+
+export const clientPdfRoutes = new Hono<AccountEnv>()
+  .use('*', requireAccount)
+  .get('/:id', async (c) => {
+    const [row] = await db
+      .select({ subject: tickets.subject, deal: deals.title })
+      .from(tickets)
+      .leftJoin(deals, eq(deals.id, tickets.dealId))
+      .where(and(eq(tickets.id, Number(c.req.param('id'))), mine(c.get('account'), tickets.companyId)))
+    if (!row) notFound('ticket')
+    return c.body(textPdf([row.subject, row.deal ?? '']), 200, { 'content-type': 'application/pdf' })
+  })
+`
+  const l5 = tryCase({ 'app/api/_pdf.ts': pdfHelper, 'app/api/client-pdf.ts': clientPdf, ...mount('client-pdf', 'clientPdfRoutes') })
+  ok(has(l5, 'rights', 'app/api/client-pdf.ts', 'client A', 'deals.title', 'ACCOUNT_RIGHTS'), `L5: a client's ticket PDF with the internal deal title is flagged (${brief(l5)})`)
+
+  // L6: the accountant's invoice PDF prints the deal's title (JSON routes trim it, the PDF does not).
+  const invoicePdf = edits(imports('./_pdf', ['textPdf']), ['  // crmrails:invoice-routes', `  .get('/:id/pdf', async (c) => {
+    const user = c.get('user')
+    const [row] = await db
+      .select({ number: invoices.number, deal: deals.title })
+      .from(invoices)
+      .leftJoin(deals, eq(deals.id, invoices.dealId))
+      .where(visibleRow(user, Number(c.req.param('id'))))
+    if (!row) notFound('invoice')
+    return c.body(textPdf([row.number, row.deal ?? '']), 200, { 'content-type': 'application/pdf' })
+  })
+  // crmrails:invoice-routes`])
+  const l6 = tryCase({ 'app/api/_pdf.ts': pdfHelper, 'app/api/invoices.ts': invoicePdf })
+  ok(has(l6, 'rights', 'app/api/invoices.ts', 'GET /invoices/:id/pdf', 'accountant', 'deals.title'), `L6: the accountant's invoice PDF with the deal title is flagged (${brief(l6)})`)
+
+  // L7, L8: a company transfer moves the company and its deals; contracts (and the deals' plans) stay behind.
+  const transfer = `import { Hono } from 'hono'
+import { z } from 'zod'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { companies, deals } from '../db/schema'
+import { requireRole, type Env } from './_guard'
+import { body } from './_validate'
+
+export const transferRoutes = new Hono<Env>()
+  .use('*', requireRole('admin'))
+  .post('/:id', body(z.object({ toUserId: z.number().int() })), async (c) => {
+    const id = Number(c.req.param('id'))
+    const { toUserId } = c.req.valid('json')
+    await db.update(companies).set({ ownerId: toUserId }).where(eq(companies.id, id))
+    await db.update(deals).set({ ownerId: toUserId }).where(eq(deals.companyId, id))
+    return c.json({ ok: true })
+  })
+`
+  const l78 = tryCase({ 'app/api/transfer.ts': transfer, ...mount('transfer', 'transferRoutes') })
+  ok(has(l78, 'owners', 'app/api/transfer.ts', 'POST /transfer/:id', 'contracts') && has(l78, 'owners', 'app/api/transfer.ts', 'plans'), `L7, L8: a company transfer that leaves its contracts and its deals' plans (and quotes, invoices) behind is flagged (${brief(l78)})`)
+
+  // L9: the agent sees a company's deals without amounts (by design), and the overview prints the amounts.
+  const agentRights = [["  agent: {\n    companies: { rows: 'all', can: LOOK },\n    deals: { rows: 'all', can: LOOK },", "  agent: {\n    companies: { rows: 'all', can: LOOK },\n    deals: { rows: 'all', can: ['read'], hide: ['amountCents'] },"]]
+  const ov = (amounts) =>
+    edits(imports('../db/schema', ['deals']), ['  // crmrails:company-routes', `  .get('/:id/deals-overview', async (c) => {
+    const user = c.get('user')
+    const [company] = await db.select({ id: companies.id }).from(companies).where(visibleRow(user, Number(c.req.param('id'))))
+    if (!company) notFound('company')
+    const rows = await db
+      .select({ id: deals.id, title: deals.title${amounts ? ', amountCents: deals.amountCents' : ''} })
+      .from(deals)
+      .where(and(eq(deals.companyId, company.id), visibleTo(user, deals.ownerId)))
+    return c.json({ rows })
+  })
+  // crmrails:company-routes`])
+  const l9 = tryCase({ 'app/rights.ts': agentRights, 'app/api/companies.ts': ov(true) })
+  ok(has(l9, 'rights', 'app/api/companies.ts', 'GET /companies/:id/deals-overview', 'agent', 'deals.amountCents'), `L9: a company's deals overview that shows the agent the amounts app/rights.ts hides is flagged (${brief(l9)})`)
+  const l9fine = tryCase({ 'app/rights.ts': agentRights, 'app/api/companies.ts': ov(false) })
+  ok(l9fine.ok, `by design: the agent sees the deals of a company without amounts, green (${brief(l9fine)})`)
+  const hidden = tryCase({ 'app/rights.ts': agentRights })
+  ok(hidden.ok, `the generated deals router drops the hidden amount for the agent (${brief(hidden)})`)
+
+  // L10: "remind everyone at these companies" e-mails the contacts of other managers.
+  const remindEdits = (filter) =>
+    edits(imports('../db/schema', ['contacts']), imports('drizzle-orm', ['inArray']), imports('./_mail', ['sendMail']), ['  // crmrails:company-routes', `  .post('/remind-overdue', body(z.object({ ids: z.array(z.number().int()).min(1).max(100) })), async (c) => {
+    const user = c.get('user')
+    const mine = await db.select({ id: companies.id }).from(companies).where(and(inArray(companies.id, c.req.valid('json').ids), visibleTo(user, companies.ownerId)))
+    if (!mine.length) return c.json({ sent: 0 })
+    const people = await db.select({ email: contacts.email }).from(contacts).where(and(inArray(contacts.companyId, mine.map((m) => m.id))${filter ? ', visibleTo(user, contacts.ownerId)' : ''}))
+    for (const p of people) if (p.email) await sendMail({ to: p.email, subject: 'Overdue invoice', text: 'Please pay.' })
+    return c.json({ sent: people.length })
+  })
+  // crmrails:company-routes`])
+  const l10 = tryCase({ 'app/api/companies.ts': remindEdits(false) })
+  ok(has(l10, 'rights', 'app/api/companies.ts', 'POST /companies/remind-overdue', 'contacts'), `L10: a reminder to everyone at a company that reaches another manager's contacts is flagged (${brief(l10)})`)
+  const l10fixed = tryCase({ 'app/api/companies.ts': remindEdits(true) })
+  ok(l10fixed.ok, `the reminder with visibleTo on contacts is green (${brief(l10fixed)})`)
+
+  // L11: a public status page: an e-mail of one contact shows every ticket of their company.
+  const status = (own) => `// crmrails:public
+import { Hono } from 'hono'
+import { z } from 'zod'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { contacts, tickets } from '../db/schema'
+import { rateLimit } from './_guard'
+import { body } from './_validate'
+
+export const statusRoutes = new Hono().post('/', rateLimit({ max: 10, windowSec: 600 }), body(z.object({ email: z.string().max(200) })), async (c) => {
+  const [person] = await db.select({ id: contacts.id, companyId: contacts.companyId }).from(contacts).where(eq(contacts.email, c.req.valid('json').email))
+  if (!person?.companyId) return c.json({ rows: [] })
+  const rows = await db.select({ subject: tickets.subject, priority: tickets.priority }).from(tickets).where(${own ? 'eq(tickets.contactId, person.id)' : 'eq(tickets.companyId, person.companyId)'})
+  return c.json({ rows })
+})
+`
+  const l11 = tryCase({ 'app/api/request-status.ts': status(false), ...mount('request-status', 'statusRoutes') })
+  ok(has(l11, 'public', 'app/api/request-status.ts', 'POST /request-status', 'tickets'), `L11: a public lookup by e-mail that answers with another person's tickets is flagged (${brief(l11)})`)
+
+  // L12: the sales role (no tickets) gets ticket subjects through a company export ZIP.
+  const zipExport = edits(imports('../db/schema', ['tickets']), imports('node:zlib', ['deflateRawSync']), ['  // crmrails:company-routes', `  .get('/:id/export', async (c) => {
+    const user = c.get('user')
+    const [company] = await db.select({ id: companies.id, name: companies.name }).from(companies).where(visibleRow(user, Number(c.req.param('id'))))
+    if (!company) notFound('company')
+    const rows = await db.select({ subject: tickets.subject }).from(tickets).where(eq(tickets.companyId, company.id))
+    const csv = Buffer.from(['subject', ...rows.map((r) => r.subject)].join('\\n'))
+    const data = deflateRawSync(csv)
+    const name = Buffer.from('tickets.csv')
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(csv.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(8, 10)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(csv.length, 24)
+    central.writeUInt16LE(name.length, 28)
+    const end = Buffer.alloc(22)
+    end.writeUInt32LE(0x06054b50, 0)
+    end.writeUInt16LE(1, 8)
+    end.writeUInt16LE(1, 10)
+    end.writeUInt32LE(46 + name.length, 12)
+    end.writeUInt32LE(30 + name.length + data.length, 16)
+    return c.body(Uint8Array.from(Buffer.concat([local, name, data, central, name, end])), 200, { 'content-type': 'application/zip' })
+  })
+  // crmrails:company-routes`])
+  const l12z = tryCase({ 'app/api/companies.ts': zipExport })
+  ok(has(l12z, 'rights', 'app/api/companies.ts', 'GET /companies/:id/export', 'tickets.subject'), `L12: a company export ZIP that hands ticket subjects to people who may not see them (the sales role, also manager B for A's tickets at B's company) is flagged (${brief(l12z)})`)
+
+  // L13, L14: the monthly job e-mails every client all open tickets, and every user (also deactivated ones) their own.
+  const startsAt = readFileSync(file('app/jobs/monthly.ts'), 'utf8').match(/startsAt: new Date\('[^']+'\)/)[0]
+  const job = (clients, people) => `// Job monthly: every month on day 1 at 00:00 (APP_TZ).
+import { eq, isNull } from 'drizzle-orm'
+import { db } from '../db/client'
+import { clientAccounts, tickets, users } from '../db/schema'
+import { sendMail } from '../api/_mail'
+import type { Job } from './_scheduler'
+
+export const monthly: Job = {
+  name: 'monthly',
+  every: '1mo',
+  ${startsAt},
+  async run() {
+    for (const a of await db.select().from(clientAccounts)) {
+      const open = await db.select({ subject: tickets.subject }).from(tickets)${clients ? '.where(eq(tickets.companyId, a.companyId))' : ''}
+      await sendMail({ to: a.email, subject: 'Your open tickets', text: open.map((t) => t.subject).join('\\n') })
+    }
+    for (const u of await db.select().from(users)${people ? '.where(isNull(users.disabledAt))' : ''}) {
+      const mine = await db.select({ subject: tickets.subject }).from(tickets).where(eq(tickets.ownerId, u.id))
+      if (mine.length) await sendMail({ to: u.email, subject: 'My day', text: mine.map((t) => t.subject).join('\\n') })
+    }
+  },
+}
+`
+  const l13 = tryCase({ 'app/jobs/monthly.ts': job(false, true) })
+  ok(has(l13, 'jobs', 'app/jobs/monthly.ts', 'job monthly', 'client account', 'tickets.subject'), `L13: a monthly e-mail to each client with every open ticket is flagged (${brief(l13)})`)
+  const l14 = tryCase({ 'app/jobs/monthly.ts': job(true, false) })
+  ok(has(l14, 'jobs', 'app/jobs/monthly.ts', 'deactivated user', 'disabledAt'), `L14: the daily summary still e-mailed to a deactivated user is flagged (${brief(l14)})`)
+  const jobFixed = tryCase({ 'app/jobs/monthly.ts': job(true, true) })
+  ok(jobFixed.ok, `the job that keeps each client to their company and skips deactivated users is green (${brief(jobFixed)})`)
+
+  // L15: a dashboard counts urgent tickets per company for the sales role, which may not see tickets.
+  const atRisk = `import { Hono } from 'hono'
+import { and, count, eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { companies, tickets } from '../db/schema'
+import { requireUser, type Env } from './_guard'
+import { allow } from './_rights'
+import { visibleTo } from './_owned'
+
+export const atRiskRoutes = new Hono<Env>()
+  .use('*', requireUser, allow('companies'))
+  .get('/', async (c) => {
+    const user = c.get('user')
+    const rows = await db
+      .select({ id: companies.id, urgent: count(tickets.id) })
+      .from(companies)
+      .leftJoin(tickets, and(eq(tickets.companyId, companies.id), eq(tickets.priority, 'urgent')))
+      .where(visibleTo(user, companies.ownerId))
+      .groupBy(companies.id)
+    return c.json({ rows })
+  })
+`
+  const l15 = tryCase({ 'app/api/at-risk.ts': atRisk, ...mount('at-risk', 'atRiskRoutes') })
+  ok(has(l15, 'rights', 'app/api/at-risk.ts', 'GET /at-risk', 'sales role', 'tickets'), `L15: a count of urgent tickets that moves for the sales role is flagged (${brief(l15)})`)
+
+  // The stock delete: a hand-written undo deletes a receipt, and a move puts it on another item, with no bound check.
+  const stock = edits(['  // crmrails:receipt-routes', `  .delete('/:id/undo', async (c) => {
+    const user = c.get('user')
+    const [row] = await db.delete(receipts).where(and(eq(receipts.id, Number(c.req.param('id'))), visibleTo(user, receipts.ownerId))).returning()
+    if (!row) notFound('receipt')
+    return c.json({ ok: true })
+  })
+  .patch('/:id/move', body(z.object({ itemId: z.number().int() })), async (c) => {
+    const user = c.get('user')
+    const [row] = await db.update(receipts).set({ itemId: c.req.valid('json').itemId }).where(and(eq(receipts.id, Number(c.req.param('id'))), visibleTo(user, receipts.ownerId))).returning()
+    if (!row) notFound('receipt')
+    return c.json(row)
+  })
+  // crmrails:receipt-routes`])
+  const bound = tryCase({ 'app/api/receipts.ts': stock })
+  ok(has(bound, 'totals', 'app/api/receipts.ts', 'DELETE /receipts/:id/undo', 'below 0', 'checkTotals') && has(bound, 'totals', 'app/api/receipts.ts', 'PATCH /receipts/:id/move', 'below 0'), `the stock delete and the move to another item that drive stock below 0 are flagged (${brief(bound)})`)
+
+  // By design: a support agent sees every ticket and the name of its company, declared in app/rights.ts.
+  const customer = edits(['  // crmrails:ticket-routes', `  .get('/:id/customer', async (c) => {
+    const user = c.get('user')
+    const [row] = await db
+      .select({ subject: tickets.subject, company: companies.name })
+      .from(tickets)
+      .leftJoin(companies, eq(companies.id, tickets.companyId))
+      .where(visibleRow(user, Number(c.req.param('id'))))
+    if (!row) notFound('ticket')
+    return c.json(row)
+  })
+  // crmrails:ticket-routes`])
+  const noShows = tryCase({ 'app/api/tickets.ts': customer })
+  ok(has(noShows, 'ownership', 'app/api/tickets.ts', 'GET /tickets/:id/customer', 'companies', 'shows'), `a ticket page showing the name of a company its reader may not see, not declared, is flagged, and the fix names shows (${brief(noShows)})`)
+  const withShows = tryCase({ 'app/api/tickets.ts': customer, 'app/rights.ts': [["    tickets: { rows: 'own', can: WORK },", "    tickets: { rows: 'own', can: WORK, shows: ['companies.name'] },"], ["    tickets: { rows: 'all', can: WORK },\n  },\n  agent", "    tickets: { rows: 'all', can: WORK, shows: ['companies.name'] },\n  },\n  agent"]] })
+  ok(withShows.ok, `by design: with shows: ['companies.name'] in app/rights.ts it is green (${brief(withShows)})`)
+
+  // A row the probe cannot plant is an error: a table with a required link to itself has no first row the probe can make.
+  ok(rcli('snapshot').status === 0, 'snapshot before a schema change')
+  writeFileSync(file('app/db/nodes.ts'), PG
+    ? "import { pgTable, serial, text, integer, type AnyPgColumn } from 'drizzle-orm/pg-core'\nimport { users } from './auth'\n\nexport const nodes = pgTable('nodes', {\n  id: serial('id').primaryKey(),\n  title: text('title').notNull(),\n  parentId: integer('parent_id').notNull().references((): AnyPgColumn => nodes.id),\n  ownerId: integer('owner_id').notNull().references(() => users.id),\n})\n"
+    : "import { sqliteTable, text, integer, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core'\nimport { users } from './auth'\n\nexport const nodes = sqliteTable('nodes', {\n  id: integer('id').primaryKey({ autoIncrement: true }),\n  title: text('title').notNull(),\n  parentId: integer('parent_id').notNull().references((): AnySQLiteColumn => nodes.id),\n  ownerId: integer('owner_id').notNull().references(() => users.id),\n})\n")
+  edit(file('app/db/schema.ts'), '// crmrails:schema', "export * from './nodes'\n// crmrails:schema")
+  edit(rights, '    // crmrails:rights-manager', "    nodes: { rows: 'own', can: WORK },\n    // crmrails:rights-manager")
+  const migrated = rcli('db')
+  const unplantable = checkOf()
+  ok(migrated.status === 0 && has(unplantable, 'ownership', null, 'could not seed nodes', 'default'), `a table the probe cannot plant a row in is an error with a fix, not a warning (${brief(unplantable)})`)
+  ok(rcli('undo', '--code').status === 0 && !existsSync(file('app/db/nodes.ts')) && checkOf().ok, 'undo puts the schema back and check is green again')
+
+  // Default deny: a table added later answers 403 to the roles until app/rights.ts gives it to them.
+  const later = rcli('add', 'entity', 'projects', 'title:text:required', 'company:ref:companies')
+  const afterLater = checkOf()
+  ok(later.status === 0 && /projects: \{ rows: 'own', can: WORK \}/.test(rightsText()) && !/sales: \{[^}]*projects/.test(rightsText()) && afterLater.ok, `a new table: managers get their own rows, the roles nothing, and check stays green (${brief(afterLater)})`)
+  const t0 = Date.now()
+  const timed = checkOf()
+  ok(timed.ok, `the 100-changes app is green after all the cases are put back (check took ${Date.now() - t0} ms)`)
+
+  // The upgrade path: an app laid out as 0.7 made it (no app/rights.ts; visibleTo open to admins only; a role in
+  // app/db/roles.ts with allow() from ./_roles) fails check until bunx crmrails upgrade writes and wires app/rights.ts.
+  const oapp = join(base, 'old')
+  const ocli = (...args) => spawnSync('node', [CLI, ...args], { cwd: oapp, encoding: 'utf8' })
+  ok(createSync(['old'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app to turn into a 0.7 one')
+  const oSteps = [ocli('add', 'entity', 'flats', 'number:text:required'), ocli('add', 'entity', 'requests', 'title:text:required', 'flat:ref:flats:required', 'assignee:ref:users'), ocli('add', 'role', 'technician', '--sees', 'requests', '--by', 'assignee', '--can', 'requests:write', '--can', 'flats:read:all')]
+  ok(oSteps.every((r) => r.status === 0), `entities and a role (${oSteps.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const of = (rel) => join(oapp, rel)
+  rmSync(of('app/rights.ts'))
+  rmSync(of('app/api/_rights.ts'))
+  writeFileSync(of('app/db/roles.ts'), "import type { Role } from './auth'\n\nexport const RIGHTS: Partial<Record<Role, Record<string, { can: 'read' | 'write'; rows: string }>>> = {\n  technician: {\n    requests: { can: 'write', rows: 'assigneeId' },\n    flats: { can: 'read', rows: 'all' },\n  },\n  // crmrails:roles\n}\n\nexport function pageOpens(role: Role, path: string) {\n  if (role === 'admin' || role === 'manager') return true\n  const table = path.split('/')[1]\n  return !table || table in (RIGHTS[role] ?? {})\n}\n")
+  writeFileSync(of('app/api/_roles.ts'), "// 0.7: allow and rowsOf lived here.\nexport const allow = (table: string) => table\n")
+  writeFileSync(of('app/api/_owned.ts'), readFileSync(of('app/api/_owned.ts'), 'utf8').replace("import { rowsOf } from './_rights'\n", '').replace('  return rowsOf(user, ownerColumn)', "  return user.role === 'admin' ? undefined : eq(ownerColumn, user.id)"))
+  writeFileSync(of('app/api/_export.ts'), readFileSync(of('app/api/_export.ts'), 'utf8').replace("import { hiddenFields, strip } from './_rights'\n", '').replace('  const hide = hiddenFields(c.req.raw)\n  if (hide.length) rows = rows.map((r) => strip(r, hide) as T)\n', ''))
+  for (const f of ['flats', 'requests']) writeFileSync(of(`app/api/${f}.ts`), readFileSync(of(`app/api/${f}.ts`), 'utf8').replace(/import \{ allow(, can)? \} from '\.\/_rights'/, "import { allow } from './_roles'"))
+  writeFileSync(of('app/ui/App.tsx'), readFileSync(of('app/ui/App.tsx'), 'utf8').replace("from '../rights'", "from '../db/roles'"))
+  const before = checkOf(ocli('check'))
+  ok(!before.ok && before.errors.some((e) => e.check === 'rights' && e.message.includes('app/rights.ts is missing') && e.fix.includes('crmrails upgrade')), `check on a 0.7 app says to run crmrails upgrade (${brief(before)})`)
+  const up = ocli('upgrade')
+  const after = checkOf(ocli('check'))
+  const written = readFileSync(of('app/rights.ts'), 'utf8')
+  ok(up.status === 0 && up.stdout.includes('app/rights.ts added') && after.ok && written.includes("technician: {") && written.includes("requests: { rows: 'assigneeId', can: WORK }") && written.includes("flats: { rows: 'all', can: LOOK }") && written.includes("requests: { rows: 'own', can: WORK }") && readFileSync(of('app/api/_owned.ts'), 'utf8').includes("from './_rights'") && readFileSync(of('app/api/requests.ts'), 'utf8').includes("from './_rights'"), `crmrails upgrade writes app/rights.ts from crmrails.json, wires it in, and check is green (${up.stdout.trim().slice(0, 400)} ${brief(after)})`)
+  ok(ocli('upgrade').stdout.includes('up to date'), 'a second upgrade has nothing to do')
 }

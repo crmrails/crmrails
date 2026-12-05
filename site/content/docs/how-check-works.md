@@ -41,6 +41,28 @@ We removed the owner filter from one line of a generated `app/api/clients.ts` (a
 
 Without `--pretty` the same is one line of JSON: `{"ok":false,"errors":[{"check":"ownership","file":"app/api/clients.ts","line":76,"message":"…","fix":"…"}, …]}`. With the line restored, `check` is `"ok":true` again. More real failures: [Troubleshooting](https://crmrails.com/docs/troubleshooting).
 
+## Rights: one table, every role against every route {#rights}
+
+Since 0.8 (unreleased) who may do what is one file per app, `app/rights.ts`: for each role and each kind of outside account, per table, which rows (`own`, `all`, `none`, a link to users such as `assigneeId`, or a rule you write), which actions (`read`, `create`, `update`, `delete`, `export`, `reassign`), which columns are hidden, and which columns of linked tables the role sees by design (`shows`). The generators write it; `visibleTo` and `allow('<table>')` on every generated router read it. A role or table it does not list gets nothing.
+
+`check` then calls every staff route as a person of each role (managers included) and holds the answers to that table:
+
+- every planted row's text has a tag of its own (`crmrails-canary-deals.title-t12`), so a marker anywhere in an answer names the row and the column, and the table says whether the person may see it; PDFs are inflated, ZIP and `.xlsx` files unpacked before the search; hidden number columns get numbers of their own;
+- every staff GET route without an id is compared before and after manager A adds rows the person may not see: a count that moves is a leak;
+- a route that sets `ownerId` (a handover, a transfer, a bulk owner change) must move the rows that belong to the moved ones, found in the code and by running it on planted rows; `OWNER_STAYS` lists tables that stay;
+- totals with `--min`/`--max` are tried with deletes and edits of their rows by every route that takes an id;
+- jobs and reminders run on planted rows, a deactivated user among the owners, and each message is read against the rights of its recipient;
+- public routes are given one row's e-mail, phone or number and must answer about that row only.
+
+The self-test makes again the 15 leaks that an independent audit found after 100 changes by Claude Haiku to a 0.6.0 CRM (check had reported none), plus a stock delete that went below zero; each now fails check. One of them, a count of urgent tickets per company that the sales role may not see (`check --pretty`, a real run):
+
+```text
+✗ [rights] app/api/at-risk.ts:11 GET /at-risk changed for the sales role when manager A added rows to tickets: it counts rows that role may not see (app/rights.ts gives it nothing on tickets)
+    fix: filter the query that reads tickets with visibleTo(c.get('user'), tickets.ownerId) from ./_owned (it follows app/rights.ts), or answer 403 unless can(user, 'tickets', 'read') from ./_rights
+```
+
+What this does not prove: that `app/rights.ts` says what the owner meant (check holds the code to the table, not the table to the owner); the probe's people own nothing and are assigned nothing; a lookup by a parameter name the route does not read is not tried. Apps made before it: `bunx crmrails upgrade` writes `app/rights.ts` from `crmrails.json`. Recipe: `crmrails help rights`.
+
 ## Payments: the rules check enforces {#payments}
 
 In an app with `add payments`, `check` swaps the active provider (Stripe, manual or one you wrote) for a fake one, so nothing reaches the network, and calls every payment route. It fails when:

@@ -1,12 +1,12 @@
 ---
 title: Upgrading crmrails: what changes in an existing app
-description: Upgrading crmrails changes the CLI, generators and check, not your generated code. From 0.3.0 up to 0.6.0, and how to read Changed notes.
+description: Upgrading crmrails changes the CLI, generators and check, and in 0.8 wires in app/rights.ts. From 0.3.0 up to 0.8.0, and how to read Changed notes.
 h1: Upgrading
 order: 12
 llms: what an upgrade changes and how to read **Changed:** notes
 ---
 
-This page is for anyone with an app made by an earlier crmrails version who wants to move to {{version}}. The short version: generated code is copied into your app and belongs to it, so upgrading changes the tools, not the code already written.
+This page is for anyone with an app made by an earlier crmrails version who wants to move to {{version}}. The short version: generated code is copied into your app and belongs to it, so upgrading changes the tools, not the code already written, except where a release says so: 0.8.0 adds `app/rights.ts` and wires it into the generated access code (`bunx crmrails upgrade`).
 
 {{readme: Upgrades and maintenance}}
 
@@ -92,6 +92,22 @@ The 0.6.0 section of the changelog has **no Changed: lines**. What to expect in 
 - **A stricter check.** A new guard (`check: "docker"`) checks the Dockerfile, `.dockerignore` and `fly.toml`, and `check` now probes joins: a staff GET route that shows manager A's fields through a row linked to manager B fails, as a `leftJoin` without `visibleTo` did not before. A hand-written route that passed 0.5.0 can fail now: that is a real leak, fix it like any error.
 - **Apps made with the frozen CRM pack** (`--with crm`) keep their copy of the pack, whose contacts list, export and card and deals list joined companies and contacts without the owner filter. Add `visibleTo(c.get('user'), companies.ownerId)` to those joins by hand, or let `check` point at them.
 - **Optional:** `bunx crmrails ship fly` (Fly.io, no server of your own), `ship init --provider hetzner|digitalocean`, and off-server backups with the `BACKUP_S3_*` lines in `.env.production`. These were tested against fakes, not yet against the real services. Recipe: `bunx crmrails help deploy`; [Deploy](https://crmrails.com/docs/deploy).
+
+## From 0.6.0 or 0.7.0 to 0.8.0 (unreleased)
+
+```bash
+bunx crmrails upgrade        # writes app/rights.ts and wires it in; every add does it too
+bunx crmrails check
+bunx crmrails try
+```
+
+The 0.8.0 section of the changelog has a **Changed:** line: `visibleTo` and the generated routers now read `app/rights.ts`, and a role or table it does not list gets nothing (before, `visibleTo` gave a manager their own rows and anyone else every row a hand-edited `_owned.ts` let through). What `upgrade` does in an app made before:
+
+- writes `app/rights.ts` from `crmrails.json`: admins every table, managers their own rows of each owned entity and every row of each shared one (add only for a ledger), the activity log, payments and saved views when the app has them, each role of `add role` (from `app/db/roles.ts`) and each kind of `add accounts`;
+- copies `app/api/_rights.ts` (`allow`, `can`, `rowsOf`, `ROW_RULES`), makes `visibleTo` in `app/api/_owned.ts` return `rowsOf(user, ownerColumn)` when the function is still the generated one, puts `allow('<table>')` on every generated table router, and makes a generated bulk owner change ask `can(user, '<table>', 'reassign')`;
+- leaves `app/db/roles.ts` and `app/api/_roles.ts` as one-line re-exports of the new files, so old imports keep working.
+
+When `_owned.ts` or a router was edited by hand, `upgrade` says what to change and changes nothing there. Then `check`: a role added to `ROLES` by hand without a line in `app/rights.ts` is now an error, and so are the leaks the new probes find (see [How check works](https://crmrails.com/docs/how-check-works#rights)). Each is a real gap: decide the right with the user, write it in `app/rights.ts`, then fix the code.
 
 ## Older versions
 

@@ -558,7 +558,10 @@ export async function check({ pretty = false } = {}) {
       const parts = [`${p.routes} routes in ${p.files} files called`]
       parts.push(p.seeded.length ? `managers kept apart on ${p.seeded.join(', ')}` : 'no tables with an owner, so no manager-vs-manager read test')
       if (p.creatorEdit?.length) parts.push(`only the creator edits ${p.creatorEdit.join(', ')}`)
-      if (p.roles?.length) parts.push(`roles ${p.roles.join(', ')} held to app/db/roles.ts`)
+      if (p.roles?.length) parts.push(`roles ${p.roles.join(', ')} held to app/rights.ts on every staff route (rows, hidden fields, files, PDFs, ZIPs, counts, messages)`)
+      if (p.bounds?.length) parts.push(`bounds of ${p.bounds.join(', ')} tried with deletes and edits of their rows`)
+      if (p.owners?.length) parts.push(`owner changes run: ${p.owners.join(', ')}`)
+      if (p.jobs?.length) parts.push(`jobs and reminders run on planted rows, every message read: ${p.jobs.join(', ')}`)
       if (p.accounts?.length) parts.push(`${p.accounts.join(', ')} accounts kept apart from each other and from staff`)
       if (p.classes?.length) parts.push(`${p.classes.join(', ')}: teachers kept to their own classes, visitors shown no people`)
       if (p.shared?.length) parts.push(`visitors kept out of ${p.shared.join(', ')}`)
