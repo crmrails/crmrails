@@ -7,6 +7,7 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { TEMPLATE_DIR } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -65,8 +66,16 @@ const PER_CHANNEL = {
 }
 
 /** Russian texts of the notification pages and messages. */
-const RU = {
+export const RU = {
   'Where to notify me': 'Куда присылать уведомления',
+  'connect Telegram first': 'Сначала подключите Telegram',
+  'confirm your phone number first': 'Сначала подтвердите номер телефона',
+  'this app does not send by Telegram': 'Это приложение не отправляет через Telegram',
+  'Telegram is not set up on the server yet (TELEGRAM_BOT_USERNAME)': 'Telegram ещё не настроен на сервере (TELEGRAM_BOT_USERNAME)',
+  'this app does not send SMS': 'Это приложение не отправляет SMS',
+  'write the number with the country code, e.g. +49 170 1234567': 'Укажите номер с кодом страны, например +49 170 1234567',
+  'too many codes today; try again tomorrow': 'Сегодня слишком много кодов; попробуйте завтра',
+  'ask for a new code': 'Запросите новый код',
   'E-mail goes to {email}. Pick another channel for each kind; when it does not work, e-mail is used.': 'Письма уходят на {email}. Для каждого вида можно выбрать другой канал; если он не сработает, придёт письмо.',
   'What goes where': 'Что куда',
   About: 'О чём',
@@ -98,7 +107,7 @@ const RU = {
   'Every e-mail, Telegram message and SMS the app sent.': 'Все письма, сообщения Telegram и SMS, которые отправило приложение.',
   'Nothing sent yet': 'Пока ничего не отправлено',
   When: 'Когда',
-  To: 'Кому',
+  Recipient: 'Кому',
   Subject: 'Тема',
   Error: 'Ошибка',
   'Send again': 'Отправить снова',
@@ -299,10 +308,7 @@ export async function addNotifications(argv, { root = findRoot() } = {}) {
     for (const ins of PER_CHANNEL[c].wire) insertAtMarker(root, ins)
     if (existsSync(env) && !readFileSync(env, 'utf8').includes(PER_CHANNEL[c].env[1])) appendFileSync(env, ['', ...PER_CHANNEL[c].env, ''].join('\n'))
   }
-  if (config.lang === 'ru') {
-    const known = localeKeys(root)
-    for (const [en, ru] of Object.entries(RU)) if (!known.has(en)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(en)}: ${lit(ru)},` })
-  }
+  addTexts(root, { known: RU })
   const fresh = loadConfig(root)
   const channels = NOTIFY_CHANNELS.filter((c) => have.includes(c) || adding.includes(c))
   fresh.notifications = { channels }

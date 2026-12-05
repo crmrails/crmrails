@@ -9,6 +9,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig, copyDir } from '../lib/project.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { TEMPLATE_DIR } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -35,8 +36,9 @@ const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 const words = (s) => snake(s).replace(/_/g, ' ')
 
 /** Russian texts of the payment pages; the rest of the app's dictionary comes from add entity and add accounts. */
-const RU = {
+export const RU = {
   Payments: 'Платежи',
+  'webhook not verified': 'Вебхук не прошёл проверку',
   Payment: 'Платёж',
   'No payments yet': 'Платежей пока нет',
   For: 'За что',
@@ -640,10 +642,7 @@ export async function addPayments(argv, { root = findRoot() } = {}) {
   writeFileSync(join(root, test), testText(o, e, amount, pkg))
   written.push(test)
 
-  if (config.lang === 'ru') {
-    const have = localeKeys(root)
-    for (const [en, ru] of Object.entries(RU)) if (!have.has(en)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(en)}: ${lit(ru)},` })
-  }
+  addTexts(root, { known: RU })
   const fresh = loadConfig(root)
   fresh.payments = {
     ...(fresh.payments ?? {}),

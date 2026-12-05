@@ -15,6 +15,7 @@ import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { an, ensureActivity, findTable, lit, localeKeys, singularOf, tr, validPlural } from './entity.mjs'
 import { addAllow } from './role.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { daysHelperFile, daysPublicApi, daysPublicPage, daysSchedulePage, daysStaffApi, daysTestFile, daysVisitPage, DAYS_RU } from './booking-days.mjs'
 
 const USAGE = `usage: crmrails add booking <plural> --resource <table> [--service <table>] [--slot 30] [--hours 09:00-18:00] [--days mon-fri] [--path book] [--title <label>]
@@ -238,7 +239,7 @@ export async function addBooking(argv, { root = findRoot(), snapshot = true, mig
   if (existsSync(envExample) && !readFileSync(envExample, 'utf8').includes('APP_TZ')) {
     writeFileSync(envExample, readFileSync(envExample, 'utf8').trimEnd() + `\n\n# Time zone of the business (bookings: opening hours, the dates visitors pick); UTC when unset\n# APP_TZ=Europe/Moscow\n`)
   }
-  if (config.lang === 'ru') addRussian(root, N, title)
+  addBookingTexts(root, N, title, opts.title != null)
 
   const fresh = loadConfig(root)
   const record = { resource: R.table, ...(S ? { service: S.table } : {}), path, api: `/${path}`, ...(opts.multiDay ? { multiDay: true } : { slot: opts.slot }), ...(cap ? { capacity: cap.n ?? `${cap.table}.${cap.key}` } : {}), ...(userKey ? { userField: userKey } : {}) }
@@ -581,7 +582,7 @@ export async function byLink(token: string) {
 /** The confirmation with the private link, by notify() (e-mail, or the channel the client chose); nothing without an address. */
 export async function sendConfirmation(row: { clientEmail: string | null; startsAt: Date; endsAt: Date }, link: string) {
   if (!row.clientEmail) return
-  const when = ${N.days ? `\`\${localDate(row.startsAt)} – \${addDays(localDate(row.endsAt), -1)}\`` : `\`\${localDate(row.startsAt)} \${localTime(row.startsAt)}\``}
+  const when = ${N.days ? `\`\${shownDay(localDate(row.startsAt))} – \${shownDay(addDays(localDate(row.endsAt), -1))}\`` : `\`\${shownDay(localDate(row.startsAt))} \${localTime(row.startsAt)}\``}
   const subject = t('Your booking: {when}', { when })
   await notify(row.clientEmail, { kind: 'booking', subject, text: [subject, t('To cancel or move it, open this link: {link}', { link })].join('\\n\\n') })
 }
@@ -632,7 +633,7 @@ import { and, asc, eq, gt, gte, lt, lte, ne } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { db } from '../db/client'
 import { ${[B, H, OFF, R.table, ...(S ? [S.table, LINK] : [])].join(', ')} } from '../db/schema'
-import { t } from '../i18n'
+import { shownDay, t } from '../i18n'
 import type { SessionUser } from './_guard'
 import { notify } from './_notify'
 import { notFound } from './_owned'
@@ -1885,7 +1886,7 @@ test('a bot that fills the hidden field gets ok and books nothing; one address i
 
 // ---------------------------------------------------------------------------- Russian texts
 
-const RU = {
+export const RU = {
   'Book this time': 'Записать на это время',
   'Previous day': 'Предыдущий день',
   'Next day': 'Следующий день',
@@ -1942,13 +1943,8 @@ const RU = {
   booked: 'записан',
 }
 
-function addRussian(root, N, title) {
-  const have = localeKeys(root)
-  // Texts of this booking without a ready translation get a TODO, like add entity does.
-  const add = { ...Object.fromEntries([pascal(words(N.B)), title, words(N.b), words(N.R.singular), N.R.title, ...(N.S ? [N.S.title, words(N.S.singular)] : [])].map((en) => [en, null])), ...RU, ...(N.days ? DAYS_RU : {}) }
-  for (const [en, ru] of Object.entries(add)) {
-    if (have.has(en) || /[^\x00-\x7f]/.test(en)) continue
-    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: ru ? `${lit(en)}: ${lit(ru)},` : `${lit(en)}: ${lit(en)}, // TODO translate` })
-    have.add(en)
-  }
+/** The texts of this booking in the app's language; names made from the tables get a TODO, like add entity does. */
+function addBookingTexts(root, N, title, given) {
+  const names = [pascal(words(N.B)), words(N.b), words(N.R.singular), N.R.title, ...(N.S ? [N.S.title, words(N.S.singular)] : [])]
+  addTexts(root, { known: { ...RU, ...(N.days ? DAYS_RU : {}) }, own: given ? [title] : [], names: given ? names : [title, ...names] })
 }

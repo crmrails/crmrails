@@ -23,7 +23,7 @@ export const steps = [
   ['form', 'contacts', 'name', 'email', 'phone', 'notes', '--path', 'contact-us', '--title', 'Contact us', '--also', 'deals'],
 ]
 
-/** Russian texts for what the generators leave as // TODO translate in a --lang ru app. */
+/** Russian texts for what the generators leave as // TODO translate in a --lang ru app (other languages: src/locales). */
 export const ru = {
   Companies: 'Компании',
   Website: 'Сайт',

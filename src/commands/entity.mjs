@@ -11,7 +11,8 @@ import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
-import { ensureKitParts, ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { ensureKitParts, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { addTexts, appLang, localeKeys, lit as quoted, localeFile, todoLine, written } from '../lib/i18n.mjs'
 
 const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--kind in,out] [--signed a,b]] [--external]
                                     [--kanban] [--flow a:b,c/b:c] [--owner-from <field>|creator] [--assign] [--calendar <date field>] [--singular <name>] [--title <label>] [--singular-title <label>]
@@ -1995,7 +1996,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     upgraded.push(...ensureTemplateFiles(root, ['app/api/_report.ts', 'app/api/_dates.ts']))
     if (ensureWhenOptions(root)) upgraded.push('app/ui/kit.tsx (whenOptions)')
   }
-  ensureRussian(root, ['ID', 'CSV', 'Excel', 'Chart', 'Table', 'Owner', 'Assignee', 'Me', ...DATE_FILTER_TEXTS])
+  addTexts(root, { known: ['ID', 'CSV', 'Excel', 'Chart', 'Table', 'Owner', 'Assignee', 'Me', ...DATE_FILTER_TEXTS] })
   const files = {
     [`app/db/${plural}.ts`]: dbFile(e),
     [`app/api/${plural}.ts`]: apiFile(e),
@@ -2024,7 +2025,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     tabs.push(`/#/${L.url}/:id`)
   }
   for (const ins of inserts) insertAtMarker(root, ins)
-  const todo = config.lang === 'ru' ? addTranslationStubs(root, e) : []
+  const todo = addTranslationStubs(root, e, opts)
 
   // What crmrails add form (and the next add entity) need to know about this entity.
   const fresh = loadConfig(root)
@@ -2059,7 +2060,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     await addCalendar([`${plural}.${opts.calendar}`], { root, snapshot: false, migrate: false, quiet: true, report: out })
   }
   if (snap) out.push(`snapshot: ${snap}`)
-  if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
+  if (todo.length) out.push(todoLine(root, todo))
   if (migrate) {
     if (hasBun() && existsSync(join(root, 'node_modules', '.bin', 'drizzle-kit'))) out.push(`migration: ${generateMigration(root).message}`)
     else out.push('next: bunx crmrails db')
@@ -2122,42 +2123,34 @@ const LIST_TEXTS = ['ID', 'CSV', 'Excel', 'Search', 'All', '{field} from', '{fie
 /** Texts of file fields (kit FileField, the upload routes), in template/base/app/locales/ru.ts. */
 const FILE_TEXTS = ['Remove', 'file', 'file not found', 'send one file in the form field "file"', 'no more than 20 files here']
 
-/** Keys of every app/locales/ru*.ts dictionary. */
-export function localeKeys(root) {
-  const dir = join(root, 'app', 'locales')
-  const keys = new Set()
-  for (const f of listFiles(dir).filter((f) => /^ru(\.[\w-]+)?\.ts$/.test(f))) {
-    for (const m of readFileSync(join(dir, f), 'utf8').matchAll(/^\s*(['"])((?:\\.|(?!\1).)*)\1\s*:/gm)) keys.add(m[2].replace(/\\(.)/g, '$1'))
-  }
-  return keys
-}
+export { localeKeys }
 
-/** In a Russian app: English texts the pages show, added to app/locales/ru.ts with a TODO, unless translated already. */
-export function addTranslationStubs(root, e) {
-  const english = []
-  const ascii = (s) => !/[^\x00-\x7f]/.test(s)
-  if (ascii(e.title)) english.push(e.title)
-  if (ascii(e.singularTitle)) english.push(e.singularTitle)
+/**
+ * In an app not in English: the texts the pages show into app/locales/<lang>.ts. Names made from the table and fields get
+ * // TODO translate; --title and label= are taken as written in the app's language (in a Russian app, as before: a Latin
+ * title gets a TODO, a label is left to t()). Returns the TODO texts.
+ */
+export function addTranslationStubs(root, e, opts = {}) {
+  const lang = appLang(root)
+  if (lang === 'en') return []
+  const names = []
+  const own = []
+  ;(opts.title ? own : names).push(e.title)
+  ;(opts.singularTitle || opts.title ? own : names).push(e.singularTitle)
   for (const f of e.fields) {
-    if (!f.label) english.push(labelOf(f))
-    if (isChoice(f)) english.push(...f.values)
+    if (!f.label) names.push(labelOf(f))
+    else if (lang !== 'ru') own.push(f.label)
+    if (isChoice(f)) names.push(...f.values)
   }
-  if (e.parent && ascii(e.parent.title)) english.push(e.parent.title)
+  if (e.parent) names.push(e.parent.title)
   // The list page and its server messages; apps made before they existed have no entry yet.
-  english.push(...LIST_TEXTS)
-  if (e.fields.some(isFile)) english.push(...FILE_TEXTS)
-  const have = localeKeys(root)
-  const added = []
+  const known = [...LIST_TEXTS, ...(e.fields.some(isFile) ? FILE_TEXTS : [])]
   // Server messages name the record in English ("car not found"); the browser translates the name.
   const name = words(e.singular)
-  if (!have.has(name)) {
-    if (ascii(e.singularTitle)) english.push(name)
-    else insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(name)}: ${lit(e.singularTitle.toLowerCase())},` })
+  if (!localeKeys(root).has(name)) {
+    const given = opts.singularTitle || opts.title
+    if (written(e.singularTitle) || (given && lang !== 'ru')) insertAtMarker(root, { file: localeFile(lang), marker: 'locales', line: `${quoted(name)}: ${quoted(e.singularTitle.toLowerCase())},` })
+    else names.push(name)
   }
-  for (const text of new Set(english)) {
-    if (have.has(text)) continue
-    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(text)}: ${lit(text)}, // TODO translate` })
-    added.push(text)
-  }
-  return added
+  return addTexts(root, { known, own, names })
 }

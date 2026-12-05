@@ -24,6 +24,7 @@ export async function add(name, { frozen = false } = {}) {
   const root = findRoot()
   if (loadConfig(root).tenants) throw new Error('frozen packs have no organizations (orgId); they cannot be added to an app made with --tenants')
   if (loadConfig(root).db === 'postgres') throw new Error('frozen packs are written for SQLite only; in a Postgres app build the same thing with generators (crmrails help)')
+  if (!['en', 'ru', undefined].includes(loadConfig(root).lang)) throw new Error('frozen packs have texts in English and Russian only; in this app build the same thing with generators (crmrails help)')
   // Frozen packs bring their own activity log; it clashes with the one the generators wrote (two exports named activities).
   if (existsSync(join(root, 'app', 'db', 'activity.ts')) && !loadConfig(root).packs.length)
     throw new Error('frozen packs go only into an app with no generated tables (they bring their own activity log, which clashes with the generated one). Build the same thing with generators instead: crmrails help')

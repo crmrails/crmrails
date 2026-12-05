@@ -339,6 +339,7 @@ const RECIPE_USE_CASES = {
   files: ['client-portal'],
   import: ['crm-from-hubspot', 'inventory'],
   jobs: ['clinic-booking', 'salon-booking', 'yoga-studio-classes', 'memberships-and-fees', 'tool-library'],
+  languages: [],
   leads: ['leads-from-website', 'crm-from-hubspot'],
   lists: ['crm-from-hubspot', 'inventory', 'internal-tool-with-roles', 'tool-library'],
   notifications: ['salon-booking', 'clinic-booking', 'client-portal'],
@@ -366,6 +367,7 @@ const RECIPE_META = {
   files: ['File uploads with access rules — crmrails recipe', 'File fields for contracts, scans and photos: types and size limits, downloads only for whoever may see the row, what check probes.'],
   import: ['Import from CSV, Excel or a SaaS API — crmrails recipe', 'Move data from a spreadsheet or a SaaS (HubSpot, Pipedrive, Zoho) with crmrails import: configs, owners, OAuth2, dry runs, undo.'],
   jobs: ['E-mail reminders and scheduled jobs — crmrails recipe', 'Reminders before a date and recurring jobs (monthly charges) run once per moment by the scheduler inside the app; e-mail providers.'],
+  languages: ['Interface languages and locales — crmrails recipe', 'An app in Spanish, German, Portuguese, French, Russian or English: --lang, crmrails lang, the dictionary, plurals, dates and money by locale.'],
   leads: ['Lead forms, website embeds, webhooks — crmrails recipe', 'Lead forms, the same form on WordPress or Webflow, webhooks from Typeform or Google Forms, UTM per lead, who gets each lead.'],
   lists: ['List filters, overdue and saved lists — crmrails recipe', 'What every list takes: search, link, status and date filters (before today, within 7 days, overdue), add view for saved lists, paging.'],
   notifications: ['Telegram and SMS notifications — crmrails recipe', 'Let staff and clients pick e-mail, Telegram or SMS per kind of message: one outbox with retries, Connect Telegram, confirmed numbers, SMS limits, STOP.'],
@@ -775,7 +777,7 @@ This site is the source of truth for crmrails; it is regenerated from the reposi
 
 ## Coming next
 
-Done in 0.7.0 (not released yet): Telegram and SMS notifications (\`add notifications\`; tested against local fakes of Telegram and Twilio only; not in \`--tenants\` apps). Next, in this order (not a promise or a date): check 2.0 (access control that survives many agent changes: default deny for new roles, every role probed against every route, owner changes, PDFs and exports, scheduled jobs and public pages) (0.8); invoices and quotes with lines and tax, and an inspector mode that hands the agent the place in the code of a clicked element (0.9); \`crmrails status\` with \`--json\`, a one-command install and an owner console, interface languages es, de, pt, fr (0.10); personal data tools and portal accounts that upload, edit and approve (0.11); data modeling, safe renames and errors visible in production (0.12); owner settings in the UI, booking deposits, e-signature and checklists (0.13); then 1.0, which adds no features but requires upgrades between versions, stable contracts, runs against real services, an outside security review and apps in real use. If the user needs a planned feature now, say it is planned and build it by hand on top of the generators. Details: [Roadmap](${ORIGIN}/roadmap).
+Done in 0.7.0 (not released yet): Telegram and SMS notifications (\`add notifications\`; tested against local fakes of Telegram and Twilio only; not in \`--tenants\` apps). Done after it, not released yet: interface languages es, de, pt, fr (\`create --lang\`, \`crmrails lang\`; one language per app, no right-to-left scripts). Next, in this order (not a promise or a date): check 2.0 (access control that survives many agent changes: default deny for new roles, every role probed against every route, owner changes, PDFs and exports, scheduled jobs and public pages) (0.8); invoices and quotes with lines and tax, and an inspector mode that hands the agent the place in the code of a clicked element (0.9); \`crmrails status\` with \`--json\`, a one-command install and an owner console (0.10); personal data tools and portal accounts that upload, edit and approve (0.11); data modeling, safe renames and errors visible in production (0.12); owner settings in the UI, booking deposits, e-signature and checklists (0.13); then 1.0, which adds no features but requires upgrades between versions, stable contracts, runs against real services, an outside security review and apps in real use. If the user needs a planned feature now, say it is planned and build it by hand on top of the generators. Details: [Roadmap](${ORIGIN}/roadmap).
 
 ${llmsBody}
 

@@ -26,7 +26,8 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureDeployFiles, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureDeployFiles, ensureI18n, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { setLang } from './commands/lang.mjs'
 import { findRoot } from './lib/project.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { codeState, convertChanged } from './lib/dialect.mjs'
@@ -36,10 +37,15 @@ import { join } from 'node:path'
 const HELP = `crmrails ${VERSION} — AI-first framework for business apps (CRM, warehouse, booking, helpdesk…)
 
 Usage:
-  crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--db postgres] [--no-install] [theme options]
+  crmrails create <dir> [--lang en|ru|es|de|pt|fr] [--locale es-MX] [--currency MXN] [--example crm] [--tenants] [--db postgres]
+                     [--no-install] [theme options]
                                      empty app: sign-in, roles, team, UI kit (--example crm: a CRM built by the generators;
                                      --db postgres: Postgres instead of SQLite, crmrails help database;
-                                     --tenants: organizations, each with its own users and data)
+                                     --tenants: organizations, each with its own users and data;
+                                     --lang: the interface language, --locale/--currency: formats, crmrails help languages)
+  crmrails lang <en|ru|es|de|pt|fr> [--locale es-MX] [--currency MXN]
+                                     change the interface language of an app: app/locales/<lang>.ts from crmrails's
+                                     translations, the app's own texts marked // TODO translate (crmrails help languages)
   crmrails theme [--name Text] [--logo <file>] [--accent <hex>] [--neutral cool|warm|neutral] [--font <Google font>|system]
                  [--radius sharp|default|round] [--density comfortable|compact] [--mode light|dark|auto]
                                      the look of every page: name and logo, an accent with readable derived shades, light and
@@ -148,6 +154,8 @@ function optionValue(name) {
   return rest[at + 1]
 }
 const lang = optionValue('--lang') ?? 'en'
+const locale = optionValue('--locale')
+const currency = optionValue('--currency')
 optionValue('--example')
 optionValue('--db')
 optionValue('--to')
@@ -159,8 +167,12 @@ const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 const CRM = { tasks: addTasks, calendar: addCalendar, views: addViews, bulk: addBulk, comments: addComments }
 
 const commands = {
-  create: () => create(args[0], { install: !flags.has('--no-install'), lang, example: optionValue('--example'), tenants: flags.has('--tenants'), db: optionValue('--db') ?? 'sqlite', theme: parseThemeArgs(rest, { strict: false }) }),
+  create: () => create(args[0], { install: !flags.has('--no-install'), lang, locale, currency, example: optionValue('--example'), tenants: flags.has('--tenants'), db: optionValue('--db') ?? 'sqlite', theme: parseThemeArgs(rest, { strict: false }) }),
   theme: () => theme(rest),
+  lang: () => {
+    upgradeTheme()
+    return setLang(args[0], { locale, currency })
+  },
   add: () => {
     upgradeTheme()
     return (
@@ -235,6 +247,8 @@ function upgradeTheme() {
   if (changed.length) console.log(`theme added to this app (crmrails ${VERSION}): ${changed.join('; ')}`)
   const deploy = ensureDeployFiles(root)
   if (deploy.length) console.log(`deploy files added to this app (crmrails ${VERSION}): ${deploy.join(', ')}`)
+  const i18n = ensureI18n(root)
+  if (i18n.length) console.log(`language settings added to this app (crmrails ${VERSION}): ${i18n.join(', ')}`)
   const notify = ensureNotify(root)
   if (notify.length) console.log(`added to this app (crmrails ${VERSION}): ${notify.join(', ')} (notify(): reminders, bookings and assignments go through it)`)
 }

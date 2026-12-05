@@ -34,7 +34,7 @@ next: cd my-app && bun run dev (http://localhost:3000, the first account is admi
 
 The empty app already has sign-in (password reset, invites by e-mail, optional two-factor), the roles admin and manager, a team page and a UI kit. `create` runs `bun install`; the first time it downloads the packages.
 
-Other starting points: `npx crmrails create my-crm --example crm` (a CRM built by eight generator commands), `--tenants` (organizations), `--lang ru` (Russian interface).
+Other starting points: `npx crmrails create my-crm --example crm` (a CRM built by eight generator commands), `--tenants` (organizations), `--lang es` (Spanish interface; also `de`, `pt`, `fr`, `ru`; `crmrails lang <code>` changes it later).
 
 ## 3. Add a table
 

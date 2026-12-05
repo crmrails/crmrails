@@ -8,7 +8,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
-import { ensureRussian } from '../lib/upgrade.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { totalIsMoney, totalRef } from '../lib/totalrows.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { an, cellOf, findTable, labelOf, lit, localeKeys, tr, used } from './entity.mjs'
@@ -263,8 +263,7 @@ export async function addCatalog(argv, { root = findRoot(), snapshot = true, qui
   insertAtMarker(root, { file: 'app/ui/pages.ts', marker: 'page-imports', line: `import { ${Page}, ${Item} } from './pages/${Page}'` })
   insertAtMarker(root, { file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/${path}', title: ${tr(title)}, component: ${Page}, public: true },` })
   insertAtMarker(root, { file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/${path}/:id', title: ${tr(title)}, component: ${Item}, public: true },` })
-  ensureRussian(root, RU)
-  if (config.lang === 'ru' && !/[А-Яа-яЁё]/.test(title) && !localeKeys(root).has(title)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(title)}: ${lit(title)}, // TODO translate` })
+  addTexts(root, { known: RU, [o.title?.trim() ? 'own' : 'names']: [title] })
   const fresh = loadConfig(root)
   fresh.catalogs = { ...(fresh.catalogs ?? {}), [T]: { path, fields: shown.map(keyOf) } }
   saveConfig(root, fresh)

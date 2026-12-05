@@ -11,8 +11,11 @@ import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { an, findTable, lit, localeKeys } from './entity.mjs'
+import { addTexts, written } from '../lib/i18n.mjs'
 
 const ROLES_DIR = join(FRAMEWORK_ROOT, 'template', 'roles')
+/** Russian for the messages of template/roles (the other languages: src/locales). */
+export const ROLES_RU = { 'your role has no access to this': 'У вашей роли нет доступа к этому', 'your role can only look at this': 'Ваша роль может только просматривать это' }
 
 const USAGE = `usage: crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]... [--title <label>]
   --can requests:write      = may read and change requests; rows: the ones the person owns
@@ -211,10 +214,9 @@ export async function addRole(argv, { root = findRoot() } = {}) {
   writeFileSync(rolesPath, rolesText.replace(marker[0], rightsBlock(opts.name, rights).map((l) => marker[1] + l).join('\n') + '\n' + marker[0]))
   const testRel = `app/test/role-${opts.name}.test.ts`
   writeFileSync(join(root, testRel), testFile(opts.name, rights, config))
-  if (config.lang === 'ru' && !localeKeys(root).has(opts.name)) {
-    const ru = opts.title && /[^\x00-\x7f]/.test(opts.title)
-    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: ru ? `${lit(opts.name)}: ${lit(opts.title)},` : `${lit(opts.name)}: ${lit(opts.title ?? opts.name)}, // TODO translate` })
-  }
+  // The role's name as people read it: --title in the app's language (Russian: only a Cyrillic one), else a TODO.
+  const titled = opts.title && (written(opts.title) || config.lang !== 'ru')
+  addTexts(root, { known: ROLES_RU, translated: { [opts.name]: titled ? opts.title : null } })
   const fresh2 = loadConfig(root)
   fresh2.roles = { ...(fresh2.roles ?? {}), [opts.name]: rights }
   saveConfig(root, fresh2)

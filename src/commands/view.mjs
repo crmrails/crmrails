@@ -8,10 +8,13 @@ import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { childLines, totalIsMoney, totalRef } from '../lib/totalrows.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { an, cellOf, labelOf, lit, localeKeys, tr, used } from './entity.mjs'
 import { ensureImport, handlerRange } from './total.mjs'
+
+export const VIEW_RU = { List: 'Список' }
 
 const USAGE = `usage: crmrails add view <plural> <name> --where '<field><op><value>' [--where ...] [--title Text]
   ops: = != < <= > >=; every --where must hold
@@ -372,13 +375,7 @@ export async function addView(argv, { root = findRoot(), snapshot = true, quiet 
     writeFileSync(join(root, rel.list), ensureImport(listText.slice(0, at) + block + listText.slice(at), themed ? ['Icon', 'link'] : ['link'], '../kit'))
     linked = true
   }
-  if (config.lang === 'ru') {
-    const have = localeKeys(root)
-    for (const text of [title, 'List']) {
-      if (have.has(text) || /[А-Яа-яЁё]/.test(text)) continue
-      insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: text === 'List' ? `'List': 'Список',` : `${lit(text)}: ${lit(text)}, // TODO translate` })
-    }
-  }
+  addTexts(root, { known: VIEW_RU, [o.title?.trim() ? 'own' : 'names']: [title] })
   const fresh = loadConfig(root)
   fresh.entities[T] = { ...fresh.entities[T], views: { ...(fresh.entities[T].views ?? {}), [name]: { where: o.where, title } } }
   saveConfig(root, fresh)

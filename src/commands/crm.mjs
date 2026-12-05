@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
-import { ensureRussian } from '../lib/upgrade.mjs'
+import { ensureTexts } from '../lib/upgrade.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
@@ -268,7 +268,7 @@ export async function addCalendar(argv, { root = findRoot(), snapshot = true, qu
     write(root, e.list, addImport(listText.slice(0, at) + block + listText.slice(at), '../kit', themed ? ['Icon', 'link'] : ['link']))
     linked = true
   }
-  ensureRussian(root, CALENDAR_RU)
+  ensureTexts(root, CALENDAR_RU)
   const fresh = loadConfig(root)
   fresh.entities[plural] = { ...fresh.entities[plural], calendar: [...new Set([...(fresh.entities[plural].calendar ?? []), f.key])] }
   saveConfig(root, fresh)
@@ -441,7 +441,7 @@ export async function addViews(argv, { root = findRoot(), snapshot = true, migra
     write(root, e.list, addImport(text, '../SavedViews', ['SavedViews']))
     done.push(e.plural)
   }
-  ensureRussian(root, VIEWS_RU)
+  ensureTexts(root, VIEWS_RU)
   const fresh = loadConfig(root)
   fresh.views = [...new Set([...(fresh.views ?? []), ...done])]
   saveConfig(root, fresh)
@@ -724,7 +724,7 @@ export async function addBulk(argv, { root = findRoot(), snapshot = true, quiet 
     write(root, test, bulkTest(e, e.owned ? followers(config, e.plural) : []))
     written.push(test)
   }
-  ensureRussian(root, BULK_RU)
+  ensureTexts(root, BULK_RU)
   const fresh = loadConfig(root)
   fresh.bulk = [...new Set([...(fresh.bulk ?? []), ...list.map((e) => e.plural)])]
   saveConfig(root, fresh)
@@ -944,7 +944,7 @@ export async function addComments(argv, { root = findRoot(), snapshot = true, mi
     write(root, test, commentsTest(e))
     written.push(`app/db/${C}.ts`, test)
   }
-  ensureRussian(root, COMMENTS_RU)
+  ensureTexts(root, COMMENTS_RU)
   const fresh = loadConfig(root)
   fresh.comments = [...new Set([...(fresh.comments ?? []), ...list.map((e) => e.plural)])]
   saveConfig(root, fresh)
@@ -1146,7 +1146,7 @@ function notifyAssignee(root, out) {
     `${pad}// The assignee hears about it (notify(): e-mail, or the channel they chose for assignments), unless they did it themselves.`,
     `${pad}if (${cond}) {`,
     `${pad}  const subject = t('A task for you: {title}', { title: row.title })`,
-    `${pad}  await notify({ userId: row.ownerId }, { kind: 'assignment', subject, text: t('{who} gave you a task: {title}, due {due}', { who: user.name, title: row.title, due: row.due.toISOString().slice(0, 16).replace('T', ' ') }), link: \`/tasks/\${row.id}\` })`,
+    `${pad}  await notify({ userId: row.ownerId }, { kind: 'assignment', subject, text: t('{who} gave you a task: {title}, due {due}', { who: user.name, title: row.title, due: new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeStyle: 'short', timeZone: process.env.APP_TZ || 'UTC' }).format(row.due) }), link: \`/tasks/\${row.id}\` })`,
     `${pad}}`,
   ]
   const created = "    await logActivity(user, 'task', row.id, 'created', String(row.title ?? '#' + row.id))\n"
@@ -1157,7 +1157,7 @@ function notifyAssignee(root, out) {
   }
   text = text.replace(created, created + send('    ', 'row.ownerId !== user.id').join('\n') + '\n')
   text = text.replace(updated, updated + send('    ', 'row.ownerId !== before.ownerId && row.ownerId !== user.id').join('\n') + '\n')
-  text = text.replace("import { t } from '../i18n'\n", "import { t } from '../i18n'\nimport { notify } from './_notify'\n")
+  text = text.replace("import { t } from '../i18n'\n", "import { LOCALE, t } from '../i18n'\nimport { notify } from './_notify'\n")
   writeFileSync(join(root, rel), text)
   out.push(`  notify the assignee of a task someone else gave them (kind 'assignment'; app/api/_notify.ts)`)
 }
@@ -1206,7 +1206,7 @@ export async function addTasks(argv, { root = findRoot(), snapshot = true, migra
     await addReminder(['tasks.due', '--before', o.remind, '--to', 'owner', '--when', 'status=open'], { root, snapshot: false, migrate: false, quiet: true })
     out.push(`  remind a reminder to the assignee ${o.remind} before the due moment of an open task, by notify() (app/jobs, crmrails help jobs)`)
   }
-  ensureRussian(root, TASKS_RU)
+  ensureTexts(root, TASKS_RU)
   const fresh = loadConfig(root)
   fresh.tasks = { on: on.map((x) => x.plural), ...(o.remind ? { remind: o.remind } : {}) }
   saveConfig(root, fresh)

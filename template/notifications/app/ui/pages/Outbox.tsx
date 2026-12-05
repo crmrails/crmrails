@@ -52,7 +52,7 @@ export function Outbox() {
         columns={[
           { key: 'when', title: t('When'), render: (r) => dateTime(r.createdAt) },
           { key: 'channel', title: t('Channel'), render: (r) => r.channel },
-          { key: 'to', title: t('To'), render: (r) => r.to },
+          { key: 'to', title: t('Recipient'), render: (r) => r.to },
           { key: 'subject', title: t('Subject'), render: (r) => r.subject || r.kind },
           { key: 'status', title: t('Status'), render: (r) => <Badge tone={tone(r.status)}>{t(r.status)}</Badge> },
           { key: 'error', title: t('Error'), render: (r) => (r.error ? <span className="cr-muted">{r.error}</span> : '') },

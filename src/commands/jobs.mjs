@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { copyDir, findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -124,8 +125,8 @@ export function ensureJobs(root) {
 
 // ---------------------------------------------------------------------------- add reminder
 
-/** The Russian texts of the reminder e-mail, added to app/locales/ru.ts once. */
-const REMINDER_RU = { 'Reminder: {what}, {field} {when}': 'Напоминание: {what}, {field} {when}' }
+/** The Russian text of the reminder e-mail (the other languages: src/locales), added to the app's dictionary once. */
+export const REMINDER_RU = { 'Reminder: {what}, {field} {when}': 'Напоминание: {what}, {field} {when}' }
 
 function parseReminder(argv, root, config) {
   const o = readOptions(argv, ['before', 'after', 'to', 'when', 'at', 'name'], REMINDER_USAGE, ['when'])
@@ -412,7 +413,7 @@ export async function addReminder(argv, { root = findRoot(), snapshot = true, mi
   writeFileSync(join(root, test), reminderTest(r, rowValues))
   insertAtMarker(root, { file: 'app/jobs/index.ts', marker: 'job-imports', line: `import { ${r.name} } from './${r.name}'` })
   insertAtMarker(root, { file: 'app/jobs/index.ts', marker: 'reminders', line: `${r.name},` })
-  if (config.lang === 'ru') addRussian(root, REMINDER_RU)
+  addTexts(root, { known: REMINDER_RU })
   const fresh = loadConfig(root)
   fresh.reminders = { ...fresh.reminders, [r.name]: { table: r.table, field: r.field.key, [r.after ? 'after' : 'before']: r.beforeText, to: r.to.kind === 'owner' ? 'owner' : r.to.key, ...(r.when.length ? { when: r.when.map((w) => `${w.key}${w.not ? '!=' : '='}${w.values.join(',')}`) } : {}) } }
   saveConfig(root, fresh)
@@ -546,8 +547,4 @@ function finish(root, out, { migrate, schemaChanged }) {
   out.push('next: bunx crmrails check')
 }
 
-/** Russian entries in app/locales/ru.ts, unless there. */
-function addRussian(root, texts) {
-  const have = localeKeys(root)
-  for (const [en, ru] of Object.entries(texts)) if (!have.has(en)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(en)}: ${lit(ru)},` })
-}
+

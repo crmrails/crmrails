@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
 import { TEMPLATE_DIR, FRAMEWORK_ROOT, RUNNING_FROM_SOURCE, VERSION } from '../lib/paths.mjs'
 import { copyDir, readJSON, writeJSON, saveConfig } from '../lib/project.mjs'
@@ -9,13 +9,15 @@ import { generateMigration } from './db.mjs'
 import { writeTenantFiles } from './tenants.mjs'
 import { DIALECTS, convertChanged } from '../lib/dialect.mjs'
 import { applyTheme, nextTheme } from './theme.mjs'
+import { LANGS, FORMATS, baseDictionary, setI18nConstants } from '../lib/i18n.mjs'
 
-export const LANGS = ['en', 'ru']
+export { LANGS }
 
-export async function create(dir, { install = true, lang = 'en', example = null, tenants = false, db = 'sqlite', theme = {} } = {}) {
-  if (!dir) throw new Error('usage: crmrails create <dir> [--lang ru] [--example crm] [--tenants] [--db postgres]')
+export async function create(dir, { install = true, lang = 'en', locale = null, currency = null, example = null, tenants = false, db = 'sqlite', theme = {} } = {}) {
+  if (!dir) throw new Error('usage: crmrails create <dir> [--lang es] [--example crm] [--tenants] [--db postgres]')
   if (!DIALECTS.includes(db)) throw new Error(`--db ${db}: the app's database is sqlite (the default) or postgres (crmrails help database)`)
-  if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')}`)
+  if (!LANGS.includes(lang)) throw new Error(`--lang ${lang}: supported languages are ${LANGS.join(', ')} (crmrails help languages)`)
+  checkFormat({ locale, currency })
   if (example !== null && !EXAMPLES[example]) throw new Error(`--example ${example}: examples are ${Object.keys(EXAMPLES).join(', ')}`)
   const root = resolve(dir)
   if (existsSync(root) && readdirSync(root).length > 0) throw new Error(`${dir} exists and is not empty`)
@@ -32,9 +34,9 @@ export async function create(dir, { install = true, lang = 'en', example = null,
   if (db === 'postgres') usePostgres(root, pkg)
   writeJSON(pkgPath, pkg)
 
-  if (lang !== 'en') setLanguage(root, lang)
-  if (tenants) writeTenantFiles(root)
+  setLanguage(root, { lang, locale, currency })
   saveConfig(root, { version: VERSION, lang, ...(db === 'postgres' ? { db } : {}), packs: [], entities: {}, ...(tenants ? { tenants: true } : {}) })
+  if (tenants) writeTenantFiles(root)
   convertChanged(root)
   // The look: app/ui/crmrails.css from this crmrails, and the theme options given to create (crmrails theme later).
   applyTheme(root, nextTheme(root, theme))
@@ -97,10 +99,28 @@ export function usePostgres(root, pkg) {
 
 export const PG_DEPS = { pglite: '^0.6.1', pg: '^8.23.1', types: '^8.15.6' }
 
-/** The app's language: LANG in app/i18n.ts and <html lang> in app/ui/index.html. */
-function setLanguage(root, lang) {
-  const i18n = join(root, 'app', 'i18n.ts')
-  writeFileSync(i18n, readFileSync(i18n, 'utf8').replace(/^export const LANG = '\w+' as /m, `export const LANG = '${lang}' as `))
+/** --locale and --currency, when given: a locale Intl knows (es-MX) and a three-letter currency code (MXN). */
+export function checkFormat({ locale, currency }) {
+  if (locale != null) {
+    let ok = false
+    try {
+      ok = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(locale) && Intl.DateTimeFormat.supportedLocalesOf([locale]).length === 1
+    } catch {}
+    if (!ok) throw new Error(`--locale ${locale}: a language and region tag such as es-MX, de-AT, en-GB, pt-PT`)
+  }
+  if (currency != null && !/^[A-Za-z]{3}$/.test(currency)) throw new Error(`--currency ${currency}: a three-letter code such as EUR, MXN, CHF`)
+}
+
+/**
+ * The app's language: LANG, LOCALE, CURRENCY, WEEK_START and the dictionary import in app/i18n.ts, <html lang> in
+ * app/ui/index.html, and the dictionary app/locales/<lang>.ts (es, de, pt, fr: written from the catalog in place of ru.ts).
+ */
+function setLanguage(root, { lang, locale, currency }) {
+  if (lang !== 'en' && lang !== 'ru') {
+    writeFileSync(join(root, 'app', 'locales', `${lang}.ts`), baseDictionary(lang))
+    rmSync(join(root, 'app', 'locales', 'ru.ts'))
+  }
+  setI18nConstants(root, { lang, locale: locale ?? FORMATS[lang].locale, currency: (currency ?? FORMATS[lang].currency).toUpperCase() })
   const html = join(root, 'app', 'ui', 'index.html')
-  writeFileSync(html, readFileSync(html, 'utf8').replace('<html lang="en">', `<html lang="${lang}">`))
+  writeFileSync(html, readFileSync(html, 'utf8').replace(/<html lang="[\w-]+"/, `<html lang="${lang}"`))
 }

@@ -2,7 +2,7 @@
 // changed with `crmrails theme`. More blocks (PageHeader, EmptyState, Alert, toast, Dialog, Menu, Icon…) are in ./blocks.
 import { useCallback, useEffect, useState, type ComponentType, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type ButtonHTMLAttributes } from 'react'
 import type { Role } from '../db/auth'
-import { LANG, LOCALE, t } from '../i18n'
+import { CURRENCY, LOCALE, t } from '../i18n'
 import { EmptyState, Icon, Skeleton, type IconName, type Tone } from './blocks'
 
 export * from './blocks'
@@ -293,8 +293,8 @@ export function Tabs({ tabs }: { tabs: { key: string; title: string; content: Re
   )
 }
 
-/** The currency money() uses when none is given: RUB in a Russian app, USD otherwise. */
-export const DEFAULT_CURRENCY = LANG === 'ru' ? 'RUB' : 'USD'
+/** The currency money() uses when none is given: CURRENCY in app/i18n.ts (USD, EUR, RUB, BRL… by the app's language). */
+export const DEFAULT_CURRENCY = CURRENCY
 
 /** Format integer cents as money: money(12345) → '$123.45' (en) or '123,45 ₽' (ru). */
 export function money(cents: number, currency = DEFAULT_CURRENCY) {

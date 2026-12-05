@@ -7,11 +7,11 @@ import type { SQL } from 'drizzle-orm'
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { db } from '../db/client'
 import { type payments } from '../db/schema'
-import { LANG } from '../i18n'
+import { CURRENCY as APP_CURRENCY } from '../i18n'
 // crmrails:payable-imports
 
-/** The currency of every charge: PAYMENTS_CURRENCY in .env (USD, EUR, RUB…). */
-export const CURRENCY = (process.env.PAYMENTS_CURRENCY ?? (LANG === 'ru' ? 'RUB' : 'USD')).toUpperCase()
+/** The currency of every charge: PAYMENTS_CURRENCY in .env (USD, EUR, RUB…), else CURRENCY of app/i18n.ts. */
+export const CURRENCY = (process.env.PAYMENTS_CURRENCY ?? APP_CURRENCY).toUpperCase()
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 export type Payment = typeof payments.$inferSelect

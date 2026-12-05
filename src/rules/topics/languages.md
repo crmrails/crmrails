@@ -1,0 +1,13 @@
+# Interface languages
+
+One language per app: en, ru, es, de, pt (Brazil), fr. `crmrails create <dir> --lang es [--locale es-MX] [--currency MXN]`; later `crmrails lang es [--locale ...] [--currency ...]`.
+
+- Text people see: `t('English text', { name })` from `app/i18n.ts`; the English text is the key. The dictionary is `app/locales/<lang>.ts` (`'Cars': 'Coches',`), imported by `app/i18n.ts`. A text without an entry shows in English.
+- crmrails's own texts come translated (sign-in, lists, booking, classes, payments, notifications, e-mails, server messages). Generators add names made from tables, fields and choices as `'Cars': 'Cars', // TODO translate`: write the translation in place of the second text and drop the comment. A label or title given in the app's language (`make:text:label=Marca`, `--title Coches`) is taken as written.
+- Server code keeps English messages (`new HTTPException(409, { message: 'this time is already taken' })`); the browser translates them with `translateError`, so a new message needs an entry too. `{what} not found` covers `<record> not found` (the record's name is an entry: `'car': 'coche'`). zod's own validation messages follow LANG (`z.config` in `app/api/_validate.ts`).
+- Plurals: a translation `one|other` picks a form by `{n}`: `'{n} selected': '{n} seleccionado|{n} seleccionados'`, `t('{n} selected', { n })`.
+- `crmrails check` warns (`"i18n"`) about a literal `t('...')` or server message without an entry and about `// TODO translate` entries.
+- Formats, in `app/i18n.ts`: `LOCALE` (dates, times, numbers, money through Intl: `date()`, `dateTime()`, `money()` of `app/ui/kit.tsx`, print forms), `CURRENCY` (money() without a currency; payments read PAYMENTS_CURRENCY first), `WEEK_START` (first column of calendars, 1 Monday, 7 Sunday), `shownDay('2026-03-05')` (a day in messages and e-mails). Defaults: en-US USD Sunday, ru-RU RUB, es-ES EUR, de-DE EUR, pt-BR BRL Sunday, fr-FR EUR; Monday unless noted. Report weeks and the `week` of list filters start on Monday everywhere.
+- Date and time inputs are drawn by the browser in its own language and format; `<html lang>` is set to the app's language, which some browsers follow.
+- `crmrails lang <code>` sets the constants, `<html lang>` and crmrails.json `lang`, and writes `app/locales/<code>.ts`: crmrails's texts the app uses, translated; the app's own texts with `// TODO translate`. Texts written straight into `t('...')` in another language stay as written (it lists them). The old dictionary stays, so switching back keeps it.
+- Not built in: a language per person (LANG is one constant for the pages and the server's e-mails), right-to-left scripts (Arabic, Hebrew), other languages. Frozen packs have English and Russian only.

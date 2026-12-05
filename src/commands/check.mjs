@@ -9,6 +9,7 @@ import { SECRET_PATTERNS } from '../lib/secrets.mjs'
 import { importConfigProblems, lineOfKey } from '../import/config.mjs'
 import { TABLE_FN, dialectOf } from '../lib/dialect.mjs'
 import { themeWarnings } from '../lib/theme.mjs'
+import { LANGUAGE_NAMES, written } from '../lib/i18n.mjs'
 
 const MAX_ERRORS = 25
 
@@ -380,11 +381,12 @@ function correlatedSql(root) {
 const MAX_I18N_WARNINGS = 30
 const unescape = (s) => s.replace(/\\(.)/g, '$1')
 
-/** Entries of app/locales/ru*.ts: key → where it is and whether it is still a TODO. */
-function dictionary(root) {
+/** Entries of app/locales/<lang>*.ts: key → where it is and whether it is still a TODO. */
+function dictionary(root, lang) {
   const entries = new Map()
   const dir = join(root, 'app', 'locales')
-  for (const f of listFiles(dir).filter((f) => /^ru(\.[\w-]+)?\.ts$/.test(f))) {
+  const own = new RegExp(`^${lang}(\\.[\\w-]+)?\\.ts$`)
+  for (const f of listFiles(dir).filter((f) => own.test(f))) {
     readFileSync(join(dir, f), 'utf8')
       .split('\n')
       .forEach((line, i) => {
@@ -395,16 +397,29 @@ function dictionary(root) {
   return entries
 }
 
+/** Server messages the browser shows (translateError in app/i18n.ts): HTTPException messages and { error } bodies. */
+const SERVER_MESSAGE = /(?:new HTTPException\(\s*\d{3}\s*,\s*\{\s*message|\.json\(\s*\{\s*error)\s*:\s*(['"])((?:\\.|(?!\1).)*)\1/g
+
 /**
- * In a Russian app (crmrails.json "lang": "ru"): every literal t('…') under app/ needs an entry in app/locales/ru*.ts.
- * Missing ones and entries still marked // TODO translate are warnings, not errors: the page falls back to English.
+ * In an app not in English (crmrails.json "lang"): every literal t('…') under app/, and every literal server message under
+ * app/ outside the pages, needs an entry in app/locales/<lang>*.ts. Missing ones and entries still marked // TODO translate
+ * are warnings, not errors: the page falls back to English.
  */
-function translations(root, config) {
-  if (config.lang !== 'ru') return []
-  const dict = dictionary(root)
+export function translations(root, config = loadConfig(root)) {
+  const lang = config.lang ?? 'en'
+  if (lang === 'en') return []
+  const name = LANGUAGE_NAMES[lang] ?? lang
+  const file = `app/locales/${lang}.ts`
+  const dict = dictionary(root, lang)
   const warnings = []
   for (const [key, e] of dict) {
-    if (e.todo) warnings.push({ check: 'i18n', file: e.file, line: e.line, message: `'${key}' is not translated yet (// TODO translate)`, fix: `put the Russian text in place of the second '${key}' and remove the TODO comment` })
+    if (e.todo) warnings.push({ check: 'i18n', file: e.file, line: e.line, message: `'${key}' is not translated yet (// TODO translate)`, fix: `put the ${name} text in place of the second '${key}' and remove the TODO comment` })
+  }
+  // A server message reaches the browser in English unless the dictionary has it (or its "<what> not found" pattern).
+  const shown = (key) => {
+    if (dict.has(key)) return true
+    const m = key.match(/^(.+) (not found|already exists)$/)
+    return !!m && dict.has(`{what} ${m[2]}`) && (dict.has(m[1]) || written(m[1]))
   }
   const missing = []
   for (const rel of listFiles(join(root, 'app'), (r, name) => name === 'node_modules' || name === 'locales').map((f) => `app/${f}`)) {
@@ -412,13 +427,19 @@ function translations(root, config) {
     const text = readFileSync(join(root, rel), 'utf8')
     for (const m of text.matchAll(/(?<![\w.$])t\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
       const key = unescape(m[2])
-      // Text written in Russian already (labels like make:text!=Марка) needs no entry.
-      if (/[А-Яа-яЁё]/.test(key) || dict.has(key)) continue
-      missing.push({ check: 'i18n', file: rel, line: lineOf(text, m.index), message: `'${key}' has no Russian translation; the page shows English`, fix: `add '${key}': '<Russian>' to app/locales/ru.ts` })
+      // Text written in the app's language already (labels like make:text:label=Марка) needs no entry.
+      if (written(key) || dict.has(key)) continue
+      missing.push({ check: 'i18n', file: rel, line: lineOf(text, m.index), message: `'${key}' has no ${name} translation; the page shows English`, fix: `add '${key}': '<${name}>' to ${file}` })
+    }
+    if (rel.startsWith('app/ui/') || rel.startsWith('app/test/')) continue
+    for (const m of text.matchAll(SERVER_MESSAGE)) {
+      const key = unescape(m[2])
+      if (written(key) || shown(key)) continue
+      missing.push({ check: 'i18n', file: rel, line: lineOf(text, m.index), message: `the server message '${key}' has no ${name} translation; the browser shows it in English`, fix: `add '${key}': '<${name}>' to ${file}` })
     }
   }
   warnings.push(...missing.slice(0, MAX_I18N_WARNINGS))
-  if (missing.length > MAX_I18N_WARNINGS) warnings.push({ check: 'i18n', message: `${missing.length - MAX_I18N_WARNINGS} more texts without a translation`, fix: 'add them to app/locales/ru.ts; run the check again to see them' })
+  if (missing.length > MAX_I18N_WARNINGS) warnings.push({ check: 'i18n', message: `${missing.length - MAX_I18N_WARNINGS} more texts without a translation`, fix: `add them to ${file}; run the check again to see them` })
   return warnings
 }
 

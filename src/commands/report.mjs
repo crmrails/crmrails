@@ -7,7 +7,8 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
-import { ensureKitParts, ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { ensureKitParts, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { addTexts, todoLine } from '../lib/i18n.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { addAllow } from './role.mjs'
 import { an, labelOf, lit, localeKeys, sample, singularOf, tr, used } from './entity.mjs'
@@ -474,17 +475,12 @@ export async function addReport(argv, { root = findRoot(), snapshot = true, quie
     insertAtMarker(root, ins)
   }
 
-  // A Russian app: the texts of the page.
-  const todo = []
-  if (config.lang === 'ru') {
-    ensureRussian(root, ['Chart', 'Table', 'From', 'To', 'Period', 'Total', 'Count', 'Day', 'Week', 'Month', 'This month', 'Last month', 'This year', 'All time', 'yes', 'no'])
-    const have = localeKeys(root)
-    for (const text of [r.title, group.title, r.valueTitle]) {
-      if (have.has(text) || /[А-Яа-яЁё]/.test(text) || todo.includes(text)) continue
-      insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(text)}: ${lit(text)}, // TODO translate` })
-      todo.push(text)
-    }
-  }
+  // An app not in English: the texts of the page.
+  const todo = addTexts(root, {
+    known: ['Chart', 'Table', 'From', 'To', 'Period', 'Total', 'Count', 'Day', 'Week', 'Month', 'This month', 'Last month', 'This year', 'All time', 'yes', 'no'],
+    own: o.title?.trim() ? [r.title] : [],
+    names: [...(o.title?.trim() ? [] : [r.title]), group.title, r.valueTitle],
+  })
 
   const fresh = loadConfig(root)
   fresh.reports = {
@@ -507,7 +503,7 @@ export async function addReport(argv, { root = findRoot(), snapshot = true, quie
   out.push(`  files  ${Object.keys(files).join(' ')}`)
   if (upgraded.length) out.push(`  added  ${upgraded.join(', ')}`)
   if (snap) out.push(`snapshot: ${snap}`)
-  if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
+  if (todo.length) out.push(todoLine(root, todo))
   out.push('next: bunx crmrails check, then bunx crmrails try')
   if (!quiet) console.log(out.join('\n'))
   return 0

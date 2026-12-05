@@ -8,12 +8,13 @@ import { TEMPLATE_DIR, TENANTS_DIR } from '../lib/paths.mjs'
 import { dialectOf, toPostgres } from '../lib/dialect.mjs'
 import { copyDir, findRoot, listFiles, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker, renderAgents } from '../lib/packs.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 
-/** Russian texts of the tenant files. */
-const RU = {
+/** Russian texts of the tenant files (the other languages: src/locales). */
+export const RU = {
   'Create an organization': 'Создать организацию',
   Organization: 'Организация',
   'I have an account': 'У меня есть учётная запись',
@@ -31,10 +32,10 @@ const RU = {
 
 const lit = (s) => `'${s.replace(/'/g, "\\'")}'`
 
-/** Copy the tenant versions of the base files into the app at root and add their Russian texts. */
+/** Copy the tenant versions of the base files into the app at root and add their texts in the app's language. */
 export function writeTenantFiles(root) {
   copyDir(join(TENANTS_DIR, 'base'), root, { overwrite: true })
-  for (const [en, ru] of Object.entries(RU)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(en)}: ${lit(ru)},` })
+  addTexts(root, { known: RU })
 }
 
 export async function addTenants() {
