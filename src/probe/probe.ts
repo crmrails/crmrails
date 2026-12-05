@@ -62,6 +62,7 @@ import { Database } from 'bun:sqlite'
 import { createHmac } from 'node:crypto'
 import { decodeBody } from './decode'
 import { MARK_RE, markersIn, rightsKit, type Actor, type Rights } from './rights'
+import { leakProbes } from './leaks'
 
 type Issue = { check: string; file?: string; line?: number; message: string; fix?: string }
 type Route = { method: string; path: string }
@@ -415,6 +416,7 @@ async function main() {
   let RIGHTS: Record<string, Rights> = {}
   let ACCOUNT_RIGHTS: Record<string, { record: string; rights: Rights }> = {}
   let OWNER_STAYS: string[] = []
+  let GLOBAL_UNIQUE: string[] = []
   let ROW_RULES: Record<string, (user: any, table: string) => unknown> = {}
   const rightsFile = join(root, 'app', 'rights.ts')
   const hasRights = existsSync(rightsFile)
@@ -424,6 +426,7 @@ async function main() {
       RIGHTS = m.RIGHTS ?? {}
       ACCOUNT_RIGHTS = m.ACCOUNT_RIGHTS ?? {}
       OWNER_STAYS = m.OWNER_STAYS ?? []
+      GLOBAL_UNIQUE = m.GLOBAL_UNIQUE ?? []
       ROW_RULES = existsSync(join(apiDir, '_rights.ts')) ? ((await import(join(apiDir, '_rights.ts'))).ROW_RULES ?? {}) : {}
     } catch (e) {
       errors.push({ check: 'rights', file: 'app/rights.ts', line: 1, message: `could not load app/rights.ts: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
@@ -2293,6 +2296,24 @@ async function main() {
         await seed(t, { ...links, ...dates, ownerId: D.id }, { canary: true }).catch(() => null)
       }
     }
+    // What account A of each kind reads through its own routes: a message to it may name only rows those routes show it
+    // (a rule of its own, such as admin and member accounts of one company, holds in mail as in the API).
+    const accountSeen = new Map<string, Set<string>>()
+    const seenBy = async (p: AccountProbe) => {
+      if (accountSeen.has(p.kind)) return accountSeen.get(p.kind)!
+      const seen = new Set<string>()
+      const ids = [...new Set([...p.rows.map(([, r]) => String(r.id)), String(p.recordA.id)])]
+      for (const f of files.filter((x) => x.kind === 'account' && x.account === p.kind))
+        for (const r of routesOf(f)) {
+          if (r.method !== 'GET') continue
+          for (const path of r.path.includes(':') ? ids.map((id) => fill(r.path, id)) : [fill(r.path, 'x')]) {
+            const res = await call(r.router, 'GET', path, p.cookieA)
+            if (res.status < 300) for (const m of markersIn(res.text)) seen.add(`${m.table}.${m.field}-${m.tag}`)
+          }
+        }
+      accountSeen.set(p.kind, seen)
+      return seen
+    }
     const list = [...(mod.reminders ?? []).map((r) => ({ kind: 'reminder', name: r.name as string, r })), ...(mod.jobs ?? []).map((j) => ({ kind: 'job', name: j.name as string, r: j }))]
     if (list.length) stats.jobs = list.map((x) => x.name)
     const DAY_MS = 86_400_000
@@ -2317,6 +2338,15 @@ async function main() {
         if (!actor) continue
         const body = [m.subject, m.text, m.html].filter(Boolean).join('\n')
         const hit = actor.deactivated ? { exp: 'users', field: 'email', why: 'deactivated' } : await kit.forbidden(body, actor)
+        const probeAccount = actor.account ? accountProbes.find((p) => p.kind === actor.account && p.accountA.email === m.to) : undefined
+        if (!hit && probeAccount) {
+          const seen = await seenBy(probeAccount)
+          const unseen = markersIn(body).find((x) => (x.kind === 'canary' || x.kind === 'staffonly') && !seen.has(`${x.table}.${x.field}-${x.tag}`) && governed.has(exportOf(x.table) ?? x.table))
+          if (unseen) {
+            errors.push({ check: 'jobs', file, line: 1, message: `${item.kind} ${item.name} sent a ${actor.account} account a message naming ${exportOf(unseen.table) ?? unseen.table}.${unseen.field} of a row its own ${actor.account} routes do not show it`, fix: `pick the rows of each message with the same filter as the ${actor.account} routes (app/api/${actor.account}.ts: mine() and any rule of its own, such as admin and member accounts of one ${probeAccount.record.replace(/ies$/, 'y').replace(/s$/, '')})` })
+            break
+          }
+        }
         if (!hit) continue
         errors.push({
           check: 'jobs',
@@ -2328,6 +2358,17 @@ async function main() {
         break
       }
     }
+  }
+
+  // ---- check 2.1: effects the matrix does not see (src/probe/leaks.ts) ----
+  if (hasRights) {
+    await leakProbes({
+      db, orm, schema, core, tables, files, routesOf, call, lineOfRoute, fill, errors, kit, RIGHTS, ROW_RULES, GLOBAL_UNIQUE, config, A, B, manager,
+      actors: roleActors, seed, seeded, canaryRows, tagOfRow, governed, expOf, linksOf, tableOfFile, skipTable, users, sessions,
+      accounts: accountProbes, queryNamesOf,
+      outbox: async () => (schema.mailOutbox ? await db.select().from(schema.mailOutbox) : []),
+      stats: stats as Record<string, unknown>,
+    }).catch((e) => warnings.push({ check: 'probe', message: `the probes of derived data, side effects, account flows, tokens and imports stopped: ${String((e as Error)?.message ?? e).split('\n')[0]}` }))
   }
 }
 

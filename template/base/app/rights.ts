@@ -37,6 +37,11 @@ export const OWNER_STAYS: string[] = [
   // crmrails:owner-stays
 ]
 
+/** Columns unique across every owner on purpose ('invoices.number': one sequence): a taken value answers 409 to anyone. */
+export const GLOBAL_UNIQUE: string[] = [
+  // crmrails:global-unique
+]
+
 /** Whether a staff page opens for this role: admins and managers see every page, other roles Home and the tables they may read. */
 export function pageOpens(role: Role, path: string) {
   if (role === 'admin' || role === 'manager') return true

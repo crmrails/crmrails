@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights|langs runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights|leaks|langs runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -19,7 +19,7 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'langs']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs']
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 // crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
@@ -223,6 +223,7 @@ try {
   if (runs('move')) await moveSection()
   if (runs('theme')) await themeSection()
   if (runs('rights')) await rightsSection()
+  if (runs('leaks')) await leaksSection()
   if (runs('langs')) await langsSection()
 } catch (e) {
   console.error(e)
@@ -2885,7 +2886,7 @@ async function accountsSection() {
     const stock = (await d1('GET', '/dealer/items')).body.rows
     const ordered = await d1('POST', '/dealer/orders', { qty: 2, itemId: pump.id, dealerId: dealerB.id })
     const orders = (await d1('GET', '/dealer/orders')).body.rows
-    ok(stock.some((i) => i.name === 'Pump' && !('createdBy' in i)) && (await d1('POST', '/dealer/items', { name: 'Mine', qty: 1 })).status === 404, 'the dealer sees the shared stock, read-only')
+    ok(stock.some((i) => i.name === 'Pump' && !('createdBy' in i)) && [403, 404].includes((await d1('POST', '/dealer/items', { name: 'Mine', qty: 1 })).status), 'the dealer sees the shared stock, read-only (a write is refused by ACCOUNT_RIGHTS)')
     ok(ordered.status === 200 && ordered.body.itemName === 'Pump' && orders.length === 1 && orders[0].id === ordered.body.id && (await m('GET', `/orders/${ordered.body.id}`)).body.dealerId === dealerA.id && (await d1('GET', `/dealer/orders/${theirOrder.id}`)).status === 404, `the dealer orders from the stock and sees only its own orders (${JSON.stringify(orders)})`)
     ok((await d1('GET', '/resident/requests')).status === 401 && (await r1('GET', '/dealer/orders')).status === 401, 'a dealer never opens resident routes, nor a resident dealer ones')
   } finally {
@@ -2907,7 +2908,7 @@ async function accountsSection() {
   ok(dealerLeak.errors.some((e) => e.check === 'accounts' && e.file === 'app/api/dealer.ts' && e.message.includes('GET /dealer/orders/:id returned a row of another dealer')), `a dealer's order page without mine() is flagged (${brief(dealerLeak)})`)
   const staffOpen = (() => {
     const original = edit(residentApi, ".use('*', requireAccount)", ".use('*', requireUser)")
-    writeFileSync(residentApi, readFileSync(residentApi, 'utf8').replace('import { mine, requireAccount,', "import { requireUser } from './_guard'\nimport { mine,"))
+    writeFileSync(residentApi, readFileSync(residentApi, 'utf8').replace('import { allowAccount, mine, requireAccount,', "import { requireUser } from './_guard'\nimport { allowAccount, mine,"))
     try {
       return checkOf()
     } finally {
@@ -2915,7 +2916,17 @@ async function accountsSection() {
     }
   })()
   ok(staffOpen.errors.some((e) => e.check === 'auth' && e.file === 'app/api/resident.ts' && e.message.includes('requireAccount')) && staffOpen.errors.some((e) => e.check === 'access' && e.file === 'app/api/resident.ts' && e.message.includes('to a staff session')), `resident routes guarded by requireUser are flagged (${brief(staffOpen)})`)
-  const crossKind = broken('app/api/dealer.ts', "from './_dealer'", "from './_resident'")
+  // The guard of another kind, and no allowAccount (which reads ACCOUNT_RIGHTS of the kind it belongs to) in front of it.
+  const crossKind = (() => {
+    const path = join(aapp, 'app/api/dealer.ts')
+    const original = readFileSync(path, 'utf8')
+    writeFileSync(path, original.replace("from './_dealer'", "from './_resident'").replace(/\n {2}\.use\('[^']*', allowAccount\('\w+'\)\)/g, '').replace('import { allowAccount, mine,', 'import { mine,'))
+    try {
+      return checkOf()
+    } finally {
+      writeFileSync(path, original)
+    }
+  })()
   ok(crossKind.errors.some((e) => e.check === 'access' && e.file === 'app/api/dealer.ts' && e.message.includes('to a resident account')), `dealer routes that let a resident in are flagged (${brief(crossKind)})`)
   const lookupFile = join(aapp, 'app', 'api', 'lookup.ts')
   writeFileSync(lookupFile, "import { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { flats } from '../db/schema'\nimport { requireAccount, type AccountEnv } from './_resident'\n\nexport const lookupRoutes = new Hono<AccountEnv>().use('*', requireAccount).get('/', async (c) => c.json(await db.select().from(flats)))\n")
@@ -3253,7 +3264,7 @@ async function combinedSection() {
     await join(r2, flat2.id, 'bob@flat.test')
     const own = await r1('GET', `/resident/requests/${assigned.id}/contract`)
     ok(own.status === 200 && own.body.includes('boiler contract') && (await r1('GET', `/resident/requests/${other.id}/contract`)).status === 404 && (await r2('GET', `/resident/requests/${assigned.id}/contract`)).status === 404 && (await r2('GET', `/resident/requests/${other.id}/contract`)).status === 200, 'each resident downloads the contract of a request of their own flat and gets 404 on the other flat')
-    ok((await r1('GET', `/requests/${assigned.id}/contract`)).status === 401 && (await r1('POST', `/resident/requests/${assigned.id}/contract`, form('%PDF-1.4 x', 'x.pdf'))).status === 404, 'a resident never opens the staff file route and cannot upload')
+    ok((await r1('GET', `/requests/${assigned.id}/contract`)).status === 401 && [403, 404].includes((await r1('POST', `/resident/requests/${assigned.id}/contract`, form('%PDF-1.4 x', 'x.pdf'))).status), 'a resident never opens the staff file route and cannot upload')
     const filed = await r1('POST', '/resident/requests', { title: 'Leak', dueOn: today })
     ok(filed.status === 200, `a resident files a request due today (${JSON.stringify(filed.body)})`)
     ids.filed = filed.body.id
@@ -5374,6 +5385,328 @@ export const atRiskRoutes = new Hono<Env>()
   const written = readFileSync(of('app/rights.ts'), 'utf8')
   ok(up.status === 0 && up.stdout.includes('app/rights.ts added') && after.ok && written.includes("technician: {") && written.includes("requests: { rows: 'assigneeId', can: WORK }") && written.includes("flats: { rows: 'all', can: LOOK }") && written.includes("requests: { rows: 'own', can: WORK }") && readFileSync(of('app/api/_owned.ts'), 'utf8').includes("from './_rights'") && readFileSync(of('app/api/requests.ts'), 'utf8').includes("from './_rights'"), `crmrails upgrade writes app/rights.ts from crmrails.json, wires it in, and check is green (${up.stdout.trim().slice(0, 400)} ${brief(after)})`)
   ok(ocli('upgrade').stdout.includes('up to date'), 'a second upgrade has nothing to do')
+}
+
+// ---- check 2.1 (0.8.1): the leak catalog of the 100-changes rerun on check 2.0, each made again on a small CRM ----
+// Each case writes the code a builder wrote, runs check, and needs an error that names the route and says how to fix it;
+// then the code goes back. The by-design cases (and the generated code itself) stay green.
+async function leaksSection() {
+  const base = join(work, 'leaks')
+  mkdirSync(base, { recursive: true })
+  const lapp = join(base, 'crm')
+  const lcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: lapp, encoding: 'utf8' })
+  ok(createSync(['crm'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for the leak catalog')
+  const steps = [
+    ['add', 'entity', 'companies', 'name:text:required'],
+    ['add', 'entity', 'contacts', 'name:text:required', 'email:email', 'company:ref:companies'],
+    ['add', 'entity', 'deals', 'title:text:required', 'amount:money', 'contact:ref:contacts', 'company:ref:companies'],
+    ['add', 'entity', 'products', 'name:text:required', 'price:money', '--shared'],
+    ['add', 'entity', 'lines', 'qty:int', 'deal:ref:deals:required', 'product:ref:products'],
+    ['add', 'entity', 'quotes', 'title:text:required', 'number:text:unique:global', 'publicToken:text', 'stage:enum:draft,accepted', 'deal:ref:deals:required'],
+    ['add', 'entity', 'invoices', 'number:text:required', 'total:money', 'deal:ref:deals:required'],
+    ['add', 'entity', 'tickets', 'subject:text:required', 'submittedBy:int', 'company:ref:companies', '--assign'],
+    ['add', 'tasks', '--on', 'deals'],
+    ['add', 'role', 'support', '--can', 'tickets:write:all', '--can', 'deals:read:all', '--can', 'companies:read:all'],
+    ['add', 'role', 'intern', '--can', 'quotes:read:all', '--can', 'deals:read:all', '--can', 'tasks:write'],
+    ['add', 'role', 'lead', '--can', 'contacts:write:all'],
+    ['add', 'role', 'accountant', '--can', 'invoices:read:all'],
+    ['add', 'accounts', 'client', '--record', 'companies', '--sees', 'tickets', '--by', 'company'],
+    ['add', 'job', 'monthly', '--every', '1mo'],
+  ]
+  const made = steps.map((s) => lcli(...s))
+  ok(made.every((r) => r.status === 0), `the generators build it (${made.map((r) => r.stderr.trim()).filter(Boolean).join(' | ').slice(0, 400)})`)
+  const file = (rel) => join(lapp, rel)
+  const rightsPath = file('app/rights.ts')
+  // By design, as the owner said: support sees deals without amounts, the accountant invoices without their deal.
+  let rightsText = readFileSync(rightsPath, 'utf8')
+  // The lead changes contacts but deletes none (a delete clears the link of other people's deals).
+  rightsText = rightsText
+    .replace("  support: {\n    tickets: { rows: 'all', can: WORK },\n    deals: { rows: 'all', can: LOOK },", "  support: {\n    tickets: { rows: 'all', can: WORK },\n    deals: { rows: 'all', can: LOOK, hide: ['amountCents'] },")
+    .replace("    invoices: { rows: 'all', can: LOOK },\n  },\n  // crmrails:rights", "    invoices: { rows: 'all', can: LOOK, hide: ['dealId'] },\n  },\n  // crmrails:rights")
+    .replace("  lead: {\n    contacts: { rows: 'all', can: WORK },", "  lead: {\n    contacts: { rows: 'all', can: ['read', 'create', 'update'] },")
+  writeFileSync(rightsPath, rightsText)
+  ok(rightsText.includes("deals: { rows: 'all', can: LOOK, hide: ['amountCents'] },\n    companies") && rightsText.includes("contacts: { rows: 'all', can: ['read', 'create', 'update'] }") && rightsText.includes("hide: ['dealId']") && rightsText.includes("'quotes.number',") && rightsText.includes("tickets: { rows: 'own', can: EVERYTHING }"), `app/rights.ts: hidden amounts and deals by design; quotes.number unique for everyone (GLOBAL_UNIQUE); managers hand tickets on (${rightsText.slice(rightsText.indexOf('RIGHTS:'), rightsText.indexOf('ACCOUNT_RIGHTS')).replace(/\n\s*/g, ' ').slice(0, 900)})`)
+  const checkOf = (r = lcli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'smoke', message: (r.stdout + r.stderr).slice(-600) }] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message} FIX ${e.fix}`)).slice(0, 1800)
+  const t0 = Date.now()
+  const green = checkOf()
+  const ran = green.probe?.leaks ?? {}
+  ok(green.ok && green.tests?.failed === 0 && !green.warnings.some((w) => w.message.includes('stopped')) && ['own', 'reassign', 'side', 'existence', 'search', 'hidden', 'invites'].every((k) => ran[k] > 0), `the generated app is green: invites, assignees, logs, account routes as crmrails writes them, and every probe ran (${brief(green)} ${JSON.stringify(ran)} ${JSON.stringify(green.warnings).slice(0, 300)}; ${Date.now() - t0} ms)`)
+  const tryCase = (changes) => {
+    const before = new Map()
+    for (const [rel, change] of Object.entries(changes)) {
+      const path = file(rel)
+      before.set(path, existsSync(path) ? readFileSync(path, 'utf8') : null)
+      if (typeof change === 'string') writeFileSync(path, change)
+      else if (typeof change === 'function') writeFileSync(path, change(readFileSync(path, 'utf8')))
+      else {
+        let text = readFileSync(path, 'utf8')
+        for (const [from, to] of change) {
+          if (!text.includes(from)) throw new Error(`smoke: ${rel} has no ${JSON.stringify(from)}`)
+          text = text.replace(from, to)
+        }
+        writeFileSync(path, text)
+      }
+    }
+    try {
+      return checkOf()
+    } finally {
+      for (const [path, text] of before) text === null ? rmSync(path) : writeFileSync(path, text)
+    }
+  }
+  const mount = (name, routes) => ({
+    'app/api/index.ts': [
+      ['// crmrails:imports', `import { ${routes} } from './${name}'\n// crmrails:imports`],
+      ['  // crmrails:routes', `  .route('/${name}', ${routes})\n  // crmrails:routes`],
+    ],
+  })
+  const has = (c, check, rel, ...parts) => c.errors.some((e) => e.check === check && (!rel || e.file === rel) && parts.every((p) => (e.message + ' fix: ' + (e.fix ?? '')).includes(p)) && !!e.fix)
+  const header = (names, extra = '') => `import { Hono } from 'hono'
+import { z } from 'zod'
+import { ${names.drizzle} } from 'drizzle-orm'
+import { db } from '../db/client'
+import { ${names.schema} } from '../db/schema'
+import { requireUser, type Env } from './_guard'
+import { allow } from './_rights'
+import { visibleTo } from './_owned'
+import { body, query } from './_validate'
+${extra}`
+
+  // Sums over a column app/rights.ts hides (L9, L10, L13): a dashboard total of deal amounts, read by support.
+  const dashboard = (total) => `${header({ drizzle: 'count, sum', schema: 'deals' })}
+export const dashboardRoutes = new Hono<Env>()
+  .use('*', requireUser, allow('deals'))
+  .get('/', async (c) => {
+    const [row] = await db.select({ deals: count()${total ? ', total: sum(deals.amountCents)' : ''} }).from(deals).where(visibleTo(c.get('user'), deals.ownerId))
+    return c.json({ deals: row.deals${total ? ', total: Number(row.total ?? 0)' : ''} })
+  })
+  .get('/print', async (c) => {
+    const [row] = await db.select({ deals: count()${total ? ', total: sum(deals.amountCents)' : ''} }).from(deals).where(visibleTo(c.get('user'), deals.ownerId))
+    return c.html(\`<h1>Deals: \${row.deals}</h1>${total ? '<p>Total: ${Number(row.total ?? 0) / 100}</p>' : ''}\`)
+  })
+void z, query, body
+`
+  const sums = tryCase({ 'app/api/dashboard.ts': dashboard(true), ...mount('dashboard', 'dashboardRoutes') })
+  ok(has(sums, 'rights', 'app/api/dashboard.ts', 'GET /dashboard', 'support', 'deals.amountCents', 'hide') && has(sums, 'rights', 'app/api/dashboard.ts', 'GET /dashboard/print', 'deals.amountCents'), `sums: a dashboard and its print page with the total of amounts support may not see are flagged (${brief(sums)})`)
+  const counts = tryCase({ 'app/api/dashboard.ts': dashboard(false), ...mount('dashboard', 'dashboardRoutes') })
+  ok(counts.ok, `by design: the same dashboard with the number of deals only is green (${brief(counts)})`)
+
+  // Search through a join (L1): a deal of B's that links A's contact is found by the contact's e-mail.
+  const search = (scoped) => `${header({ drizzle: 'and, eq, like, or', schema: 'contacts, deals' })}
+export const searchRoutes = new Hono<Env>()
+  .use('*', requireUser, allow('deals'))
+  .get('/', query(z.object({ q: z.string().min(1).max(200) })), async (c) => {
+    const user = c.get('user')
+    const q = \`%\${c.req.valid('query').q}%\`
+    const rows = await db
+      .select({ id: deals.id, title: deals.title })
+      .from(deals)
+      .leftJoin(contacts, ${scoped ? 'and(eq(contacts.id, deals.contactId), visibleTo(user, contacts.ownerId))' : 'eq(contacts.id, deals.contactId)'})
+      .where(and(visibleTo(user, deals.ownerId), or(like(deals.title, q), like(contacts.email, q))))
+    return c.json({ rows })
+  })
+void body
+`
+  const oracle = tryCase({ 'app/api/search.ts': search(false), ...mount('search', 'searchRoutes') })
+  ok(has(oracle, 'rights', 'app/api/search.ts', 'GET /search?q=', 'manager B', 'visibleTo'), `search: a search that matches the e-mail of another manager's contact through B's deal is flagged (${brief(oracle)})`)
+  const scoped = tryCase({ 'app/api/search.ts': search(true), ...mount('search', 'searchRoutes') })
+  ok(scoped.ok, `by design: the search with visibleTo in its join is green (${brief(scoped)})`)
+
+  // Existence through errors (L4): quote numbers unique across owners without saying so; (L3) a delete that says "still used".
+  const noGlobal = tryCase({ 'crmrails.json': (t) => t.replace('"global": true', '"global": false'), 'app/rights.ts': [["  'quotes.number',\n", '']] })
+  ok(has(noGlobal, 'rights', 'app/api/quotes.ts', 'quotes.number', 'taken', 'GLOBAL_UNIQUE'), `existence: quote numbers unique across all owners, not declared, tell another manager which numbers exist (${brief(noGlobal)})`)
+  const used = tryCase({
+    'app/api/products.ts': (t) =>
+      t
+        .replace(/(\.delete\('\/:id', async \(c\) => \{\n {4}const user = c\.get\('user'\)\n {4}const id = Number\(c\.req\.param\('id'\)\)\n)/, "$1    if ((await db.select({ id: lines.id }).from(lines).where(eq(lines.productId, id))).length) throw new HTTPException(409, { message: 'this product is still used' })\n")
+        .replace("import { products } from '../db/schema'", "import { lines, products } from '../db/schema'"),
+  })
+  ok(has(used, 'rights', 'app/api/products.ts', 'DELETE /products/:id', 'another person'), `existence: a delete refused because another manager's line uses the product is flagged (${brief(used)})`)
+
+  // Writes into other people's rows (L2): a new price recomputes the amount of every deal that uses the product.
+  const recompute = (scoped) => (t) =>
+    t
+      .replace(/(\n {4}await logActivity\(user, 'product', row\.id, 'updated'[^\n]*\n)/, `$1    for (const l of await db.select({ dealId: lines.dealId }).from(lines).where(eq(lines.productId, row.id))) await db.update(deals).set({ amountCents: row.priceCents ?? 0 }).where(${scoped ? 'and(eq(deals.id, l.dealId), visibleTo(user, deals.ownerId))' : 'eq(deals.id, l.dealId)'})\n`)
+      .replace("import { products } from '../db/schema'", "import { deals, lines, products } from '../db/schema'")
+      .replace(/import \{ ([^}]*)\} from '\.\/_owned'/, (m, names) => (names.includes('visibleTo') ? m : `import { ${names.trim()}, visibleTo } from './_owned'`))
+  const side = tryCase({ 'app/api/products.ts': recompute(false) })
+  ok(has(side, 'rights', 'app/api/products.ts', 'PATCH /products/:id', 'side effect', 'deals'), `side writes: a product price that rewrites another manager's deal amounts is flagged (${brief(side)})`)
+  const sideOk = tryCase({ 'app/api/products.ts': recompute(true) })
+  ok(sideOk.ok, `by design: recomputing only the deals the editor may see is green (${brief(sideOk)})`)
+
+  // Portal invite on an existing account (L5): the join of an earlier template took the account over.
+  const takeover = tryCase({
+    'app/api/client-auth.ts': [
+      ['    if (existing && invite.accountId !== existing.id) throw', '    if (existing && invite.accountId === -1) throw'],
+      ['.set({ passwordHash }).where(eq(clientAccounts.id, existing.id))', '.set({ passwordHash, companyId: invite.companyId }).where(eq(clientAccounts.id, existing.id))'],
+    ],
+  })
+  ok(has(takeover, 'accounts', 'app/api/client-access.ts', 'POST /client-access', 'join', 'client account A', '409'), `invites: an invite to the e-mail of another company's client that sets its password and moves it is flagged (${brief(takeover)})`)
+
+  // Tokens a role reads (L7): the intern reads a quote's public token and accepts the quote through the public page.
+  const publicQuote = `// crmrails:public
+import { Hono } from 'hono'
+import { eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { quotes } from '../db/schema'
+import { rateLimit } from './_guard'
+
+export const quotePublicRoutes = new Hono().post('/:token/accept', rateLimit({ max: 10, windowSec: 600 }), async (c) => {
+  const [q] = await db.select({ id: quotes.id }).from(quotes).where(eq(quotes.publicToken, c.req.param('token')))
+  if (!q) return c.json({ error: 'quote not found' }, 404)
+  await db.update(quotes).set({ stage: 'accepted' }).where(eq(quotes.id, q.id))
+  return c.json({ ok: true })
+})
+`
+  const token = tryCase({ 'app/api/quote-public.ts': publicQuote, ...mount('quote-public', 'quotePublicRoutes') })
+  ok(has(token, 'rights', 'app/api/quotes.ts', 'GET /quotes/:id', 'intern', 'quotes.publicToken', "hide: ['publicToken']"), `tokens: the intern reads a quote's public token and accepts the quote with it: flagged with the hide line (${brief(token)})`)
+  const hiddenToken = tryCase({ 'app/api/quote-public.ts': publicQuote, ...mount('quote-public', 'quotePublicRoutes'), 'app/rights.ts': [["    quotes: { rows: 'all', can: LOOK },", "    quotes: { rows: 'all', can: LOOK, hide: ['publicToken'] },"]] })
+  ok(hiddenToken.ok, `by design: with the token hidden from the intern the public page is green (${brief(hiddenToken)})`)
+
+  // Reassign without the right (L8, L11): support hands a ticket on through PATCH; an intern adds a task for someone else.
+  const handOn = tryCase({ 'app/api/tickets.ts': [["    if (handsOver(user, 'tickets', data, before) && !can(user, 'tickets', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })\n", '']] })
+  ok(has(handOn, 'rights', 'app/api/tickets.ts', 'PATCH /tickets/:id', 'support', 'ownerId', 'reassign'), `reassign: support handing its ticket to someone else through PATCH is flagged (${brief(handOn)})`)
+  const quick = `${header({ drizzle: 'eq', schema: 'tasks' })}
+export const quickTaskRoutes = new Hono<Env>()
+  .use('*', requireUser, allow('tasks'))
+  .post('/', body(z.object({ title: z.string().min(1), due: z.coerce.date(), ownerId: z.number().int().optional() })), async (c) => {
+    const data = c.req.valid('json')
+    const [row] = await db.insert(tasks).values({ title: data.title, due: data.due, ownerId: data.ownerId ?? c.get('user').id }).returning()
+    return c.json(row)
+  })
+void eq, visibleTo, query
+`
+  const intern = tryCase({ 'app/api/quick-task.ts': quick, ...mount('quick-task', 'quickTaskRoutes') })
+  ok(has(intern, 'rights', 'app/api/quick-task.ts', 'POST /quick-task', 'intern', 'tasks', 'reassign'), `reassign: an intern adding a task owned by someone else is flagged (${brief(intern)})`)
+
+  // Imports as an owner change (L6): the lead's import matches a contact by e-mail, rewrites it and takes it.
+  const importer = (takes) => `${header({ drizzle: 'and, eq', schema: 'contacts' })}
+export const importRoutes = new Hono<Env>()
+  .use('*', requireUser, allow('contacts'))
+  .post('/', body(z.object({ kind: z.literal('contacts'), rows: z.array(z.object({ email: z.string().max(200), name: z.string().min(1).max(200) })).max(500) })), async (c) => {
+    const user = c.get('user')
+    let n = 0
+    for (const r of c.req.valid('json').rows) {
+      const [found] = await db.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.email, r.email), visibleTo(user, contacts.ownerId)))
+      if (found) await db.update(contacts).set({ name: r.name${takes ? ', companyId: null, ownerId: user.id' : ''} }).where(eq(contacts.id, found.id))
+      else await db.insert(contacts).values({ name: r.name, email: r.email, ownerId: user.id })
+      n++
+    }
+    return c.json({ imported: n })
+  })
+void query
+`
+  const imported = tryCase({ 'app/api/imports.ts': importer(true), ...mount('imports', 'importRoutes') })
+  ok(has(imported, 'rights', 'app/api/imports.ts', 'POST /imports', 'lead', 'contacts', 'reassign'), `imports: the lead's import that takes another person's contact is flagged (${brief(imported)})`)
+  const importOk = tryCase({ 'app/api/imports.ts': importer(false), ...mount('imports', 'importRoutes') })
+  ok(importOk.ok, `by design: an import that updates the fields of contacts the lead may change, keeping their owner, is green (${brief(importOk)})`)
+
+  // Rules within one company in a job (L12): clients see the tickets they sent; the monthly mail lists all of the company's.
+  const startsAt = readFileSync(file('app/jobs/monthly.ts'), 'utf8').match(/startsAt: new Date\('[^']+'\)/)[0]
+  const job = (own) => `// Job monthly: every month on day 1 at 00:00 (APP_TZ).
+import { and, eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { clientAccounts, tickets } from '../db/schema'
+import { sendMail } from '../api/_mail'
+import type { Job } from './_scheduler'
+
+export const monthly: Job = {
+  name: 'monthly',
+  every: '1mo',
+  ${startsAt},
+  async run() {
+    for (const a of await db.select().from(clientAccounts)) {
+      const open = await db.select({ subject: tickets.subject }).from(tickets).where(and(eq(tickets.companyId, a.companyId)${own ? ', eq(tickets.submittedBy, a.id)' : ''}))
+      if (open.length) await sendMail({ to: a.email, subject: 'Your open tickets', text: open.map((t) => t.subject).join('\\n') })
+    }
+  },
+}
+`
+  const clientRoutes = (t) => t.replaceAll("mine(c.get('account'), tickets.companyId)", "and(mine(c.get('account'), tickets.companyId), eq(tickets.submittedBy, c.get('account').id))")
+  const monthly = tryCase({ 'app/api/client.ts': clientRoutes, 'app/jobs/monthly.ts': job(false) })
+  ok(has(monthly, 'jobs', 'app/jobs/monthly.ts', 'job monthly', 'client account', 'tickets.subject', 'routes do not show'), `jobs: a monthly mail with every ticket of the company, to a client whose pages show only the ones it sent, is flagged (${brief(monthly)})`)
+  const monthlyOk = tryCase({ 'app/jobs/monthly.ts': job(false) })
+  ok(monthlyOk.ok, `by design: with the client's pages showing every ticket of the company (as generated), the same mail is green (${brief(monthlyOk)})`)
+
+  // Change logs of hidden columns (L14): an invoice's changes, with every column, read by the accountant.
+  const changes = (all) =>
+    (t) =>
+      t
+        .replace("  // crmrails:invoice-routes", `  .get('/:id/changes', async (c) => {
+    const [invoice] = await db.select({ id: invoices.id }).from(invoices).where(visibleRow(c.get('user'), Number(c.req.param('id'))))
+    if (!invoice) notFound('invoice')
+    return c.json(await db.select({ summary: activities.summary }).from(activities).where(and(eq(activities.entity, 'invoice'), eq(activities.entityId, invoice.id))))
+  })
+  // crmrails:invoice-routes`)
+        .replace("import { invoices, deals } from '../db/schema'", "import { activities, invoices, deals } from '../db/schema'")
+        .replace("changesOf(before, row, 'invoices')", all ? 'Object.keys(row).filter((k) => String(row[k as keyof typeof row]) !== String(before[k as keyof typeof before]) && k !== \'updatedAt\').map((k) => ` ${k}: ${String(before[k as keyof typeof before])} → ${String(row[k as keyof typeof row])}`).join(\',\')' : "changesOf(before, row, 'invoices')")
+  const log = tryCase({ 'app/api/invoices.ts': changes(true) })
+  ok(has(log, 'rights', 'app/api/invoices.ts', 'GET /invoices/:id/changes', 'accountant', 'invoices.dealId'), `change logs: an invoice log with the old and new deal, read by the accountant who may not see it, is flagged (${brief(log)})`)
+  const logOk = tryCase({ 'app/api/invoices.ts': changes(false) })
+  ok(logOk.ok, `by design: the same log written by changesOf (it leaves hidden columns out) is green (${brief(logOk)})`)
+
+  // Should see (B): support loses its own tickets when visibleTo filters by a rule of its own.
+  const lost = tryCase({ 'app/api/_owned.ts': [['  return rowsOf(user, ownerColumn)', "  return user.role === 'support' ? eq(ownerColumn, -1) : rowsOf(user, ownerColumn)"]] })
+  ok(has(lost, 'rights', 'app/api/tickets.ts', 'support', 'its own row of tickets'), `should see: support no longer seeing the tickets it owns fails check (${brief(lost)})`)
+
+  // Hidden account fields are dropped at runtime (ACCOUNT_RIGHTS), and an account kind may only what it is given.
+  const acc = rightsText.match(/ {2}client: \{ record: 'companies', rights: \{[^\n]*\n/)[0]
+  const hiddenAcc = tryCase({ 'app/rights.ts': [[acc, acc.replace("tickets: { rows: 'companyId', can: LOOK }", "tickets: { rows: 'companyId', can: LOOK, hide: ['subject'] }")]] })
+  ok(hiddenAcc.ok, `ACCOUNT_RIGHTS hide drops a column from the client's own routes without code changes (${brief(hiddenAcc)})`)
+
+  const t1 = Date.now()
+  const after = checkOf()
+  ok(after.ok, `the catalog app is green after the cases are put back (check took ${Date.now() - t1} ms)`)
+
+  // The upgrade path: the generated files as 0.8.0 wrote them (the invite join, the account guard and routes, the --assign
+  // routes and the manager's line, handsOver, changesOf) are brought up to date by crmrails upgrade, and check is green.
+  const deny = "throw new HTTPException(403, { message: 'your role may not hand rows to another person' })"
+  const old080 = {
+    'app/api/client-auth.ts': (t) =>
+      t
+        .replace("    const [existing] = await db.select({ id: clientAccounts.id }).from(clientAccounts).where(eq(clientAccounts.email, invite.email))\n", '')
+        .replace(/ {4}\/\/ An invite never takes over[^\n]*\n {4}if \(existing && invite\.accountId !== existing\.id\)[^\n]*\n/, '')
+        .replace("      // A forgot-password link names its account: a new password, and every other session ends.\n      if (existing) {\n        await tx.update(clientAccounts).set({ passwordHash })", "      const [existing] = await tx.select({ id: clientAccounts.id }).from(clientAccounts).where(eq(clientAccounts.email, invite.email))\n      // A new invite or a forgot-password link for an e-mail that has an account: a new password, the company of the link, and every other session ends.\n      if (existing) {\n        await tx.update(clientAccounts).set({ passwordHash, companyId: invite.companyId })")
+        .replace('companyId: account.companyId, accountId: account.id, email,', 'companyId: account.companyId, email,'),
+    'app/api/_client.ts': (t) => t.replace(/\/\/ {3}Per table:[^\n]*\n/, '').replace("import { ACCOUNT_RIGHTS } from '../rights'\nimport { actionOf, strip } from './_rights'\n", '').replace(/\/\*\* 403 unless app\/rights\.ts ACCOUNT_RIGHTS[\s\S]*?\n  \}\)\n\n/, ''),
+    'app/api/client.ts': (t) => t.replace(/ {2}\/\/ What app\/rights\.ts ACCOUNT_RIGHTS[^\n]*\n( {2}\.use\('[^']*', allowAccount\('\w+'\)\)\n)+/, '').replace('import { allowAccount, mine,', 'import { mine,'),
+    'app/api/tasks.ts': (t) =>
+      t
+        .replace(`    // Handed to someone on the team (with reassign in app/rights.ts), or kept by whoever adds it.\n    const ownerId = data.ownerId ?? user.id\n    if (handsOver(user, 'tasks', data) && !can(user, 'tasks', 'reassign')) ${deny}\n`, '    // Handed to someone on the team (a manager may give it to a colleague), or kept by whoever adds it.\n    const ownerId = data.ownerId ?? user.id\n')
+        .replace(`    if (handsOver(user, 'tasks', data, before) && !can(user, 'tasks', 'reassign')) ${deny}\n`, ''),
+    'app/rights.ts': [["    tasks: { rows: 'own', can: EVERYTHING },", "    tasks: { rows: 'own', can: WORK },"]],
+    'app/api/_rights.ts': (t) => t.replace(/\/\*\*\n \* Whether a write hands a row[\s\S]*?\n\}\n\n/, ''),
+    'app/api/_activity.ts': (t) =>
+      t
+        .replace("import { ACCOUNT_RIGHTS, RIGHTS, type Rights } from '../rights'\n", '')
+        .replace(/\/\*\* Columns of `table`[\s\S]*?\n\}\n\n/, '')
+        .replace("after: Record<string, unknown>, table?: string): string {\n  const skip = ['id', 'createdAt', 'updatedAt', 'orgId', 'externalSource', 'externalId', ...hiddenColumns(table)]", "after: Record<string, unknown>): string {\n  const skip = ['id', 'createdAt', 'updatedAt', 'orgId', 'externalSource', 'externalId']"),
+  }
+  for (const [rel, change] of Object.entries(old080)) {
+    const path = file(rel)
+    let text = readFileSync(path, 'utf8')
+    const was = text
+    if (typeof change === 'function') text = change(text)
+    else for (const [from, to] of change) text = text.replace(from, to)
+    writeFileSync(path, text)
+    if (text === was) ok(false, `smoke: the 0.8.0 text of ${rel} was not made`)
+  }
+  // tasks.ts in 0.8.0 called changesOf(before, row) without the table; the invites table had no accountId (left: a migration).
+  writeFileSync(file('app/api/tasks.ts'), readFileSync(file('app/api/tasks.ts'), 'utf8').replace("changesOf(before, row, 'tasks')", 'changesOf(before, row)'))
+  const up = lcli('upgrade')
+  const upgraded = checkOf()
+  const task = readFileSync(file('app/api/tasks.ts'), 'utf8')
+  ok(up.status === 0 && up.stdout.includes('Changed: access fixes') && ['app/api/client-auth.ts', 'app/api/_client.ts', 'app/api/client.ts', 'app/api/tasks.ts', 'app/rights.ts', 'app/api/_rights.ts', 'app/api/_activity.ts'].every((f) => up.stdout.includes(f)) && task.includes("can(user, 'tasks', 'reassign')") && readFileSync(file('app/api/client-auth.ts'), 'utf8').includes('invite.accountId !== existing.id') && readFileSync(rightsPath, 'utf8').includes("tasks: { rows: 'own', can: EVERYTHING }"), `crmrails upgrade brings the 0.8.0 files up to date with a Changed: line (${up.stdout.trim().slice(0, 900)} ${up.stderr.slice(0, 300)})`)
+  ok(upgraded.ok, `the upgraded app is green (${brief(upgraded)})`)
+  const again = lcli('upgrade')
+  ok(again.stdout.includes('up to date'), `a second upgrade has nothing to do (${again.stdout.trim().slice(0, 300)})`)
+  rmSync(base, { recursive: true, force: true })
 }
 
 // ---- interface languages beyond English and Russian: complete catalogs, apps fully translated, formats, crmrails lang ----

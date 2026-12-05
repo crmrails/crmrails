@@ -26,9 +26,9 @@ export function rightLine(table, r) {
   return `${table}: { ${parts.join(', ')} },`
 }
 
-/** What a manager may do with a table a generator made: their own rows of an owned table, every row of a shared one. */
-export function managerRight({ shared = false, ledger = false, rows, can } = {}) {
-  return { rows: rows ?? (shared ? 'all' : 'own'), can: can ?? (ledger ? 'ADD' : 'WORK') }
+/** What a manager may do with a table a generator made: their own rows of an owned table, every row of a shared one; rows of an --assign table they may hand to a colleague. */
+export function managerRight({ shared = false, ledger = false, assign = false, rows, can } = {}) {
+  return { rows: rows ?? (shared ? 'all' : 'own'), can: can ?? (ledger ? 'ADD' : assign ? 'EVERYTHING' : 'WORK') }
 }
 
 const text = (root) => readFileSync(join(root, RIGHTS_FILE), 'utf8')
@@ -46,6 +46,12 @@ function hasLine(root, marker, table) {
 export function addTableRight(root, table, opts = {}) {
   if (!existsSync(join(root, RIGHTS_FILE)) || hasLine(root, 'rights-manager', table)) return false
   return insertAtMarker(root, { file: RIGHTS_FILE, marker: 'rights-manager', line: rightLine(table, managerRight(opts)) })
+}
+
+/** A column whose values are unique across every owner on purpose: GLOBAL_UNIQUE in app/rights.ts (when it has the list). */
+export function addGlobalUnique(root, column) {
+  if (!existsSync(join(root, RIGHTS_FILE)) || !text(root).includes('// crmrails:global-unique') || text(root).includes(`'${column}',`)) return false
+  return insertAtMarker(root, { file: RIGHTS_FILE, marker: 'global-unique', line: `'${column}',` })
 }
 
 /** A role's block: { table: { rows, can } } with can a list name (WORK, LOOK, ADD) or an array literal. */
@@ -144,7 +150,7 @@ export function ensureRights(root) {
   copyFileSync(join(TEMPLATE_DIR, 'app', 'rights.ts'), join(root, RIGHTS_FILE))
   copyFileSync(join(TEMPLATE_DIR, 'app', 'api', '_rights.ts'), join(api, '_rights.ts'))
   changed.push(RIGHTS_FILE, 'app/api/_rights.ts')
-  for (const [t, e] of Object.entries(config.entities ?? {})) addTableRight(root, t, { shared: e.shared, ledger: e.ledger })
+  for (const [t, e] of Object.entries(config.entities ?? {})) addTableRight(root, t, { shared: e.shared, ledger: e.ledger, assign: e.assign })
   for (const b of [...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {})]) addTableRight(root, b, { shared: true })
   // Tables of the framework that are read through visibleTo: the activity log (by userId), payments, saved views.
   const dbText = (f) => (existsSync(join(root, 'app', 'db', f)) ? readFileSync(join(root, 'app', 'db', f), 'utf8') : '')

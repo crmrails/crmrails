@@ -7,6 +7,7 @@
 import { notifyAccount } from './notifications.mjs'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { allowAccountCode } from '../lib/leakfix.mjs'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { addAccountRights, accountRights, ensureRights } from '../lib/rights.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
@@ -287,12 +288,13 @@ export const ${k}Sessions = sqliteTable('${snake(k)}_sessions', {
   expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
 })
 
-/** One-time invite links from staff. Only the SHA-256 of the token is stored. */
+/** One-time links: invites from staff, and forgot-password links (accountId: the one account the link resets). Only the SHA-256 of the token is stored. */
 export const ${k}Invites = sqliteTable('${snake(k)}_invites', {
   tokenHash: text('token_hash').primaryKey(),
   ${R}: integer('${col}')
     .notNull()
     .references(() => ${rec.plural}.id, { onDelete: 'cascade' }),
+  accountId: integer('account_id').references(() => ${k}Accounts.id, { onDelete: 'cascade' }),
   email: text('email').notNull(),
   name: text('name').notNull(),
   expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
@@ -310,6 +312,7 @@ function guardFile({ k, K, rec, sees }) {
 //   Router:       new Hono<AccountEnv>().use('*', requireAccount)
 //   Every query:  .where(mine(c.get('account'), ${S ? `${S.plural}.${S.by.key}` : `<table>.${R}`}))
 //   New rows:     ${R}: c.get('account').${R} — never from the request body
+//   Per table:    .use('/<table>/*', allowAccount('<table>')) — what app/rights.ts ACCOUNT_RIGHTS.${k} gives them, without its hidden columns
 import { createMiddleware } from 'hono/factory'
 import { getCookie } from 'hono/cookie'
 import { HTTPException } from 'hono/http-exception'
@@ -317,6 +320,8 @@ import { and, eq, gt } from 'drizzle-orm'
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { db } from '../db/client'
 import { ${k}Accounts, ${k}Sessions } from '../db/schema'
+import { ACCOUNT_RIGHTS } from '../rights'
+import { actionOf, strip } from './_rights'
 
 export const COOKIE = '${snake(k)}_sid'
 const SESSION_DAYS = 30
@@ -342,6 +347,7 @@ export const requireAccount = createMiddleware<AccountEnv>(async (c, next) => {
   await next()
 })
 
+${allowAccountCode(k)}
 /** Filter for "rows of this ${words(k)}": the row's link to ${rec.plural} is the account's ${words(rec.singular)}. */
 export function mine(account: Account, column: SQLiteColumn) {
   return eq(column, account.${R})
@@ -414,13 +420,15 @@ function authFile(a) {
   body.push(`      .from(${k}Invites)`)
   body.push(`      .where(and(eq(${k}Invites.tokenHash, hashToken(token)), isNull(${k}Invites.usedAt), gt(${k}Invites.expiresAt, new Date())))`)
   body.push(`    if (!invite) throw new HTTPException(410, { message: 'this invite link was already used or has expired; ask for a new one' })`)
+  body.push(`    const [existing] = await db.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email))`)
+  body.push(`    // An invite never takes over an account that exists: its password, sessions and ${words(rec.singular)} stay; its owner signs in.`)
+  body.push(`    if (existing && invite.accountId !== existing.id) throw new HTTPException(409, { message: 'this email already has an account; sign in instead' })`)
   body.push(`    const passwordHash = await hashPassword(password)`)
   body.push(`    const accountId = await db.transaction(async (tx) => {`)
   body.push(`      await tx.update(${k}Invites).set({ usedAt: new Date() }).where(eq(${k}Invites.tokenHash, invite.tokenHash))`)
-  body.push(`      const [existing] = await tx.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email))`)
-  body.push(`      // A new invite or a forgot-password link for an e-mail that has an account: a new password, the ${words(rec.singular)} of the link, and every other session ends.`)
+  body.push(`      // A forgot-password link names its account: a new password, and every other session ends.`)
   body.push(`      if (existing) {`)
-  body.push(`        await tx.update(${k}Accounts).set({ passwordHash, ${R}: invite.${R} }).where(eq(${k}Accounts.id, existing.id))`)
+  body.push(`        await tx.update(${k}Accounts).set({ passwordHash }).where(eq(${k}Accounts.id, existing.id))`)
   body.push(`        await tx.delete(${k}Sessions).where(eq(${k}Sessions.accountId, existing.id))`)
   body.push(`        return existing.id`)
   body.push(`      }`)
@@ -436,7 +444,7 @@ function authFile(a) {
   body.push(`    const [account] = await db.select().from(${k}Accounts).where(eq(${k}Accounts.email, email))`)
   body.push(`    if (account) {`)
   body.push(`      const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')`)
-  body.push(`      await db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}: account.${R}, email, name: account.name, expiresAt: new Date(Date.now() + 30 * 60_000) })`)
+  body.push(`      await db.insert(${k}Invites).values({ tokenHash: hashToken(token), ${R}: account.${R}, accountId: account.id, email, name: account.name, expiresAt: new Date(Date.now() + 30 * 60_000) })`)
   body.push(`      const link = \`\${(process.env.APP_URL ?? new URL(c.req.url).origin).replace(/\\/$/, '')}/#/${k}/join/\${token}\``)
   body.push(`      await sendMail({`)
   body.push(`        to: email,`)
@@ -645,6 +653,9 @@ function routesFile(a) {
   B.push('')
   B.push(`export const ${k}CabinetRoutes = new Hono<AccountEnv>()`)
   B.push(`  .use('*', requireAccount)`)
+  B.push(`  // What app/rights.ts ACCOUNT_RIGHTS.${k} gives them on each table (403 otherwise), without the columns it hides.`)
+  B.push(`  .use('/summary', allowAccount('${rt}'))`)
+  for (const e of [...sees, ...reads]) B.push(`  .use('/${e.plural}/*', allowAccount('${e.plural}'))`)
   B.push(`  // Their own ${words(rec.singular)} only: its id is the account's ${R}.`)
   B.push(`  .get('/summary', async (c) => {`)
   B.push(`    const [row] = await db.select(summaryFields()).from(${rt}).where(mine(c.get('account'), ${rt}.id))`)
@@ -716,7 +727,7 @@ function routesFile(a) {
   H.push(`import { ${used(code, ['body', 'query']).join(', ')} } from './_validate'`)
   H.push(`import { notFound } from './_owned'`)
   if (code.includes('sendStored(')) H.push(`import { sendStored } from './_files'`)
-  H.push(`import { ${['mine', 'requireAccount', ...(code.includes('account: Account') ? ['type Account'] : []), 'type AccountEnv'].join(', ')} } from './_${k}'`)
+  H.push(`import { ${['allowAccount', 'mine', 'requireAccount', ...(code.includes('account: Account') ? ['type Account'] : []), 'type AccountEnv'].join(', ')} } from './_${k}'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }
 
@@ -1204,6 +1215,17 @@ function testFile(a) {
   T.push(`  expect(joined.cookie).toContain(\`\${COOKIE}=\`)`)
   T.push(`  expect((await send(joined.cookie.split(';')[0], 'GET', '${ownPath}')).status).toBe(200)`)
   T.push(`  expect((await send('', 'POST', '/${k}-auth/join', { token, password: 'secret-123' })).status).toBe(410)`)
+  T.push(`})`)
+  T.push('')
+  T.push(`test('an invite to the e-mail of an existing account changes nothing on it: not its password, sessions or ${words(rec.singular)}', async () => {`)
+  T.push(`  const a = ${k}(seed(${rec.plural}).id)`)
+  T.push(`  const other = seed(${rec.plural})`)
+  T.push(`  const sent = await as('admin').request('POST', '/${k}-access', { ${R}: other.id, email: a.account.email, name: 'Someone else' })`)
+  T.push(`  const token = String(sent.body.link).split('/').pop()`)
+  T.push(`  expect((await send('', 'POST', '/${k}-auth/join', { token, password: 'taken-over-123' })).status).toBe(409)`)
+  T.push(`  const [after] = await db.select().from(${k}Accounts).where(eq(${k}Accounts.id, a.account.id))`)
+  T.push(`  expect([after.${R}, after.passwordHash]).toEqual([a.account.${R}, a.account.passwordHash])`)
+  T.push(`  expect((await a.request('GET', '${ownPath}')).status).toBe(200)`)
   T.push(`})`)
   T.push('')
   T.push(`test('a forgotten password: the same answer for any e-mail; the link sets a new password once and ends the other sessions', async () => {`)

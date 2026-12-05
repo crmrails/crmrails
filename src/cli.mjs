@@ -10,7 +10,7 @@ import { addReport } from './commands/report.mjs'
 import { addPrint } from './commands/print.mjs'
 import { check } from './commands/check.mjs'
 import { tryApp } from './commands/try.mjs'
-import { db } from './commands/db.mjs'
+import { db, generateMigration } from './commands/db.mjs'
 import { moveToPostgres } from './commands/move.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
 import { ship } from './commands/ship.mjs'
@@ -27,6 +27,7 @@ import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
 import { ensureDeployFiles, ensureI18n, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
 import { addTexts, appLang, localeFile, localeKeys, todoLine } from './lib/i18n.mjs'
 import { setLang } from './commands/lang.mjs'
@@ -269,6 +270,15 @@ function upgradeTheme() {
       rights.other = true
     }
   }
+  // 0.8.1: generated code that let a role or an outside account reach rows app/rights.ts does not give (src/lib/leakfix.mjs).
+  const fixes = leakFixes(root)
+  if (fixes.changed.length) {
+    console.log(`Changed: access fixes of crmrails ${VERSION}: ${fixes.changed.join('; ')}`)
+    if (fixes.migrate) console.log(`migration: ${generateMigration(root).message}`)
+    else if (fixes.changed.some((c) => c.startsWith('app/db/'))) console.log('migration: run bunx crmrails db (a new column)')
+    rights.other = true
+  }
+  for (const h of fixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   if (changed.length || deploy.length || i18n.length || notify.length) rights.other = true
   return rights
 }

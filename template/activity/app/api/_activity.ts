@@ -3,6 +3,7 @@
 import { db, type Tx } from '../db/client'
 import { activities } from '../db/schema'
 import type { SessionUser } from './_guard'
+import { ACCOUNT_RIGHTS, RIGHTS, type Rights } from '../rights'
 
 type Action = (typeof activities.$inferInsert)['action']
 
@@ -10,12 +11,19 @@ export async function logActivity(user: Pick<SessionUser, 'id'>, entity: string,
   await tx.insert(activities).values({ userId: user.id, entity, entityId, action, summary })
 }
 
+/** Columns of `table` (every table when not given) that a role or an account kind may not see: app/rights.ts hide. */
+function hiddenColumns(table?: string): string[] {
+  const all: Rights[] = [...Object.values(RIGHTS), ...Object.values(ACCOUNT_RIGHTS).map((a) => a.rights)].filter((g): g is Rights => !!g)
+  return all.flatMap((g) => Object.entries(g).filter(([t]) => !table || t === table || t === '*').flatMap(([, r]) => [...(r.hide ?? [])]))
+}
+
 /**
- * What an edit changed, for the log: changesOf(before, row) → ': stage lead → won, amount 100.00 → 250.00'
- * ('' when nothing did). Cents show as units, links and people as #id, moments in UTC; files are left out.
+ * What an edit changed, for the log: changesOf(before, row, 'deals') → ': stage lead → won, amount 100.00 → 250.00'
+ * ('' when nothing did). Cents show as units, links and people as #id, moments in UTC; files are left out, and so are
+ * columns app/rights.ts hides from someone (whoever reads the log would see them).
  */
-export function changesOf(before: Record<string, unknown>, after: Record<string, unknown>): string {
-  const skip = ['id', 'createdAt', 'updatedAt', 'orgId', 'externalSource', 'externalId']
+export function changesOf(before: Record<string, unknown>, after: Record<string, unknown>, table?: string): string {
+  const skip = ['id', 'createdAt', 'updatedAt', 'orgId', 'externalSource', 'externalId', ...hiddenColumns(table)]
   const show = (key: string, v: unknown) => {
     if (v === null || v === undefined || v === '') return '—'
     if (v instanceof Date) return v.toISOString().slice(0, 16).replace('T', ' ').replace(/ 00:00$/, '')

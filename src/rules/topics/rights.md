@@ -19,9 +19,15 @@ Every role (`ROLES` in `app/db/auth.ts`) and every kind of outside account has i
 - `hide`: columns the role never gets. `allow('<table>')` drops them from the router's JSON and exports; a route elsewhere that shows the table leaves them out itself.
 - `shows`: columns of linked tables the role sees through these rows by design (a ticket's assignee sees the customer's name); check does not flag them.
 - Default deny: a role, an account kind or a table that is not listed gets nothing: 403 on its routes, no rows from `visibleTo`. A new table: managers get a line from `add entity`; other roles get nothing until you add one.
-- `ACCOUNT_RIGHTS`: what each account kind (`add accounts`) sees: its record (`rows: 'id'`) and rows linked to it (`rows: '<link>'`).
+- `ACCOUNT_RIGHTS`: what each account kind (`add accounts`) sees: its record (`rows: 'id'`) and rows linked to it (`rows: '<link>'`), with `can` and `hide` as for roles; the account routes read it through `allowAccount('<table>')`.
 - `OWNER_STAYS`: tables whose rows keep their owner when the row they belong to is handed to someone else (otherwise a handover or a transfer moves them too).
+- `GLOBAL_UNIQUE`: columns unique across all owners on purpose (`'invoices.number'`); any other unique value is unique per owner.
 
 In code: `.use('*', requireUser, allow('deals'))` on every router of a table (403 for what the role may not do); `visibleTo(user, deals.ownerId)` in every query (it reads `rows`); `can(user, 'deals', 'reassign')` for an action the method does not say. A role check by name (`user.role === 'lead'`) in a route is the old way: put it in the table.
+
+The same rules hold for everything derived from rows, not only the rows themselves:
+- a write that gives a row to another person needs reassign: `if (handsOver(user, 'tasks', data, before) && !can(user, 'tasks', 'reassign'))` → 403;
+- a joined table keeps `visibleTo` in its join; `changesOf(before, row, '<table>')` leaves hidden columns out;
+- unique values are per owner, unless listed in `GLOBAL_UNIQUE`.
 
 `crmrails check` reads this file and calls every route as each role and account kind (`crmrails help check`). Apps made before it: `bunx crmrails upgrade` writes it from crmrails.json.

@@ -61,7 +61,7 @@ The self-test makes again the 15 leaks that an independent audit found after 100
     fix: filter the query that reads tickets with visibleTo(c.get('user'), tickets.ownerId) from ./_owned (it follows app/rights.ts), or answer 403 unless can(user, 'tickets', 'read') from ./_rights
 ```
 
-What this does not prove: that `app/rights.ts` says what the owner meant (check holds the code to the table, not the table to the owner); and check is a safety net, not a proof: internal testing found leaks it does not report yet, which will be fixed in the next versions. Apps made before it: `bunx crmrails upgrade` writes `app/rights.ts` from `crmrails.json`. Recipe: `crmrails help rights`.
+What this does not prove: that `app/rights.ts` says what the owner meant (check holds the code to the table, not the table to the owner); and check is a safety net, not a proof: internal testing keeps looking for leaks it does not report ({{since: 0.8.1}} fixes the known access leaks found by internal testing). Apps made before it: `bunx crmrails upgrade` writes `app/rights.ts` from `crmrails.json`. Recipe: `crmrails help rights`.
 
 ## Payments: the rules check enforces {#payments}
 

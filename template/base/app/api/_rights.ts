@@ -25,6 +25,16 @@ export function rightOf(role: string, table: string): Right | undefined {
 /** Whether the person's role may do `action` on `table`. */
 export const can = (user: SessionUser, table: string, action: Action) => !!rightOf(user.role, table)?.can.includes(action)
 
+/**
+ * Whether a write hands a row to someone else: it sets ownerId, or the column that makes the row this person's (rows:
+ * 'assigneeId' in app/rights.ts), to another person. Needs reassign: if (handsOver(user, 'tasks', data, before) && !can(…)).
+ */
+export function handsOver(user: SessionUser, table: string, data: Record<string, unknown>, before: Record<string, unknown> = {}) {
+  const rows = rightOf(user.role, table)?.rows
+  const columns = ['ownerId', ...(rows && !['own', 'all', 'none'].includes(rows) && !(rows in ROW_RULES) ? [rows] : [])]
+  return columns.some((k) => data[k] != null && data[k] !== before[k] && data[k] !== user.id)
+}
+
 /** What a request does: GET reads (…/export exports), POST to the list creates, DELETE deletes, anything else updates. */
 export function actionOf(method: string, path: string): Action {
   if (method === 'GET' || method === 'HEAD') return /\/export\/?$/.test(path) ? 'export' : 'read'

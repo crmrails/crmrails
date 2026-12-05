@@ -466,17 +466,19 @@ const BULK_RU = ['{n} selected', 'Select', 'Select the page', 'Clear', 'Set stat
 export function addFollowerMoves(root) {
   const config = loadConfig(root)
   const changed = []
-  for (const T of config.bulk ?? []) {
+  // The bulk route (set.ownerId) and the PATCH of an --assign table (ownerId): each has a marker of its own.
+  const spots = [...(config.bulk ?? []).map((T) => ({ T, marker: 'owner-moves', ids: 'ids', owner: 'set.ownerId' })), ...Object.entries(config.entities ?? {}).filter(([, c]) => c.assign).map(([T]) => ({ T, marker: 'handover-moves', ids: '[id]', owner: 'rows[0].ownerId' }))]
+  for (const { T, marker: name, ids, owner } of spots) {
     const rel = `app/api/${T}.ts`
     if (!existsSync(join(root, rel))) continue
     let text = readFileSync(join(root, rel), 'utf8')
-    const marker = text.match(new RegExp(`^(\\s*)// crmrails:${T}-owner-moves$`, 'm'))
+    const marker = text.match(new RegExp(`^(\\s*)// crmrails:${T}-${name}$`, 'm'))
     if (!marker) continue
-    const moves = followerMoves(config, T).filter((m) => !text.includes(m.line))
+    const moves = followerMoves(config, T, ids, new Set([T]), owner).filter((m) => !text.includes(m.line))
     if (!moves.length) continue
     text = text.replace(marker[0], moves.map((m) => marker[1] + m.line).join('\n') + '\n' + marker[0])
-    write(root, rel, addImport(text, '../db/schema', moves.map((m) => m.table)))
-    changed.push(rel)
+    write(root, rel, addImport(addImport(text, '../db/schema', moves.map((m) => m.table)), 'drizzle-orm', ['inArray']))
+    if (!changed.includes(rel)) changed.push(rel)
   }
   return changed
 }
@@ -498,13 +500,13 @@ function followers(config, plural) {
  * The updates that move followers (and their followers) to the new owner: each picks its rows by the ids of the rows above it.
  * Returns [{ table, line }]; a table met twice (a loop of links) is moved once.
  */
-function followerMoves(config, plural, idsExpr = 'ids', seen = new Set([plural])) {
+function followerMoves(config, plural, idsExpr = 'ids', seen = new Set([plural]), owner = 'set.ownerId') {
   const out = []
   for (const m of followers(config, plural)) {
     if (seen.has(m.table)) continue
     seen.add(m.table)
-    out.push({ table: m.table, line: `await tx.update(${m.table}).set({ ownerId: set.ownerId }).where(inArray(${m.table}.${m.key}, ${idsExpr}))` })
-    out.push(...followerMoves(config, m.table, `tx.select({ id: ${m.table}.id }).from(${m.table}).where(inArray(${m.table}.${m.key}, ${idsExpr}))`, seen))
+    out.push({ table: m.table, line: `await tx.update(${m.table}).set({ ownerId: ${owner} }).where(inArray(${m.table}.${m.key}, ${idsExpr}))` })
+    out.push(...followerMoves(config, m.table, `tx.select({ id: ${m.table}.id }).from(${m.table}).where(inArray(${m.table}.${m.key}, ${idsExpr}))`, seen, owner))
   }
   return out
 }
@@ -564,7 +566,7 @@ function bulkRoutes(e, config) {
     if (e.flow) R.push(`        checkMove(before.${St.key}, set.${St.key})`)
     R.push(`        const [row] = await tx.update(${T}).set(set).where(${one}).returning()`)
     R.push(`        if (!row) notFound('${words(e.singular)}')`)
-    R.push(`        await logActivity(user, '${e.singular}', row.id, 'updated', ${labelRow} + changesOf(before, row), tx)`)
+    R.push(`        await logActivity(user, '${e.singular}', row.id, 'updated', ${labelRow} + changesOf(before, row, '${T}'), tx)`)
   }
   R.push(`      }`)
   if (e.owned) {
@@ -643,12 +645,15 @@ function bulkTest(e, moving = []) {
     L.push(`  expect((await b.request('GET', \`/${T}/\${theirs.id}\`)).body.${St ? St.key : 'id'}).toBe(${St ? `${e.statusConst}[0]` : 'theirs.id'})`)
     L.push(`})`)
     L.push('')
-    L.push(`test('only an admin hands ${words(T)} to another person; they are then that person\\'s', async () => {`)
+    // An --assign table: managers have reassign on it in app/rights.ts (they give tasks to colleagues); other tables: admins only.
+    const managers = !!e.config?.assign
+    L.push(managers ? `test('a manager (reassign on ${words(T)} in app/rights.ts) and an admin hand ${words(T)} to another person; they are then that person\\'s', async () => {` : `test('only an admin hands ${words(T)} to another person; they are then that person\\'s', async () => {`)
     L.push(`  const admin = as('admin')`)
     L.push(`  const a = as('manager')`)
     L.push(`  const b = as('manager')`)
     L.push(`  const row = seed(${T}, { ownerId: a.user.id })`)
-    L.push(`  expect((await a.request('POST', '/${T}/bulk', { ids: [row.id], set: { ownerId: b.user.id } })).status).toBe(403)`)
+    if (managers) L.push(`  expect((await a.request('POST', '/${T}/bulk', { ids: [seed(${T}, { ownerId: a.user.id }).id], set: { ownerId: b.user.id } })).status).toBe(200)`)
+    else L.push(`  expect((await a.request('POST', '/${T}/bulk', { ids: [row.id], set: { ownerId: b.user.id } })).status).toBe(403)`)
     L.push(`  expect((await admin.request('POST', '/${T}/bulk', { ids: [row.id], set: { ownerId: 999999 } })).status).toBe(404)`)
     L.push(`  expect((await admin.request('POST', '/${T}/bulk', { ids: [row.id], set: { ownerId: b.user.id } })).status).toBe(200)`)
     L.push(`  expect((await b.request('GET', \`/${T}/\${row.id}\`)).status).toBe(200)`)
@@ -1176,8 +1181,8 @@ function notifyAssignee(root, out) {
     `${pad}}`,
   ]
   const created = "    await logActivity(user, 'task', row.id, 'created', String(row.title ?? '#' + row.id))\n"
-  const updated = "    await logActivity(user, 'task', row.id, 'updated', String(row.title ?? '#' + row.id) + changesOf(before, row))\n"
-  if (!text.includes(created) || !text.includes(updated) || !text.includes("import { t } from '../i18n'\n")) {
+  const updated = ["    await logActivity(user, 'task', row.id, 'updated', String(row.title ?? '#' + row.id) + changesOf(before, row, 'tasks'))\n", "    await logActivity(user, 'task', row.id, 'updated', String(row.title ?? '#' + row.id) + changesOf(before, row))\n"].find((l) => text.includes(l)) ?? ''
+  if (!text.includes(created) || !updated || !text.includes("import { t } from '../i18n'\n")) {
     out.push(`  by hand: in POST and PATCH of ${rel}, await notify({ userId: row.ownerId }, { kind: 'assignment', subject, text, link: \`/tasks/\${row.id}\` }) when the assignee is someone else (app/api/_notify.ts)`)
     return
   }
