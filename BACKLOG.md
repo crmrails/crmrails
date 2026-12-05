@@ -75,7 +75,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 
 **1.0 release criteria**, each checked and written down before the version is cut:
 
-1. **Upgrades**: `crmrails upgrade` moves an app made with any 0.x from 0.5 on to the current version, generated files updated and hand edits kept; tested on a customized app per minor version.
+1. **Upgrades**: from 1.0 on, `crmrails upgrade` moves an app made with any earlier 1.x to the current version, generated files updated and hand edits kept, tested on a customized app per minor version. Apps made with 0.x versions are not covered (there are no production users of 0.x yet); 0.x stays upgradable on a best-effort basis through `crmrails upgrade` as it is today.
 2. **Stable contracts**: the layout of a generated app, the helpers agents call (`visibleTo`, `sendMail`/`notify`, `logActivity`, the test harness), `check` and `status --json` output shapes and the CLI flags are documented and covered by tests; breaking any of them needs a major version.
 3. **Real services**: every deploy path (`ship` to a VPS, `ship fly`, `--provider hetzner|digitalocean`), off-server backups to R2 or S3 with a restore, Stripe payments and the Telegram and SMS channels have each been run against a real account at least once, with the run written up.
 4. **Security**: the leak catalog in the self-test is green (every leak found by any 100-changes run so far, check failing on each), and the regular 100-changes run on the release candidate finds no leak that check misses; an outside review of `check`'s probe and the generated auth, rights and payment code with no open finding of high severity.
