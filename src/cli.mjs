@@ -10,6 +10,7 @@ import { addReport } from './commands/report.mjs'
 import { addPrint } from './commands/print.mjs'
 import { check } from './commands/check.mjs'
 import { tryApp } from './commands/try.mjs'
+import { selection } from './commands/selection.mjs'
 import { db, generateMigration } from './commands/db.mjs'
 import { moveToPostgres } from './commands/move.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
@@ -26,7 +27,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureDeployFiles, ensureI18n, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
 import { addTexts, appLang, localeFile, localeKeys, todoLine } from './lib/i18n.mjs'
@@ -131,10 +132,15 @@ Usage:
                                      tests, secrets, migrations (one line of JSON; crmrails help check)
   crmrails upgrade                   bring an app made by an earlier crmrails up to this one (app/rights.ts, theme, deploy
                                      files); every add does it too
-  crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's
+  crmrails try [--visual] [--pages /a,/b*]
+                                     runs the app on a temporary database as an admin and two managers: every entity's
                                      endpoints, public forms, pages (--tenants apps: and a second organization's admin;
                                      with roles or accounts: a person of each role and two accounts of each kind);
-                                     stops it and prints pass/fail
+                                     stops it and prints pass/fail; --visual: every page in a headless Chrome as each
+                                     person, desktop, phone and dark: screenshots in .crmrails/visual/ and layout
+                                     findings as JSON lines (crmrails help visual)
+  crmrails selection                 what the person pointed at with the Point button of bun run dev: file, line,
+                                     component, table (one line of JSON)
   crmrails snapshot | undo [--code]  save / restore code and the local database
   crmrails ship fly [--app name] [--region ams] [--domain d]
                                      no server needed: the app on Fly.io (the person signs in with fly auth login in a
@@ -166,6 +172,7 @@ optionValue('--example')
 optionValue('--db')
 optionValue('--to')
 optionValue('--url')
+optionValue('--pages')
 if (cmd === 'create') for (const o of THEME_OPTIONS) optionValue(o)
 const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
@@ -228,7 +235,8 @@ const commands = {
   import: () => importData(rest),
   packs: () => listPacks(),
   check: () => check({ pretty: flags.has('--pretty') }),
-  try: () => tryApp(),
+  try: () => tryApp({ visual: flags.has('--visual') || !!optionValue('--pages'), pages: optionValue('--pages') }),
+  selection: () => selection(),
   db: () => (optionValue('--to') ? moveToPostgres({ to: optionValue('--to'), url: optionValue('--url') }) : db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') })),
   snapshot: () => snapshot(),
   undo: () => undo({ code: flags.has('--code') }),
@@ -258,7 +266,10 @@ function upgradeTheme() {
   if (i18n.length) console.log(`language settings added to this app (crmrails ${VERSION}): ${i18n.join(', ')}`)
   const notify = ensureNotify(root)
   if (notify.length) console.log(`added to this app (crmrails ${VERSION}): ${notify.join(', ')} (notify(): reminders, bookings and assignments go through it)`)
+  const inspector = ensureInspector(root)
+  if (inspector.changed.length) console.log(`the Point button of bun run dev added to this app (crmrails ${VERSION}): ${inspector.changed.join(', ')} (crmrails help visual)`)
   const rights = ensureRights(root)
+  rights.byHand.push(...inspector.byHand)
   if (rights.changed.length) console.log(`app/rights.ts added to this app (crmrails ${VERSION}): ${rights.changed.join(', ')}; a role or table it does not list now gets nothing (crmrails help rights)`)
   for (const h of rights.byHand) console.log(`  by hand: ${h}`)
   // The 403 messages of app/api/_rights.ts in the app's dictionary (nothing in an English app).
@@ -279,7 +290,7 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of fixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
-  if (changed.length || deploy.length || i18n.length || notify.length) rights.other = true
+  if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length) rights.other = true
   return rights
 }
 

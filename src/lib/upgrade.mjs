@@ -283,3 +283,36 @@ export function ensureI18n(root) {
   }
   return changed
 }
+
+// ---- the inspector (crmrails 0.9): app/dev/, bunfig.toml [serve.static], the route of the Point button ----
+const INSPECTOR_FILES = ['app/dev/plugin.ts', 'app/dev/inspector.ts', 'app/dev/selection.ts']
+
+/**
+ * An app made before 0.9: the dev-only marks and Point button of `bun run dev` (app/dev/, the [serve.static] plugin in
+ * bunfig.toml, POST /__crmrails/selection in server.ts). Returns { changed, byHand }.
+ */
+export function ensureInspector(root) {
+  const out = { changed: [], byHand: [] }
+  if (!existsSync(join(root, 'server.ts')) || !existsSync(join(root, 'app', 'ui', 'main.tsx')) || existsSync(join(root, 'app', 'dev', 'plugin.ts'))) return out
+  mkdirSync(join(root, 'app', 'dev'), { recursive: true })
+  out.changed.push(...ensureTemplateFiles(root, INSPECTOR_FILES))
+  const bunfig = join(root, 'bunfig.toml')
+  const conf = existsSync(bunfig) ? readFileSync(bunfig, 'utf8') : ''
+  if (!conf.includes('[serve.static]')) {
+    writeFileSync(bunfig, `${conf.trimEnd()}\n\n${tail('bunfig.toml', '# bun run dev: marks')}`.trimStart())
+    out.changed.push('bunfig.toml')
+  } else if (!conf.includes('app/dev/plugin.ts')) out.byHand.push('bunfig.toml: add "./app/dev/plugin.ts" to plugins under [serve.static]')
+  const server = readFileSync(join(root, 'server.ts'), 'utf8')
+  if (!server.includes('saveSelection')) {
+    const route = tail('server.ts', '    // development only: the Point button').split('\n').slice(0, 2).map((l) => l.trim())
+    try {
+      if (!/\bconst dev\b/.test(server)) throw new Error('no const dev')
+      insertAtMarker(root, { file: 'server.ts', marker: 'server-imports', line: "import { saveSelection } from './app/dev/selection'" })
+      for (const line of route) insertAtMarker(root, { file: 'server.ts', marker: 'server-routes', line })
+      out.changed.push('server.ts')
+    } catch {
+      out.byHand.push(`server.ts: import { saveSelection } from './app/dev/selection' and, in routes, ${route[1]}`)
+    }
+  }
+  return out
+}

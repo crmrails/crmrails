@@ -14,8 +14,9 @@
 // may only read, and sees only its rows (own, all, or assigned to it). Accounts (crmrails add accounts): staff invite two
 // accounts of each kind to two records; each sees and adds only rows of its own record, never opens staff routes, and
 // staff never open theirs. File fields follow the row: a role or an account downloads a file exactly when it sees the row.
-// The browser bundle is built and the page and its assets must answer 200. Prints one line per area, then
-// "all passed" or "N failed"; exit code 1 on a failure.
+// The browser bundle is built and the page and its assets must answer 200. With --visual every page is then opened in a
+// headless Chrome as each of these people (src/try/visual.mjs): screenshots and layout findings. Prints one line per area,
+// then "all passed" or "N failed"; exit code 1 on a failure.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -26,6 +27,7 @@ import { findRoot, loadConfig } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { an, sample, sampleFile, singularOf } from './entity.mjs'
+import { runVisual } from '../try/visual.mjs'
 
 /**
  * The app's Dockerfile builds, when Docker runs here. The image changes only with the Dockerfile, .dockerignore,
@@ -95,7 +97,7 @@ function readColumns(root) {
   return JSON.parse(line.slice('@@crmrails-columns@@'.length))
 }
 
-export async function tryApp({ root = findRoot() } = {}) {
+export async function tryApp({ root = findRoot(), visual = false, pages = null } = {}) {
   if (!hasBun()) throw new Error('bun is not installed; crmrails try runs the app with bun (https://bun.sh)')
   if (!existsSync(join(root, 'node_modules'))) throw new Error('run bun install first')
   const config = loadConfig(root)
@@ -162,7 +164,7 @@ export async function tryApp({ root = findRoot() } = {}) {
     // ---- people ----
     const session = (who) => {
       let cookie = ''
-      return async (method, path, json) => {
+      const as = async (method, path, json) => {
         let res
         try {
           // A FormData is a file upload (multipart); anything else goes as JSON.
@@ -186,6 +188,9 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (res.status >= 500) errors500++
         return { status: res.status, body, error: typeof body === 'object' && body ? body.error : String(text).slice(0, 120), who, method, path }
       }
+      // The session cookie, for the browser of try --visual.
+      as.cookie = () => cookie
+      return as
     }
     const admin = session('the admin')
     const A = session('manager A')
@@ -193,6 +198,11 @@ export async function tryApp({ root = findRoot() } = {}) {
     const anon = session('a signed-out visitor')
     // Organizations: X is the admin of a second organization.
     const X = tenants ? session("another organization's admin") : null
+    // Who try --visual opens the pages as: viewer → session.
+    const viewers = new Map([
+      ['admin', admin],
+      ['manager', A],
+    ])
     const shown = (r) => `${r.method} /api${r.path} as ${r.who}`
     const got = (r) => `${r.status}${r.error ? ` ${JSON.stringify(String(r.error).slice(0, 160))}` : ''}`
     /** Adds a problem unless r.status is one of `want`. */
@@ -482,6 +492,7 @@ export async function tryApp({ root = findRoot() } = {}) {
     for (const [role, given] of Object.entries(config.roles ?? {})) {
       const problems = []
       const R = session(`the ${role}`)
+      viewers.set(role, R)
       const email = `${role.toLowerCase()}@example.com`
       // Invited like everyone on the team: the role sets a password from the one-time link.
       const invited = await admin('POST', '/users/invites', { email, name: `Try ${role}`, role })
@@ -655,6 +666,7 @@ export async function tryApp({ root = findRoot() } = {}) {
         if (want(problems, me3, 200) && !me3.body?.account) problems.push(`${shown(me3)}: no account after sign-up`)
       }
       accountSessions.push({ kind, who: two, url: `/${kind}/${acc.sees[0]?.table ?? acc.reads[0]}` })
+      viewers.set(`account:${kind}`, two)
       want(problems, await one('POST', `/${kind}-auth/logout`), 200)
       const after = await one('GET', `/${kind}-auth/me`)
       if (after.body?.account) problems.push(`${shown(after)}: still signed in after logout`)
@@ -1043,6 +1055,42 @@ export async function tryApp({ root = findRoot() } = {}) {
         problems.push(`GET / got no answer (${e.message})`)
       }
       report('pages', problems, `the bundle of ${count} pages builds; / and its ${assets} assets answer 200`)
+    }
+
+    // ---- try --visual: every page in a headless browser, as each person who can open it ----
+    if (visual) {
+      const i18n = existsSync(join(root, 'app', 'i18n.ts')) ? readFileSync(join(root, 'app', 'i18n.ts'), 'utf8') : ''
+      const lang = i18n.match(/^export const LANG = '(\w+)'/m)?.[1] ?? config.lang ?? 'en'
+      const locale = i18n.match(/^export const LOCALE = '([\w-]+)'/m)?.[1] ?? lang
+      // Accounts: the first account of each kind signs in again (try signed it out) and opens its own rows.
+      const ids = { staff: Object.fromEntries([...rowsOfA].map(([table, row]) => [table, row.id])) }
+      for (const [kind, acc] of Object.entries(config.accounts ?? {})) {
+        const who = session(`${kind} 1`)
+        if ((await who('POST', `/${kind}-auth/login`, { email: `${kind.toLowerCase()}-1@example.com`, password: PASSWORD })).status !== 200) continue
+        viewers.set(`account:${kind}`, who)
+        ids[`account:${kind}`] = {}
+        for (const s of acc.sees ?? []) {
+          const first = rowsOf((await who('GET', `/${kind}/${s.table}`)).body)?.[0]
+          if (first) ids[`account:${kind}`][s.table] = first.id
+        }
+      }
+      const cookies = new Map([...viewers].filter(([, who]) => who.cookie()).map(([viewer, who]) => [viewer, who.cookie()]))
+      cookies.set('visitor', '')
+      let v
+      try {
+        v = await runVisual({ root, base, people: cookies, roles: config.roles ?? {}, ids, pages, lang, locale })
+      } catch (e) {
+        v = { problems: [`the browser run stopped: ${e.message}`], findings: [] }
+      }
+      if (v.skipped && !v.findings) report('visual', [], '', `${v.skipped}; try passes without it`)
+      else {
+        report('visual', v.problems, v.did)
+        for (const s of v.skipped ?? []) lines.push(`    not shot: ${s}`)
+        const shown = v.findings.slice(0, 40)
+        lines.push(...shown.map((f) => JSON.stringify(f)))
+        if (v.findings.length > shown.length) lines.push(`    ${v.findings.length - shown.length} more findings in ${v.dir}/index.json`)
+        if (v.dir) lines.push(`    look at the screenshots in ${v.dir}/ (each finding names its file); errors fail try, warnings do not`)
+      }
     }
 
     // ---- the Dockerfile builds (crmrails ship fly and other Docker hosts) ----

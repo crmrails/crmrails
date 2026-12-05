@@ -1,3 +1,7 @@
 # bun test: every test file starts with an empty in-memory database (see app/test/setup.ts).
 [test]
 preload = ["./app/test/setup.ts"]
+
+# bun run dev: marks where each element of app/ui was written, for the Point button (app/dev/plugin.ts; not in production).
+[serve.static]
+plugins = ["./app/dev/plugin.ts"]
