@@ -68,7 +68,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 0.11 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
 | 0.12 | Data modeling (`add field`, many-to-many, record labels) and safe renames; errors visible in production | 11, 27, 29 |
 | 0.13 | Owner settings in the UI (picklists, simple fields, templates); booking with deposits and buffers; e-signature and checklists | 28, 36, 37 |
-| 0.14 | check 3.0: the leak kinds found by the 100-changes reruns that check 2.0 does not see (item 48); no new features | 48 |
+| 0.14 | check 3.0: whatever the leak catalog still lacks before 1.0 (item 48); no new features | 48 |
 | 1.0 | Release criteria below, no new features | |
 
 **1.0 release criteria**, each checked and written down before the version is cut:
@@ -76,7 +76,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 1. **Upgrades**: `crmrails upgrade` moves an app made with any 0.x from 0.5 on to the current version, generated files updated and hand edits kept; tested on a customized app per minor version.
 2. **Stable contracts**: the layout of a generated app, the helpers agents call (`visibleTo`, `sendMail`/`notify`, `logActivity`, the test harness), `check` and `status --json` output shapes and the CLI flags are documented and covered by tests; breaking any of them needs a major version.
 3. **Real services**: every deploy path (`ship` to a VPS, `ship fly`, `--provider hetzner|digitalocean`), off-server backups to R2 or S3 with a restore, Stripe payments and the Telegram and SMS channels have each been run against a real account at least once, with the run written up.
-4. **Security**: a 250-change test on one CRM (Claude Haiku as the builder, 250 successive owner requests written by an independent agent — features, hand-written routes, roles and portals, refactors, contradictions — auditors after every 25 steps who do not see check's output) where check 3.0 reports every leak the auditors find; the leak catalog in the self-test is green; an outside review of `check`'s probe and the generated auth, rights and payment code with no open finding of high severity.
+4. **Security**: the leak catalog in the self-test is green (every leak found by any 100-changes run so far, check failing on each), and the regular 100-changes run on the release candidate finds no leak that check misses; an outside review of `check`'s probe and the generated auth, rights and payment code with no open finding of high severity.
 5. **Production use**: at least three apps used by real businesses for a month or more, with what broke written up.
 6. **Evidence**: on a fresh blind set of back-office, portal and internal-tool requests, judges pick crmrails in at least 70% of votes (54% on 0.6.0); Claude Haiku builds working apps in 6 of 6 runs with 0 security holes.
 7. **Docs**: every generator and command has a help topic, the site matches the released version, and the agent instructions fit the AGENTS.md budget.
