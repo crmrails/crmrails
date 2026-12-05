@@ -184,6 +184,8 @@ export default {
   'Delete {n} rows?': 'Удалить записи ({n})?',
   'some of these rows are not yours or are gone; nothing was changed': 'Часть записей не ваши или уже удалены; ничего не изменено',
   'only an admin hands rows to another person': 'Передавать записи другому сотруднику может только администратор',
+  'your role may not hand rows to another person': 'Ваша роль не может передавать записи другому сотруднику',
+  'your role has no access to this': 'У вашей роли нет доступа к этому',
   'nothing to change: send set or delete': 'Нечего менять: укажите, что изменить, или удалите',
   'Comments and history': 'Комментарии и история',
   'Write a comment': 'Напишите комментарий',

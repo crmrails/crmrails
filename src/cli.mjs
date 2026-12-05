@@ -27,6 +27,7 @@ import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
 import { ensureDeployFiles, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureRights } from './lib/rights.mjs'
 import { findRoot } from './lib/project.mjs'
 import { VERSION, RULES_DIR } from './lib/paths.mjs'
 import { codeState, convertChanged } from './lib/dialect.mjs'
@@ -118,7 +119,10 @@ Usage:
   crmrails import --init <service>   copy an example config (acuity, hubspot, pipedrive, zendesk, zoho-inventory) to imports/
   crmrails db [--allow-data-loss] [--redo]   migration after editing app/db/*.ts (--redo: replace the newest, unapplied one)
   crmrails db --to postgres [--url postgres://…]   move a SQLite app to Postgres: code, migrations, every row (crmrails help database)
-  crmrails check [--pretty]          types, route probe, tests, secrets, migrations (one line of JSON)
+  crmrails check [--pretty]          types, route probe (every route as each role and account kind, against app/rights.ts),
+                                     tests, secrets, migrations (one line of JSON; crmrails help check)
+  crmrails upgrade                   bring an app made by an earlier crmrails up to this one (app/rights.ts, theme, deploy
+                                     files); every add does it too
   crmrails try                       runs the app on a temporary database as an admin and two managers: every entity's
                                      endpoints, public forms, pages (--tenants apps: and a second organization's admin;
                                      with roles or accounts: a person of each role and two accounts of each kind);
@@ -216,6 +220,7 @@ const commands = {
   undo: () => undo({ code: flags.has('--code') }),
   ship: () => ship(rest),
   help: () => help(args[0]),
+  upgrade: () => upgrade(),
   version: () => console.log(VERSION),
   '--version': () => console.log(VERSION),
 }
@@ -237,6 +242,18 @@ function upgradeTheme() {
   if (deploy.length) console.log(`deploy files added to this app (crmrails ${VERSION}): ${deploy.join(', ')}`)
   const notify = ensureNotify(root)
   if (notify.length) console.log(`added to this app (crmrails ${VERSION}): ${notify.join(', ')} (notify(): reminders, bookings and assignments go through it)`)
+  const rights = ensureRights(root)
+  if (rights.changed.length) console.log(`app/rights.ts added to this app (crmrails ${VERSION}): ${rights.changed.join(', ')}; a role or table it does not list now gets nothing (crmrails help rights)`)
+  for (const h of rights.byHand) console.log(`  by hand: ${h}`)
+  return rights
+}
+
+/** crmrails upgrade: what every add does first, on its own. */
+function upgrade() {
+  findRoot()
+  const rights = upgradeTheme()
+  if (!rights?.changed.length && !rights?.byHand.length) console.log(`up to date with crmrails ${VERSION}`)
+  return rights?.byHand.length ? 1 : 0
 }
 
 /** crmrails help <topic>: a recipe printed when the agent needs it, instead of always sitting in AGENTS.md. */
@@ -262,7 +279,7 @@ if (!run) {
     // In a Postgres app the files a generator wrote are passed through toPostgres (src/lib/dialect.mjs).
     let root = null
     try {
-      root = cmd === 'add' ? findRoot() : null
+      root = cmd === 'add' || cmd === 'upgrade' ? findRoot() : null
     } catch {}
     const before = root ? codeState(root) : null
     const code = await run()

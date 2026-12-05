@@ -10,6 +10,7 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
+import { addTableRight } from '../lib/rights.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { ensureRussian } from '../lib/upgrade.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -427,6 +428,7 @@ export async function addViews(argv, { root = findRoot(), snapshot = true, migra
     insertAtMarker(root, { file: 'app/db/schema.ts', marker: 'schema', line: `export * from './views'` })
     insertAtMarker(root, { file: 'app/api/index.ts', marker: 'imports', line: `import { viewRoutes } from './views'` })
     insertAtMarker(root, { file: 'app/api/index.ts', marker: 'routes', line: `.route('/views', viewRoutes)` })
+    addTableRight(root, 'savedViews', { rows: 'own', can: 'WORK' })
     written.push('app/db/views.ts', 'app/api/views.ts', 'app/test/views.test.ts')
   }
   written.push(...ensureUi(root, 'SavedViews'))
@@ -455,7 +457,29 @@ export async function addViews(argv, { root = findRoot(), snapshot = true, migra
 
 // ---------------------------------------------------------------------------- add bulk
 
-const BULK_RU = ['{n} selected', 'Select', 'Select the page', 'Clear', 'Set status…', 'Hand to…', 'Delete {n} rows?', 'some of these rows are not yours or are gone; nothing was changed', 'only an admin hands rows to another person', 'nothing to change: send set or delete']
+const BULK_RU = ['{n} selected', 'Select', 'Select the page', 'Clear', 'Set status…', 'Hand to…', 'Delete {n} rows?', 'some of these rows are not yours or are gone; nothing was changed', 'your role may not hand rows to another person', 'nothing to change: send set or delete']
+
+/**
+ * A table made after a bulk route: its rows take their owner from a row the bulk route hands to someone else, so they
+ * must go along. Adds the lines at the // crmrails:<plural>-owner-moves marker of each bulk route; returns the files changed.
+ */
+export function addFollowerMoves(root) {
+  const config = loadConfig(root)
+  const changed = []
+  for (const T of config.bulk ?? []) {
+    const rel = `app/api/${T}.ts`
+    if (!existsSync(join(root, rel))) continue
+    let text = readFileSync(join(root, rel), 'utf8')
+    const marker = text.match(new RegExp(`^(\\s*)// crmrails:${T}-owner-moves$`, 'm'))
+    if (!marker) continue
+    const moves = followerMoves(config, T).filter((m) => !text.includes(m.line))
+    if (!moves.length) continue
+    text = text.replace(marker[0], moves.map((m) => marker[1] + m.line).join('\n') + '\n' + marker[0])
+    write(root, rel, addImport(text, '../db/schema', moves.map((m) => m.table)))
+    changed.push(rel)
+  }
+  return changed
+}
 
 /** Entities whose rows take their owner from a row of `plural` (crmrails.json ownerFrom): they move with it to a new owner. */
 function followers(config, plural) {
@@ -505,7 +529,7 @@ function bulkRoutes(e, config) {
   consts.push(`})`)
   const R = []
   R.push(`  // Bulk edit (crmrails add bulk): { ids, ${hasSet ? `set: { ${[...(St ? [St.key] : []), ...(e.owned ? ['ownerId'] : [])].join(', ')} } } or { ids, ` : ''}delete: true }. Every id must be a row`)
-  R.push(`  // this user may change, or nothing changes (${e.owned ? '404' : '404, or 403 for a row someone else added'})${e.owned ? '; handing rows to another person is for admins' : ''}.`)
+  R.push(`  // this user may change, or nothing changes (${e.owned ? '404' : '404, or 403 for a row someone else added'})${e.owned ? "; handing rows to another person needs 'reassign' in app/rights.ts (admins)" : ''}.`)
   R.push(`  // crmrails check calls it as another manager with manager A's ids.`)
   R.push(`  .post('/bulk', body(bulkInput), async (c) => {`)
   R.push(`    const user = c.get('user')`)
@@ -519,7 +543,7 @@ function bulkRoutes(e, config) {
   }
   if (e.owned) {
     R.push(`    if (set.ownerId !== undefined) {`)
-    R.push(`      if (user.role !== 'admin') throw new HTTPException(403, { message: 'only an admin hands rows to another person' })`)
+    R.push(`      if (!can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
     R.push(`      await assertTeamMember(user, set.ownerId)`)
     R.push(`    }`)
   }
@@ -543,10 +567,12 @@ function bulkRoutes(e, config) {
     R.push(`        await logActivity(user, '${e.singular}', row.id, 'updated', ${labelRow} + changesOf(before, row), tx)`)
   }
   R.push(`      }`)
-  if (moving.length) {
-    R.push(`      // Rows that take their owner from a ${words(e.singular)} (crmrails.json ownerFrom) go with it to the new owner.`)
+  if (e.owned) {
+    R.push(`      // Rows that take their owner from a ${words(e.singular)} (crmrails.json ownerFrom) go with it to the new owner;`)
+    R.push(`      // add entity puts the lines of a table made later at the marker.`)
     R.push(`      if (!data.delete && set.ownerId !== undefined) {`)
     for (const m of moving) R.push(`        ${m.line}`)
+    R.push(`        // crmrails:${T}-owner-moves`)
     R.push(`      }`)
   }
   R.push(`      return found`)
@@ -568,7 +594,7 @@ function bulkRoutes(e, config) {
     ['../db/schema', [...(St ? [e.statusConst] : []), ...moving.map((m) => m.table)]],
     ['./_owned', ['notFound', ...(e.owned ? ['visibleTo'] : e.tenants ? ['inOrg'] : [])]],
     ['./_activity', ['changesOf', 'logActivity']],
-    ...(e.owned ? [['./_team', ['assertTeamMember']]] : []),
+    ...(e.owned ? [['./_team', ['assertTeamMember']], ['./_rights', ['can']]] : []),
   ]
   return { routes: R, consts, imports }
 }
@@ -1197,7 +1223,7 @@ export async function addTasks(argv, { root = findRoot(), snapshot = true, migra
     insertAtMarker(root, { file: x.card, marker: `${x.singular}-tabs`, line: `{ key: 'tasks', title: t('Tasks'), content: <${comp} ${x.singular}Id={r.id} /> },` })
   }
   const roles = Object.keys(loadConfig(root).roles ?? {})
-  if (roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/tasks until app/db/roles.ts gives it to them (crmrails help roles)`)
+  if (roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/tasks until app/rights.ts gives it to them (crmrails help rights)`)
   out.push(`  pages  /#/my-tasks (overdue and due today), /#/tasks (list), /#/tasks/:id, a Tasks tab with a form on ${on.map((x) => `/#/${x.plural}/:id`).join(', ')}`)
   out.push(`  files  app/db/tasks.ts app/api/tasks.ts app/ui/pages/Tasks.tsx app/ui/pages/TaskCard.tsx app/ui/pages/MyTasks.tsx app/test/tasks.test.ts app/test/my-tasks.test.ts`)
   await addCalendar(['tasks.due'], { root, snapshot: false, quiet: true, report: out })

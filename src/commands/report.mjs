@@ -9,7 +9,7 @@ import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { ensureKitParts, ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { takeSnapshot } from './snapshot.mjs'
-import { addAllow } from './role.mjs'
+import { addAllow } from '../lib/rights.mjs'
 import { an, labelOf, lit, localeKeys, sample, singularOf, tr, used } from './entity.mjs'
 
 const USAGE = `usage: crmrails add report <name> --from <table> --group <field>[:day|week|month] (--sum <field> | --count) [--where field=value] [--chart bar|line] [--period <field>] [--title <label>]
@@ -462,9 +462,8 @@ export async function addReport(argv, { root = findRoot(), snapshot = true, quie
   const snap = snapshot ? takeSnapshot(root, `before add report ${o.name}`) : null
   const upgraded = [...ensureTemplateFiles(root, ['app/api/_report.ts']), ...ensureKitParts(root)]
   for (const [p, text] of Object.entries(files)) writeFileSync(join(root, p), text)
-  // Staff roles (crmrails add role): a role gets this only with a right to read --from in app/db/roles.ts.
-  const roles = existsSync(join(root, 'app', 'api', '_roles.ts'))
-  if (roles) addAllow(root, { file: rel.api, table: o.from })
+  // A role gets this only with a right to read --from in app/rights.ts.
+  addAllow(root, { file: rel.api, table: o.from })
   for (const ins of [
     { file: 'app/api/index.ts', marker: 'imports', line: `import { ${r.routes} } from './${o.name}Report'` },
     { file: 'app/api/index.ts', marker: 'routes', line: `.route('/reports/${o.name}', ${r.routes})` },

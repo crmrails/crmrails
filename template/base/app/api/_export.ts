@@ -6,7 +6,9 @@
 //   ])
 // kind: 'money' takes units (priceCents / 100) and writes a number with two decimals.
 // Dates are UTC days; times are shown in APP_TZ when it is set (as in .env), else in UTC.
+// Columns app/rights.ts hides from the person's role come out empty.
 import type { Context } from 'hono'
+import { hiddenFields, strip } from './_rights'
 
 export type Cell = string | number | boolean | Date | null | undefined
 export type ExportColumn<T> = { title: string; value: (row: T) => Cell; kind?: 'money' | 'date' | 'datetime' }
@@ -214,6 +216,8 @@ export function toXlsx<T>(sheet: string, rows: T[], columns: ExportColumn<T>[]):
 
 /** The rows as a download: <name>-<today>.csv or .xlsx. */
 export function sendTable<T>(c: Context, format: ExportFormat, name: string, rows: T[], columns: ExportColumn<T>[]): Response {
+  const hide = hiddenFields(c.req.raw)
+  if (hide.length) rows = rows.map((r) => strip(r, hide) as T)
   const file = `${name}-${new Date().toISOString().slice(0, 10)}.${format}`
   c.header('content-disposition', `attachment; filename="${file}"`)
   if (format === 'xlsx') {

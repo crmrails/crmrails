@@ -1,0 +1,19 @@
+# What crmrails check does
+
+One line of JSON; fix each item of `errors` (`file`, `line`, `fix`) until `"ok":true`. It runs types, the app's tests, static rules, and the route probe: the app's routers loaded in one process on an in-memory database, rows planted in every table, every route called.
+
+The probe plants rows for manager A (each row's text carries a tag, `…deals.title-t12`) and calls every route as:
+- nobody (401/403), a visitor (public routes: no staff rows, only `// crmrails:public-fields` columns), manager B (none of A's rows, also through joins, bulk edits, files and counts), another organization (`--tenants`), outside accounts (account B never gets account A's rows);
+- a person of each role in `app/rights.ts`: a router answers 403 for what the role may not do; no answer carries a row or a hidden column the role may not see, in JSON, CSV, `.xlsx`, PDF (streams inflated), ZIP, timelines or the activity log; no call changes a row it may not change;
+- account A: none of its hidden columns, no staff rows its kind is not given.
+
+It also:
+- compares every staff GET route without `:id` before and after A adds rows: a count that moves for someone who may not see them is a leak (dashboards, "at risk" lists);
+- runs every route that sets `ownerId` (handover, transfer, bulk owner) as an admin on A's rows: rows that belong to a moved row (a required link: the quotes of a deal) must move too, or be listed in `OWNER_STAYS`;
+- tries every route that takes an id on the rows of a total with `--min`/`--max` at its bound (delete, edit, another parent): it must stay inside;
+- calls public routes with one row's e-mail, phone or number: the answer is about that row only;
+- runs every job and reminder on the planted rows (and a deactivated user's, when `users` has a column like `disabledAt`): each message goes only to someone who may see every row it names; a message a route sends goes only to people of rows the caller may see.
+
+A table the probe cannot plant a row in is an error: nothing would be checked on it. A role in `ROLES` that `app/rights.ts` does not list is an error.
+
+When check says a role or account sees something it should (a support agent sees the customer's name), that is a decision for the user: ask, then write it in `app/rights.ts` (`shows`, `hide`, `rows`), never around the check.

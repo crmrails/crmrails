@@ -9,7 +9,7 @@ import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { takeSnapshot } from './snapshot.mjs'
-import { addAllow } from './role.mjs'
+import { addAllow } from '../lib/rights.mjs'
 import { an, labelOf, lit, localeKeys, sampleOf, singularOf, tr, used } from './entity.mjs'
 
 const USAGE = `usage: crmrails add print <table> --template <name> [--lines <child table>] [--title <label>]
@@ -266,9 +266,8 @@ export async function addPrint(argv, { root = findRoot(), snapshot = true, quiet
   const snap = snapshot ? takeSnapshot(root, `before add print ${o.table} ${o.template}`) : null
   const upgraded = ensureTemplateFiles(root, ['app/api/_print.ts'])
   for (const [r, text] of Object.entries(files)) writeFileSync(join(root, r), text)
-  // Staff roles (crmrails add role): a role gets this only with a right to read the table in app/db/roles.ts.
-  const roles = existsSync(join(root, 'app', 'api', '_roles.ts'))
-  if (roles) addAllow(root, { file: rel.api, table: o.table })
+  // A role gets this only with a right to read the table in app/rights.ts.
+  addAllow(root, { file: rel.api, table: o.table })
   insertAtMarker(root, { file: 'app/api/index.ts', marker: 'imports', line: `import { ${p.routes} } from './${o.table}${pascal(tpl)}Print'` })
   insertAtMarker(root, { file: 'app/api/index.ts', marker: 'routes', line: `.route('/print/${o.table}/${o.template}', ${p.routes})` })
 

@@ -1,18 +1,16 @@
 // crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]... [--title <label>]
-// A staff role beyond admin and manager (technician, doctor, team lead) with rights per table. The rights live in
-// app/db/roles.ts; app/api/_roles.ts applies them: allow('<table>') on each router answers 403, and visibleTo asks
-// rowsOf which rows the role sees (its own, all, or the rows assigned to it through a link to users).
+// A staff role beyond admin and manager (technician, doctor, team lead) with rights per table. The rights are lines in
+// app/rights.ts (the one table of rights); app/api/_rights.ts applies them: allow('<table>') on each router answers 403,
+// and visibleTo asks rowsOf which rows the role sees (its own, all, or the rows assigned to it through a link to users).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { copyDir, findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
+import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
-import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
+import { addAllow, addRoleRights, ensureRights, printFile, tableFiles } from '../lib/rights.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { an, findTable, lit, localeKeys } from './entity.mjs'
-
-const ROLES_DIR = join(FRAMEWORK_ROOT, 'template', 'roles')
 
 const USAGE = `usage: crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]... [--title <label>]
   --can requests:write      = may read and change requests; rows: the ones the person owns
@@ -50,7 +48,7 @@ function parseArgs(argv) {
   return out
 }
 
-/** The table's rows as `rows` in app/db/roles.ts, from --can and --sees. */
+/** The role's rights per table for app/rights.ts, from --can and --sees. */
 function rightsOf(opts, config) {
   const entities = { ...(config.entities ?? {}), ...Object.fromEntries([...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {})].map((b) => [b, { shared: false, fields: [], booking: true }])) }
   const rights = {}
@@ -77,39 +75,9 @@ function rightsOf(opts, config) {
 }
 
 const AUTH_ROLES = /export const ROLES = \[([^\]]*)\] as const/
-const VISIBLE = "user.role === 'admin' ? undefined : eq(ownerColumn, user.id)"
 const NAV = '(!p.role || p.role === user.role)'
 
-/** The staff API files a role must pass allow() in: entities, bookings, classes, reports, print forms and the access routes of crmrails add accounts. */
-export function tableFiles(config) {
-  const out = Object.keys(config.entities ?? {}).map((t) => ({ file: `app/api/${t}.ts`, table: t }))
-  for (const b of Object.keys(config.bookings ?? {})) out.push({ file: `app/api/${b}.ts`, table: b })
-  for (const b of Object.keys(config.classes ?? {})) out.push({ file: `app/api/${b}.ts`, table: b })
-  for (const [kind, a] of Object.entries(config.accounts ?? {})) out.push({ file: `app/api/${kind}-access.ts`, table: a.record })
-  // A report or a print form reads its table: a role gets it only with a right to read that table.
-  for (const [name, r] of Object.entries(config.reports ?? {})) out.push({ file: `app/api/${name}Report.ts`, table: r.from })
-  for (const p of Object.values(config.prints ?? {})) out.push({ file: printFile(p.table, p.template), table: p.table })
-  return out
-}
-
-/** app/api/<table><Template>Print.ts of crmrails add print. */
-export const printFile = (table, template) => `app/api/${table}${template.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase()).replace(/^./, (c) => c.toUpperCase())}Print.ts`
-
-/** Put allow('<table>') after requireUser in one API file; false when the file does not have the generated line. */
-export function addAllow(root, { file, table }) {
-  const path = join(root, file)
-  if (!existsSync(path)) return false
-  let text = readFileSync(path, 'utf8')
-  if (text.includes(`allow('${table}')`)) return true
-  const at = ".use('*', requireUser)\n"
-  if (!text.includes(at)) return false
-  text = text.replace(at, `.use('*', requireUser, allow('${table}'))\n`)
-  const guard = text.match(/^import .* from '\.\/_guard'\n/m)
-  if (!guard) return false
-  text = text.replace(guard[0], `${guard[0]}import { allow } from './_roles'\n`)
-  writeFileSync(path, text)
-  return true
-}
+export { addAllow, printFile, tableFiles }
 
 /** The test of a role: rows it may not see answer 404 or stay out of lists, tables it may not touch answer 403. */
 function testFile(name, rights, config) {
@@ -152,25 +120,17 @@ function testFile(name, rights, config) {
   }
   const closed = Object.keys(config.entities ?? {}).filter((t) => !rights[t])
   if (closed.length) {
-    T.push(`test('${an(label)} gets 403 on the tables app/db/roles.ts does not give them', async () => {`)
+    T.push(`test('${an(label)} gets 403 on the tables app/rights.ts does not give them', async () => {`)
     T.push(`  const me = as(${lit(name)})`)
     for (const t of closed) T.push(`  expect((await me.request('GET', '/${t}')).status).toBe(403)`)
     T.push(`})`)
     T.push('')
   }
-  const H = [`// The ${label} role (app/db/roles.ts), called through the API. Written by \`crmrails add role\`; change it with the rights.`, `import { expect, test } from 'bun:test'`]
+  const H = [`// The ${label} role (app/rights.ts), called through the API. Written by \`crmrails add role\`; change it with the rights.`, `import { expect, test } from 'bun:test'`]
   const seeded = tables.filter((t) => T.some((l) => l.includes(`seed(${t}`)))
   if (seeded.length) H.push(`import { ${seeded.join(', ')} } from '../db/schema'`)
   H.push(`import { ${T.some((l) => l.includes('seed(')) ? 'as, seed' : 'as'} } from './harness'`)
   return H.join('\n') + '\n\n' + T.join('\n').trimEnd() + '\n'
-}
-
-/** The lines of one role in RIGHTS. */
-function rightsBlock(name, rights) {
-  const L = [`${name}: {`]
-  for (const [t, r] of Object.entries(rights)) L.push(`  ${t}: { can: '${r.can}', rows: '${r.rows}' },`)
-  L.push('},')
-  return L
 }
 
 export async function addRole(argv, { root = findRoot() } = {}) {
@@ -183,32 +143,23 @@ export async function addRole(argv, { root = findRoot() } = {}) {
   const roles = authText.match(AUTH_ROLES)
   if (!roles) throw new Error("app/db/auth.ts has no `export const ROLES = [...] as const`; put it back, then run this again")
   const known = [...roles[1].matchAll(/'([^']+)'/g)].map((m) => m[1])
-  if (known.includes(opts.name)) throw new Error(`role ${opts.name} exists already; change its rights in app/db/roles.ts`)
-  const ownedPath = join(root, 'app', 'api', '_owned.ts')
-  const ownedText = readFileSync(ownedPath, 'utf8')
-  const fresh = !existsSync(join(root, 'app', 'api', '_roles.ts'))
-  if (fresh && !ownedText.includes(VISIBLE)) throw new Error(`app/api/_owned.ts: visibleTo was changed, so roles cannot be wired in; make it return rowsOf(user, ownerColumn) from './_roles' in place of ${VISIBLE}, or put the file back`)
+  if (known.includes(opts.name)) throw new Error(`role ${opts.name} exists already; change its rights in app/rights.ts`)
+  const upgraded = ensureRights(root)
+  if (upgraded.byHand.length) throw new Error(`this app predates app/rights.ts and needs a hand first:\n  ${upgraded.byHand.join('\n  ')}`)
+  const fresh = !loadConfig(root).roles || !Object.keys(loadConfig(root).roles).length
 
   const snap = takeSnapshot(root, `before add role ${opts.name}`)
   const out = []
   writeFileSync(authPath, authText.replace(AUTH_ROLES, `export const ROLES = [${[...known, opts.name].map((r) => `'${r}'`).join(', ')}] as const`))
+  addRoleRights(root, opts.name, Object.fromEntries(Object.entries(rights).map(([t, r]) => [t, { rows: r.rows, can: r.can === 'write' ? 'WORK' : 'LOOK' }])))
   const unwired = []
-  if (fresh) {
-    copyDir(ROLES_DIR, root)
-    writeFileSync(ownedPath, ownedText.replace(VISIBLE, 'rowsOf(user, ownerColumn)').replace(/^(import type \{ SessionUser \} from '\.\/_guard'\n)/m, `$1import { rowsOf } from './_roles'\n`))
-    for (const f of tableFiles(config)) if (!addAllow(root, f)) unwired.push(f.file)
-    const appPath = join(root, 'app', 'ui', 'App.tsx')
-    const appText = readFileSync(appPath, 'utf8')
-    if (appText.includes(NAV)) {
-      writeFileSync(appPath, appText.replace(NAV, `${NAV} && pageOpens(user.role, p.path)`))
-      insertAtMarker(root, { file: 'app/ui/App.tsx', marker: 'app-imports', line: "import { pageOpens } from '../db/roles'" })
-    } else out.push("app/ui/App.tsx: the navigation was changed; show only pageOpens(user.role, p.path) pages (from '../db/roles') to a role")
-  }
-  const rolesPath = join(root, 'app', 'db', 'roles.ts')
-  const rolesText = readFileSync(rolesPath, 'utf8')
-  const marker = rolesText.match(/^(\s*)\/\/ crmrails:roles$/m)
-  if (!marker) throw new Error('app/db/roles.ts: the // crmrails:roles marker is gone; put it back inside RIGHTS')
-  writeFileSync(rolesPath, rolesText.replace(marker[0], rightsBlock(opts.name, rights).map((l) => marker[1] + l).join('\n') + '\n' + marker[0]))
+  for (const f of tableFiles(config)) if (!addAllow(root, f) && existsSync(join(root, f.file))) unwired.push(f.file)
+  const appPath = join(root, 'app', 'ui', 'App.tsx')
+  const appText = readFileSync(appPath, 'utf8')
+  if (appText.includes(NAV)) {
+    writeFileSync(appPath, appText.replace(NAV, `${NAV} && pageOpens(user.role, p.path)`))
+    insertAtMarker(root, { file: 'app/ui/App.tsx', marker: 'app-imports', line: "import { pageOpens } from '../rights'" })
+  } else if (!appText.includes('pageOpens(')) out.push("app/ui/App.tsx: the navigation was changed; show only pageOpens(user.role, p.path) pages (from '../rights') to a role")
   const testRel = `app/test/role-${opts.name}.test.ts`
   writeFileSync(join(root, testRel), testFile(opts.name, rights, config))
   if (config.lang === 'ru' && !localeKeys(root).has(opts.name)) {
@@ -223,10 +174,10 @@ export async function addRole(argv, { root = findRoot() } = {}) {
   const closed = Object.keys(config.entities ?? {}).filter((t) => !rights[t])
   out.unshift(
     `added role ${opts.name}: ${said.join('; ')}${closed.length ? `; 403 on ${closed.join(', ')}` : ''}`,
-    `  files  app/db/roles.ts (RIGHTS: edit it to change what the role may do)${fresh ? ', app/api/_roles.ts (allow, rowsOf; wired into every router and visibleTo)' : ''}, ${testRel}`,
+    `  files  app/rights.ts (RIGHTS: change what the role may do there, and only there)${fresh ? '; allow() from app/api/_rights.ts is on every table router' : ''}, ${testRel}`,
     `  team   an admin invites people with the role from the Team page (POST /api/users/invites with role: '${opts.name}'); the role sees only the pages of its tables`,
   )
-  if (unwired.length) out.push(`  by hand: ${unwired.join(', ')} have no generated .use('*', requireUser); add allow('<table>') from ./_roles to their routers`)
+  if (unwired.length) out.push(`  by hand: ${unwired.join(', ')} have no generated .use('*', requireUser); add allow('<table>') from ./_rights to their routers`)
   out.push(`snapshot: ${snap}`)
   if (hasBun() && existsSync(join(root, 'node_modules', '.bin', 'drizzle-kit'))) out.push(`migration: ${generateMigration(root).message}`)
   out.push('next: bunx crmrails check, then bunx crmrails try')

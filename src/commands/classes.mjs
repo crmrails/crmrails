@@ -16,7 +16,7 @@ import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { awaitHelpers } from '../lib/awaits.mjs'
 import { an, ensureActivity, findTable, lit, localeKeys, singularOf, tr } from './entity.mjs'
-import { addAllow } from './role.mjs'
+import { addAllow, addTableRight } from '../lib/rights.mjs'
 import { ensureJobs } from './jobs.mjs'
 import { ZONE, publicReadTables, sharedEntity } from './booking.mjs'
 import { accountPage, publicPage, rosterPage, schedulePage, spotPage, CLASSES_RU } from './classes-pages.mjs'
@@ -147,7 +147,8 @@ export async function addClasses(argv, { root = findRoot(), snapshot = true, mig
   if (zoneNew) writeFileSync(zone, ZONE)
   const files = Object.fromEntries(Object.entries(make).map(([rel, fn]) => [rel, fn()]))
   for (const [rel, text] of Object.entries(files)) writeFileSync(join(root, rel), text)
-  if (existsSync(join(root, 'app', 'api', '_roles.ts'))) addAllow(root, { file: `app/api/${C}.ts`, table: C })
+  addAllow(root, { file: `app/api/${C}.ts`, table: C })
+  addTableRight(root, C, { shared: true })
   const ins = [
     { file: 'app/db/schema.ts', marker: 'schema', line: `export * from './${C}'` },
     { file: 'app/api/index.ts', marker: 'imports', line: `import { ${N.routes} } from './${C}'` },

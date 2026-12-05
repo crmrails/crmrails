@@ -12,6 +12,7 @@ import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { EXTERNAL_COLUMNS, EXTERNAL_COMMENT, externalIndex } from './external.mjs'
 import { ensureKitParts, ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { addTableRight, ensureRights } from '../lib/rights.mjs'
 
 const USAGE = `usage: crmrails add entity <plural> [name:type[:required][:unique[:global]][:label=Text] ...] [--parent <table>] [--shared] [--ledger [--kind in,out] [--signed a,b]] [--external]
                                     [--kanban] [--flow a:b,c/b:c] [--owner-from <field>|creator] [--assign] [--calendar <date field>] [--singular <name>] [--title <label>] [--singular-title <label>]
@@ -633,8 +634,8 @@ function apiFile(e) {
     L_.push('')
   }
   L_.push(`export const ${e.routes} = new Hono<Env>()`)
-  // With staff roles (crmrails add role) a role gets only the tables app/db/roles.ts gives it.
-  L_.push(e.roles ? `  .use('*', requireUser, allow('${T}'))` : `  .use('*', requireUser)`)
+  // app/rights.ts: a role gets only what it gives (403 otherwise), and loses its hidden fields.
+  L_.push(`  .use('*', requireUser, allow('${T}'))`)
   L_.push(`  .get('/', query(listQuery), async (c) => {`)
   if (joined.length || owned || e.tenants) L_.push(`    const user = c.get('user')`)
   L_.push(`    const f = c.req.valid('query')`)
@@ -751,7 +752,7 @@ function apiFile(e) {
   H.push(`import { ${used(bare, ['requireUser', 'Env', 'SessionUser']).map((n) => (n === 'requireUser' ? n : `type ${n}`)).join(', ')} } from './_guard'`)
   H.push(`import { ${used(bare, ['body', 'query']).join(', ')} } from './_validate'`)
   H.push(`import { ${used(bare, ['assertVisible', 'inOrg', 'notFound', 'visibleTo']).join(', ')} } from './_owned'`)
-  if (e.roles) H.push(`import { allow } from './_roles'`)
+  H.push(`import { ${['allow', 'can'].filter((n) => n === 'allow' || new RegExp(`(^|[^\\w.$])${n}\\(`).test(bare)).join(', ')} } from './_rights'`)
   if (files.length) H.push(`import { ${used(bare, ['removeStored', 'saveUpload', 'sendStored']).join(', ')} } from './_files'`)
   if (e.assign) H.push(`import { assertTeamMember } from './_team'`)
   H.push(`import { ${e.changes ? 'changesOf, logActivity' : 'logActivity'} } from '${e.logFrom}'`)
@@ -1755,6 +1756,8 @@ export function ensureActivity(root) {
   ]) {
     insertAtMarker(root, ins)
   }
+  // The log is read through visibleTo(user, activities.userId): managers see their own actions.
+  addTableRight(root, 'activities', { rows: 'own', can: 'LOOK' })
   return { from: './_activity', installed: true }
 }
 
@@ -1920,7 +1923,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     shared: opts.shared,
     tenants: !!config.tenants,
     dialect: dialectOf(root),
-    roles: existsSync(join(root, 'app', 'api', '_roles.ts')),
+    roles: true,
     ownerKey: opts.shared ? 'createdBy' : 'ownerId',
     ledger: opts.ledger,
     external: opts.external,
@@ -1979,6 +1982,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   }
 
   const snap = snapshot ? takeSnapshot(root, `before add entity ${plural}`) : null
+  const rightsUpgrade = ensureRights(root)
   const activity = ensureActivity(root)
   e.logFrom = activity.from
   // Edits are logged with what they changed (changesOf); apps made before it get the function added.
@@ -2024,6 +2028,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     tabs.push(`/#/${L.url}/:id`)
   }
   for (const ins of inserts) insertAtMarker(root, ins)
+  addTableRight(root, plural, { shared: e.shared, ledger: e.ledger })
   const todo = config.lang === 'ru' ? addTranslationStubs(root, e) : []
 
   // What crmrails add form (and the next add entity) need to know about this entity.
@@ -2044,10 +2049,16 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
     },
   }
   saveConfig(root, fresh)
+  // A bulk owner change of the table this one takes its owner from now moves these rows too.
+  const { addFollowerMoves } = await import('./crm.mjs')
+  const movesAdded = addFollowerMoves(root)
 
   const out = entitySummary(e, Object.keys(files), tabs, activity.installed, opts.kind)
   const roles = Object.keys(loadConfig(root).roles ?? {})
-  if (e.roles && roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/${plural} until app/db/roles.ts gives it to them (crmrails help roles)`)
+  if (roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/${plural} until app/rights.ts gives it to them (crmrails help rights)`)
+  if (movesAdded.length) out.push(`  owners ${movesAdded.join(', ')}: a bulk owner change moves ${plural} along`)
+  if (rightsUpgrade.changed.length) out.push(`upgraded to app/rights.ts: ${rightsUpgrade.changed.join(', ')}`)
+  for (const h of rightsUpgrade.byHand) out.push(`  by hand: ${h}`)
   if (pagerAdded) out.push('app/ui/kit.tsx: added Pager (the list pages use it)')
   if (fileKit) out.push('app/ui/kit.tsx: added FileLink and FileField (the pages show files with them)')
   if (harness === true) out.push('app/test/harness.ts: request() now sends a FormData as multipart (the file tests use it)')
