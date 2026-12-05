@@ -6,11 +6,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
-import { addAllow, addRoleRights, ensureRights, printFile, tableFiles } from '../lib/rights.mjs'
+import { addAllow, addRoleRights, ensureRights, printFile, RIGHTS_RU, tableFiles } from '../lib/rights.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { an, findTable, lit, localeKeys } from './entity.mjs'
+import { addTexts, written } from '../lib/i18n.mjs'
 
 const USAGE = `usage: crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]... [--title <label>]
   --can requests:write      = may read and change requests; rows: the ones the person owns
@@ -162,10 +163,9 @@ export async function addRole(argv, { root = findRoot() } = {}) {
   } else if (!appText.includes('pageOpens(')) out.push("app/ui/App.tsx: the navigation was changed; show only pageOpens(user.role, p.path) pages (from '../rights') to a role")
   const testRel = `app/test/role-${opts.name}.test.ts`
   writeFileSync(join(root, testRel), testFile(opts.name, rights, config))
-  if (config.lang === 'ru' && !localeKeys(root).has(opts.name)) {
-    const ru = opts.title && /[^\x00-\x7f]/.test(opts.title)
-    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: ru ? `${lit(opts.name)}: ${lit(opts.title)},` : `${lit(opts.name)}: ${lit(opts.title ?? opts.name)}, // TODO translate` })
-  }
+  // The role's name as people read it: --title in the app's language (Russian: only a Cyrillic one), else a TODO.
+  const titled = opts.title && (written(opts.title) || config.lang !== 'ru')
+  addTexts(root, { known: RIGHTS_RU, translated: { [opts.name]: titled ? opts.title : null } })
   const fresh2 = loadConfig(root)
   fresh2.roles = { ...(fresh2.roles ?? {}), [opts.name]: rights }
   saveConfig(root, fresh2)

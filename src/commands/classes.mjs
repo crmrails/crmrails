@@ -17,6 +17,7 @@ import { generateMigration } from './db.mjs'
 import { awaitHelpers } from '../lib/awaits.mjs'
 import { an, ensureActivity, findTable, lit, localeKeys, singularOf, tr } from './entity.mjs'
 import { addAllow, addTableRight } from '../lib/rights.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { ensureJobs } from './jobs.mjs'
 import { ZONE, publicReadTables, sharedEntity } from './booking.mjs'
 import { accountPage, publicPage, rosterPage, schedulePage, spotPage, CLASSES_RU } from './classes-pages.mjs'
@@ -194,7 +195,7 @@ export async function addClasses(argv, { root = findRoot(), snapshot = true, mig
   if (existsSync(envExample) && !readFileSync(envExample, 'utf8').includes('APP_TZ')) {
     writeFileSync(envExample, readFileSync(envExample, 'utf8').trimEnd() + `\n\n# Time zone of the business (class times, the days people pick); UTC when unset\n# APP_TZ=Europe/Moscow\n`)
   }
-  if (config.lang === 'ru') addRussian(root, N, title)
+  addClassesTexts(root, N, title, opts.title != null)
 
   const fresh = loadConfig(root)
   fresh.classes = {
@@ -455,7 +456,7 @@ import { and, asc, count, eq, gt, gte, inArray, lt, ne, type SQL } from 'drizzle
 import { HTTPException } from 'hono/http-exception'
 import { db, uniqueViolation } from '../db/client'
 import { ${schema.join(', ')} } from '../db/schema'
-import { t } from '../i18n'
+import { shownDay, t } from '../i18n'
 import type { SessionUser } from './_guard'
 import { notify } from './_notify'
 import { notFound } from './_owned'
@@ -709,7 +710,7 @@ export async function byLink(token: string) {
   return { place, row }
 }
 
-const whenOf = (row: Row) => \`\${row.title}, \${localDate(row.startsAt)} \${localTime(row.startsAt)}\`
+const whenOf = (row: Row) => \`\${row.title}, \${shownDay(localDate(row.startsAt))} \${localTime(row.startsAt)}\`
 
 /** The confirmation by notify() (e-mail, or the client's channel): the place or the waitlist, and the cancel link when there is one. */
 export async function sendConfirmation(place: Place, row: Row, link: string | null) {
@@ -836,6 +837,7 @@ import { body, query } from './_validate'
 import { notFound } from './_owned'
 import { logActivity } from '${N.logFrom}'
 import { addDays, appTz, localDate, localTime } from './_zone'
+import { shownDay } from '../i18n'
 import { ${helpers.join(', ')} } from './${N.helper}'
 
 const date = z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/, 'a date like 2026-05-01')
@@ -871,7 +873,7 @@ ${T ? `  ${tk}: z.number().int().nullable().optional(),\n` : ''}  from: date,
 const seriesChange = seriesInput.omit({ weekday: true, from: true }).partial()
 `
     : ''
-}const summary = (r: { title: string; startsAt: Date }) => \`\${r.title}, \${localDate(r.startsAt)} \${localTime(r.startsAt)}\`
+}const summary = (r: { title: string; startsAt: Date }) => \`\${r.title}, \${shownDay(localDate(r.startsAt))} \${localTime(r.startsAt)}\`
 
 /** The place \`id\` if \`user\` sees its ${words(N.c)}; 404 otherwise. */
 async function placeFor(user: Env['Variables']['user'], id: number) {
@@ -1445,14 +1447,9 @@ test('public: a bot that fills the hidden field gets ok and takes nothing; one a
   return awaitHelpers(L.join('\n'), ['as', 'seed', 'newOrg', 'placesOf', 'rows'])
 }
 
-// ---------------------------------------------------------------------------- Russian texts
+// ---------------------------------------------------------------------------- texts in the app's language
 
-function addRussian(root, N, title) {
-  const have = localeKeys(root)
-  const add = { ...Object.fromEntries([pascal(words(N.C)), pascal(words(N.c)), title, words(N.c), ...(N.T?.mode === 'table' ? [N.T.title] : [])].map((en) => [en, null])), ...CLASSES_RU }
-  for (const [en, ru] of Object.entries(add)) {
-    if (have.has(en) || /[^\x00-\x7f]/.test(en)) continue
-    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: ru ? `${lit(en)}: ${lit(ru)},` : `${lit(en)}: ${lit(en)}, // TODO translate` })
-    have.add(en)
-  }
+function addClassesTexts(root, N, title, given) {
+  const names = [pascal(words(N.C)), pascal(words(N.c)), words(N.c), ...(N.T?.mode === 'table' ? [N.T.title] : [])]
+  addTexts(root, { known: CLASSES_RU, own: given ? [title] : [], names: given ? names : [title, ...names] })
 }

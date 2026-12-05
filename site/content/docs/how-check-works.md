@@ -13,7 +13,7 @@ llms: what `crmrails check` and `crmrails try` prove, and what they do not catch
 1. The TypeScript compiler (`tsc --noEmit`).
 2. The app's tests (`bun test`), including the ones the generators wrote.
 3. A route probe: it plants marked rows in an in-memory database (never `data.db`) and calls every route handler for real, as a signed-out visitor, as another manager, as each staff role, as another outside account, as another teacher and, in a multi-company app, as another organization. Payment routes are called with a fake provider (below).
-4. Text checks: secrets in code, rate limits near public routes, CORS lists, migrations.
+4. Text checks: secrets in code, rate limits near public routes, CORS lists, migrations, and in an app not in English (`--lang ru|es|de|pt|fr`) a warning for every `t('…')` text and every literal server message the app's dictionary lacks ({{since: 0.8.0}} for server messages).
 
 On a fresh app it takes about 1 to 2 seconds.
 

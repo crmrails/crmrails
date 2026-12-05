@@ -6,6 +6,7 @@ import { insertAtMarker } from './packs.mjs'
 import { listFiles, loadConfig, saveConfig } from './project.mjs'
 import { FRAMEWORK_ROOT, TEMPLATE_DIR } from './paths.mjs'
 import { frameworkCss, themeCss } from './theme.mjs'
+import { FORMATS, addTexts, appLang, localeFile, localeKeys, setI18nConstants } from './i18n.mjs'
 
 /** Copy template/base files (e.g. app/api/_export.ts) the app does not have. */
 export function ensureTemplateFiles(root, rels) {
@@ -48,23 +49,12 @@ export function ensureKitParts(root) {
   return changed
 }
 
-/** In a Russian app: entries of template/base app/locales/ru.ts for `keys` the app's dictionary lacks. */
-export function ensureRussian(root, keys) {
-  if (loadConfig(root).lang !== 'ru') return []
-  const path = join(root, 'app', 'locales', 'ru.ts')
-  if (!existsSync(path)) return []
-  const template = readFileSync(join(TEMPLATE_DIR, 'app', 'locales', 'ru.ts'), 'utf8')
-  const added = []
-  for (const key of keys) {
-    const have = readFileSync(path, 'utf8')
-    const quoted = `'${key.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}':`
-    if (have.includes(quoted)) continue
-    const line = template.split('\n').find((l) => l.trim().startsWith(quoted))
-    if (!line) continue
-    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: line.trim() })
-    added.push(key)
-  }
-  return added
+/** In an app not in English: the framework's texts `keys` the app's dictionary lacks (addTexts in lib/i18n.mjs). */
+export function ensureTexts(root, keys) {
+  const before = localeKeys(root)
+  addTexts(root, { known: keys })
+  const after = localeKeys(root)
+  return keys.filter((k) => after.has(k) && !before.has(k))
 }
 
 // ---- the theme (crmrails 0.5): apps made before it get the stylesheet, the blocks and the new markup of untouched files ----
@@ -171,8 +161,8 @@ export function ensureTheme(root) {
     replaced.push(f.app)
   }
   if (replaced.length) changed.push(`${replaced.join(', ')} (untouched, so in the new markup)`)
-  const ru = ensureRussian(root, THEME_RU)
-  if (ru.length) changed.push(`app/locales/ru.ts (${ru.length} texts of the theme)`)
+  const texts = ensureTexts(root, THEME_RU)
+  if (texts.length) changed.push(`${localeFile(appLang(root))} (${texts.length} texts of the theme)`)
 
   // kit.tsx edited by the app: its untouched components are replaced one by one; the rest is patched to compile.
   const kitPath = join(ui, 'kit.tsx')
@@ -247,6 +237,48 @@ export function ensureDeployFiles(root) {
     if (legacy.includes(text)) {
       copyFileSync(now, backup)
       changed.push('deploy/backup.ts (untouched, so with copies to an S3 bucket)')
+    }
+  }
+  return changed
+}
+
+// ---- languages (crmrails 0.8): LOCALE, CURRENCY, WEEK_START and the dictionary import in app/i18n.ts ----
+const OLD_CURRENCY = [
+  ['app/ui/kit.tsx', "import { LANG, LOCALE, t } from '../i18n'", "import { CURRENCY, LOCALE, t } from '../i18n'"],
+  ['app/ui/kit.tsx', '/** The currency money() uses when none is given: RUB in a Russian app, USD otherwise. */', "/** The currency money() uses when none is given: CURRENCY in app/i18n.ts (USD, EUR, RUB, BRL… by the app's language). */"],
+  ['app/ui/kit.tsx', "export const DEFAULT_CURRENCY = LANG === 'ru' ? 'RUB' : 'USD'", 'export const DEFAULT_CURRENCY = CURRENCY'],
+  ['app/api/_print.ts', "import { LANG, LOCALE, t } from '../i18n'", "import { CURRENCY, LANG, LOCALE, t } from '../i18n'"],
+  ['app/api/_print.ts', "const CURRENCY = LANG === 'ru' ? 'RUB' : 'USD'\n\n", ''],
+  ['app/api/_payable.ts', "import { LANG } from '../i18n'", "import { CURRENCY as APP_CURRENCY } from '../i18n'"],
+  ['app/api/_payable.ts', "(process.env.PAYMENTS_CURRENCY ?? (LANG === 'ru' ? 'RUB' : 'USD'))", '(process.env.PAYMENTS_CURRENCY ?? APP_CURRENCY)'],
+]
+
+/**
+ * An app made before 0.8: app/i18n.ts as crmrails wrote it becomes the new one (LANG kept; LOCALE, CURRENCY, WEEK_START of
+ * its language), and the RUB/USD choice in kit.tsx, _print.ts and _payable.ts reads CURRENCY. Returns what changed; throws
+ * when app/i18n.ts was changed by hand and lacks CURRENCY.
+ */
+export function ensureI18n(root) {
+  const path = join(root, 'app', 'i18n.ts')
+  if (!existsSync(path)) return []
+  const text = readFileSync(path, 'utf8')
+  if (/^export const CURRENCY\b/m.test(text)) return []
+  const lang = appLang(root)
+  const old = readFileSync(join(FRAMEWORK_ROOT, 'src', 'lib', 'legacy', 'i18n.ts'), 'utf8')
+  if (text.replace(/^export const LANG = '\w+' as /m, "export const LANG = 'en' as ") !== old) {
+    throw new Error(`app/i18n.ts was changed by hand and has no CURRENCY: give it the shape of ${join(TEMPLATE_DIR, 'app', 'i18n.ts')} (LANG, LOCALE, CURRENCY, WEEK_START, the dictionary import), keeping your changes`)
+  }
+  writeFileSync(path, readFileSync(join(TEMPLATE_DIR, 'app', 'i18n.ts'), 'utf8'))
+  // Calendars of apps made before 0.8 start on Monday; they keep it (crmrails lang --locale changes it).
+  setI18nConstants(root, { lang, locale: FORMATS[lang].locale, currency: FORMATS[lang].currency, week: 1 })
+  const changed = ['app/i18n.ts (LOCALE, CURRENCY, WEEK_START)']
+  for (const [rel, from, to] of OLD_CURRENCY) {
+    const file = join(root, rel)
+    if (!existsSync(file)) continue
+    const now = readFileSync(file, 'utf8')
+    if (now.includes(from)) {
+      writeFileSync(file, now.replace(from, to))
+      if (!changed.includes(rel)) changed.push(rel)
     }
   }
   return changed

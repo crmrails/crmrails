@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { copyDir, findRoot, listFiles, loadConfig, saveConfig, writeJSON } from '../lib/project.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -24,8 +25,8 @@ const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 const camel = (s) => s.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())
 const envName = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase()
 
-// Russian for the texts of template/leads and template/hooks, added to app/locales/ru.ts of a Russian app.
-const RU = {
+// Russian for the texts of template/leads and template/hooks (the other languages: src/locales).
+export const RU = {
   Source: 'Источник',
   'Came through': 'Пришёл через',
   Referrer: 'Откуда перешли',
@@ -42,12 +43,15 @@ const RU = {
   Details: 'Подробности',
   When: 'Когда',
   'Could not send the form, try again later': 'Не удалось отправить форму, попробуйте позже',
+  'record not found': 'Запись не найдена',
+  'delivery too large': 'Слишком большая доставка',
+  'the body is not valid JSON': 'Тело запроса — не JSON',
+  'the delivery was not stored; the reason is in the webhook log': 'Доставка не сохранена; причина в журнале вебхуков',
+  'this site may not send this form': 'Этому сайту нельзя отправлять эту форму',
 }
 
 function translate(root, keys) {
-  if (loadConfig(root).lang !== 'ru') return
-  const have = localeKeys(root)
-  for (const k of keys) if (!have.has(k)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(k)}: ${lit(RU[k] ?? k)},${RU[k] ? '' : ' // TODO translate'}` })
+  addTexts(root, { known: Object.fromEntries(keys.map((k) => [k, RU[k] ?? null])) })
 }
 
 const migrateLine = (root) => (hasBun() && existsSync(join(root, 'node_modules', '.bin', 'drizzle-kit')) ? `migration: ${generateMigration(root).message}` : 'next: bunx crmrails db')
@@ -72,7 +76,7 @@ export function ensureLeads(root) {
   ]) {
     insertAtMarker(root, ins)
   }
-  translate(root, ['Source', 'Came through', 'Referrer', 'Page', 'Added by the team, not through a form or a webhook', 'When'])
+  translate(root, ['Source', 'Came through', 'Referrer', 'Page', 'Added by the team, not through a form or a webhook', 'When', 'record not found'])
   return true
 }
 
@@ -92,7 +96,7 @@ function ensureHooks(root) {
   ]) {
     insertAtMarker(root, ins)
   }
-  translate(root, ['Webhook log', 'No deliveries yet', 'Status', 'Record', 'stored', 'duplicate', 'skipped', 'rejected', 'Details', 'Source', 'When'])
+  translate(root, ['Webhook log', 'No deliveries yet', 'Status', 'Record', 'stored', 'duplicate', 'skipped', 'rejected', 'Details', 'Source', 'When', 'delivery too large', 'the body is not valid JSON', 'the delivery was not stored; the reason is in the webhook log'])
   return true
 }
 
@@ -188,7 +192,7 @@ export async function addEmbed(argv, { root = findRoot(), snapshot = true, quiet
     writeFileSync(join(root, testRel), embedTest({ path, plural: form.entity, fields }))
     insertAtMarker(root, { file: 'app/api/index.ts', marker: 'imports', line: `import { ${camel(path)}Embed } from './embed-${path}'` })
     insertAtMarker(root, { file: 'app/api/index.ts', marker: 'routes', line: `.route('/embed/${path}', ${camel(path)}Embed)` })
-    translate(root, ['Could not send the form, try again later'])
+    translate(root, ['Could not send the form, try again later', 'this site may not send this form'])
   }
   const fresh = loadConfig(root)
   fresh.embeds = { ...fresh.embeds, [path]: { form: path, allow: origins } }

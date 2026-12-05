@@ -11,8 +11,13 @@ import { takeSnapshot } from './snapshot.mjs'
 import { an, findTable, lit, localeKeys, parseKinds, sampleOf, singularOf, tr } from './entity.mjs'
 import { appendItem, matchClose } from './external.mjs'
 import { ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { FORMATS, addTexts, phrase, todoLine, written } from '../lib/i18n.mjs'
 import { addToSummaries } from './accounts.mjs'
 import { childLines, totalIsMoney, totalRef } from '../lib/totalrows.mjs'
+
+/** The 409 messages of --min / --max when the label is in the app's language (the catalogs have these keys too). */
+const LIMIT_TEXTS = { min: '{label} cannot go below {n}', max: '{label} cannot go above {n}' }
+export const TOTALS_RU = { '{label} cannot go below {n}': '{label} не может быть меньше {n}', '{label} cannot go above {n}': '{label} не может быть больше {n}' }
 
 const USAGE = `usage: crmrails add total <table>.<name> sum:<child>.<field> | count:<child> | calc:<a>-<b> [--where field=value] [--sign field] [--min n] [--max n] [--label Text] [--by link] [--period year|month|week|<field>] [--date <child date field>]
   sum:moves.qty      = the qty of the row's moves; count:deals = how many deals it has
@@ -613,21 +618,14 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
   if (period?.unit) ensureTemplateFiles(root, ['app/api/_report.ts', 'app/api/_dates.ts'])
   const summaries = addToSummaries(root, config, t)
 
-  // A Russian app: the label and the 409 messages get dictionary entries.
-  const todo = []
-  if (config.lang === 'ru') {
-    const have = localeKeys(root)
-    const cyr = /[А-Яа-яЁё]/.test(label)
-    const entries = []
-    if (!cyr) entries.push([label, null])
-    if (t.min !== null) entries.push([t.messages.min, cyr ? `${label} не может быть меньше ${shown(t.min)}` : null])
-    if (t.max !== null) entries.push([t.messages.max, cyr ? `${label} не может быть больше ${shown(t.max)}` : null])
-    for (const [en, ru] of entries) {
-      if (have.has(en)) continue
-      insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: ru ? `${lit(en)}: ${lit(ru)},` : `${lit(en)}: ${lit(en)}, // TODO translate` })
-      if (!ru) todo.push(en)
-    }
-  }
+  // An app not in English: the label and the 409 messages get dictionary entries; the messages are written out when the
+  // label is in the app's language (Cyrillic, or given with --label), else they wait for it with a TODO.
+  const lang = config.lang ?? 'en'
+  const inLang = written(label) || (o.label != null && lang !== 'ru')
+  const number = (b) => (lang === 'en' ? '' : new Intl.NumberFormat(FORMATS[lang].locale, money ? { minimumFractionDigits: 2 } : {}).format(money ? b / 100 : b))
+  const translated = {}
+  for (const k of ['min', 'max']) if (t[k] !== null) translated[t.messages[k]] = inLang ? phrase(lang, LIMIT_TEXTS[k], { label, n: number(t[k]) }, TOTALS_RU[LIMIT_TEXTS[k]]) : null
+  const todo = addTexts(root, { [o.label != null ? 'own' : 'names']: [label], translated })
 
   const fresh = loadConfig(root)
   fresh.totals = {
@@ -668,7 +666,7 @@ export async function addTotal(argv, { root = findRoot(), snapshot = true, quiet
   out.push(`  files  ${Object.keys(files).join(' ')}`)
   for (const n of notes) out.push(`  note   ${n}`)
   if (snap) out.push(`snapshot: ${snap}`)
-  if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
+  if (todo.length) out.push(todoLine(root, todo))
   out.push('next: bunx crmrails check, then bunx crmrails try')
   if (!quiet) console.log(out.join('\n'))
   return 0
@@ -762,7 +760,7 @@ async function addCalc(root, config, o, { snapshot, quiet }) {
 
   const snap = snapshot ? takeSnapshot(root, `before add total ${o.table}.${o.name}`) : null
   for (const [r, text] of Object.entries(files)) writeFileSync(join(root, r), text)
-  if (config.lang === 'ru' && !/[А-Яа-яЁё]/.test(label) && !localeKeys(root).has(label)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(label)}: ${lit(label)}, // TODO translate` })
+  addTexts(root, { [o.label != null ? 'own' : 'names']: [label] })
   const summaries = addToSummaries(root, config, t)
   const fresh = loadConfig(root)
   fresh.totals = { ...fresh.totals, [`${o.table}.${o.name}`]: { table: o.table, name: o.name, fn: 'calc', calc: formula, ...(t.call ? { call: true } : {}), ...(money ? { money: true } : {}), label, expr: t.expr } }

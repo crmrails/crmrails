@@ -45,13 +45,23 @@ export function strip(value: unknown, fields: readonly string[]): unknown {
   return Object.fromEntries(Object.entries(value).filter(([k]) => !fields.includes(k)).map(([k, v]) => [k, strip(v, fields)]))
 }
 
+/** The 403 message per action, one literal each so the app's dictionary (app/locales) can translate it. */
+const DENIED: Record<Action, string> = {
+  read: 'your role may not read this',
+  create: 'your role may not add this',
+  update: 'your role may not change this',
+  delete: 'your role may not delete this',
+  export: 'your role may not export this',
+  reassign: 'your role may not hand rows to another person',
+}
+
 /** 403 unless the role may do what this request does with `table`; drops the role's hidden fields from the answer. */
 export const allow = (table: string) =>
   createMiddleware<Env>(async (c, next) => {
     const right = rightOf(c.get('user').role, table)
     const action = actionOf(c.req.method, c.req.path)
     if (!right || right.rows === 'none') throw new HTTPException(403, { message: 'your role has no access to this' })
-    if (!right.can.includes(action)) throw new HTTPException(403, { message: `your role may not ${action} this` })
+    if (!right.can.includes(action)) throw new HTTPException(403, { message: DENIED[action] })
     if (right.hide?.length) hidden.set(c.req.raw, right.hide)
     await next()
     if (!right.hide?.length || !c.res.headers.get('content-type')?.includes('application/json')) return

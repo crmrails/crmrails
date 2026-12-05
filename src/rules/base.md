@@ -47,7 +47,7 @@ Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit), `to
 | Tests | `app/test/<area>.test.ts`: `await as('manager')`, `anon()`, `await seed(table)` from `app/test/harness.ts` |
 | Messages, files, assignee, activity log | `_notify.ts` `notify`, `_files.ts` `saveUpload` / `sendStored`, `_assign.ts` `pickAssignee`, `_activity.ts` `logActivity`: usage atop each file |
 | Server-rendered public pages | `app/site/<area>.ts`, wired in `server.ts` |
-| Text people see | `t('English text')` from `app/i18n.ts`; Russian in `app/locales/ru.ts` |
+| Text people see | `t('English text')` (`app/i18n.ts`); languages: `crmrails help languages` |
 | Secrets | `.env` / `.env.production`, `process.env` in server code only |
 
 No other frameworks or ORMs. Leave `server.ts`, `app/db/client.ts`, `drizzle/` and the `// crmrails:` markers alone unless the task is about them.

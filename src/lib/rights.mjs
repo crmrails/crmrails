@@ -7,6 +7,16 @@ import { loadConfig } from './project.mjs'
 import { FRAMEWORK_ROOT, TEMPLATE_DIR } from './paths.mjs'
 
 export const RIGHTS_FILE = 'app/rights.ts'
+/** The 403 messages of app/api/_rights.ts in Russian (es, de, pt, fr: src/locales); upgrade and add role put them in the dictionary. */
+export const RIGHTS_RU = {
+  'your role has no access to this': 'У вашей роли нет доступа к этому',
+  'your role may not read this': 'Ваша роль не может просматривать это',
+  'your role may not add this': 'Ваша роль не может добавлять это',
+  'your role may not change this': 'Ваша роль не может изменять это',
+  'your role may not delete this': 'Ваша роль не может удалять это',
+  'your role may not export this': 'Ваша роль не может выгружать это',
+  'your role may not hand rows to another person': 'Ваша роль не может передавать записи другому сотруднику',
+}
 
 /** `deals: { rows: 'own', can: WORK },` */
 export function rightLine(table, r) {

@@ -11,6 +11,7 @@ import { db } from '../db/client'
 import { jobRuns, remindersSent } from '../db/schema'
 import type { Mail } from '../api/_mail'
 import { notify } from '../api/_notify'
+import { shownDay } from '../i18n'
 import { addDays, localDate, localTime, weekday, zonedTime } from '../api/_zone'
 
 export type Reminder = {
@@ -134,9 +135,9 @@ export async function sendReminders(list: Reminder[], now = new Date()): Promise
   return sent
 }
 
-/** The moment as people read it in a message: '2026-05-01 09:30' (APP_TZ), or the day alone for a date field. */
+/** The moment as people read it in a message, in the app's language: 'May 1, 2026 09:30' (APP_TZ), or the day alone for a date field. */
 export function shownAt(at: Date, { day = false }: { day?: boolean } = {}) {
-  return day ? at.toISOString().slice(0, 10) : `${localDate(at)} ${localTime(at)}`
+  return day ? shownDay(at.toISOString().slice(0, 10)) : `${shownDay(localDate(at))} ${localTime(at)}`
 }
 
 /** A link to the record page when APP_URL is set in .env. */

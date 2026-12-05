@@ -1,7 +1,7 @@
 // A month of rows that have a date (crmrails add calendar): <MonthCalendar month={month} onMonth={setMonth} kind="datetime" items={...} />.
 // The pages that use it read the entity's own list (GET /api/<plural>?<field>From=…&<field>To=…), owner filter included.
 import { Button, Icon } from './kit'
-import { LOCALE, t } from '../i18n'
+import { LOCALE, WEEK_START, t } from '../i18n'
 
 export type CalendarItem = { id: number | string; at: string | number | Date; label: string; href: string; note?: string }
 
@@ -25,10 +25,10 @@ function dayOfItem(at: string | number | Date, kind: 'date' | 'datetime') {
   return kind === 'date' ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` : dayKey(d)
 }
 
-/** Weeks from Monday, the days of the next and previous month greyed; `more` says the month has more rows than were loaded. */
+/** Weeks from WEEK_START (app/i18n.ts: Monday unless the locale given at create or lang starts weeks on Sunday, as en-US and pt-BR do), the days of the next and previous month greyed; `more` says the month has more rows than were loaded. */
 export function MonthCalendar({ month, onMonth, items, kind, more = false }: { month: Date; onMonth: (month: Date) => void; items: CalendarItem[]; kind: 'date' | 'datetime'; more?: boolean }) {
   const first = new Date(month.getFullYear(), month.getMonth(), 1)
-  const lead = (first.getDay() + 6) % 7
+  const lead = (first.getDay() - (WEEK_START % 7) + 7) % 7
   const start = new Date(first.getFullYear(), first.getMonth(), 1 - lead)
   const weeks = Math.ceil((lead + new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()) / 7)
   const days = Array.from({ length: weeks * 7 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i))

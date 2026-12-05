@@ -3,7 +3,7 @@
 //   return c.html(printPage({ title: t('Invoice'), issuer: ISSUER, date: row.createdAt, fields: [{ label: t('Customer'), value: row.customerName }] }))
 // Values are escaped (hono/html); the issuer block at the top comes from ISSUER in the generated file.
 import { html, raw } from 'hono/html'
-import { LANG, LOCALE, t } from '../i18n'
+import { CURRENCY, LANG, LOCALE, t } from '../i18n'
 
 export type PrintValue = string | number | null | undefined
 export type PrintTable = {
@@ -23,8 +23,6 @@ export type PrintForm = {
   /** Lines to sign under the table, e.g. [t('Issued by'), t('Received by')]. */
   signatures?: string[]
 }
-
-const CURRENCY = LANG === 'ru' ? 'RUB' : 'USD'
 
 /** Integer cents as money, as on the pages: printMoney(12345) → '$123.45'. */
 export const printMoney = (cents: number | null | undefined) => (cents == null ? '' : new Intl.NumberFormat(LOCALE, { style: 'currency', currency: CURRENCY }).format(cents / 100))

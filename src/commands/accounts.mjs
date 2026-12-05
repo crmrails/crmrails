@@ -14,7 +14,8 @@ import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { awaitHelpers } from '../lib/awaits.mjs'
-import { ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { addTexts, todoLine } from '../lib/i18n.mjs'
+import { ensureTexts, ensureTemplateFiles } from '../lib/upgrade.mjs'
 import { totalIsMoney, totalRef } from '../lib/totalrows.mjs'
 import { ensureImport } from './total.mjs'
 import { an, LIST_MAX, cellOf, fileHref, findTable, formFields, formParts, isChoice, labelOf, linkQueries, lit, localeKeys, pageImports, sampleOf, tr, used, zodOf } from './entity.mjs'
@@ -33,7 +34,7 @@ const pascal = (s) => s.charAt(0).toUpperCase() + s.slice(1)
 const words = (s) => snake(s).replace(/_/g, ' ')
 
 /** Russian texts of the generated files; English texts derived from table names get a TODO instead. */
-const RU = {
+export const RU = {
   'Create an account': 'Создать учётную запись',
   'I have an account': 'У меня есть учётная запись',
   'Set your password': 'Задайте пароль',
@@ -188,7 +189,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   for (const [rel, text] of Object.entries(written)) writeFileSync(join(root, rel), text)
   // Apps made before the sign-in basics get the password helpers the auth routes use.
   ensureTemplateFiles(root, ['app/api/_password.ts'])
-  ensureRussian(root, ['Set a new password', 'Hello, {name}. To set a new password, open this link within 30 minutes: {link} If you did not ask for it, ignore this message.', 'Forgot your password?', 'If this e-mail has an account, a link to set a new password is on its way. It works for 30 minutes.'])
+  ensureTexts(root, ['Set a new password', 'Hello, {name}. To set a new password, open this link within 30 minutes: {link} If you did not ask for it, ignore this message.', 'Forgot your password?', 'If this e-mail has an account, a link to set a new password is on its way. It works for 30 minutes.'])
 
   const inserts = [
     { file: 'app/db/schema.ts', marker: 'schema', line: `export * from './${k}Accounts'` },
@@ -220,19 +221,10 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
     inserts.push({ file: card, marker: `${rec.singular}-tabs`, line: `{ key: '${k}-access', title: ${tr(`${title} access`)}, content: <${K}Access ${rec.key}={r.id} /> },` })
   }
   for (const ins of inserts) insertAtMarker(root, ins)
-  const todo = []
-  if (config.lang === 'ru') {
-    const have = localeKeys(root)
-    for (const [en, ru] of Object.entries(RU)) if (!have.has(en)) insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(en)}: ${lit(ru)},` })
-    const english = [title, `${title} access`, `New ${words(sees.find((e) => e.create)?.singular ?? 'record')}`]
-    for (const e of [...sees, ...reads]) english.push(e.title, e.singularTitle, ...e.fields.map(labelOf))
-    for (const text of new Set(english)) {
-      if (have.has(text) || /[^\x00-\x7f]/.test(text)) continue
-      insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(text)}: ${lit(text)}, // TODO translate` })
-      have.add(text)
-      todo.push(text)
-    }
-  }
+  // Tables and fields were given their texts by add entity; what is still missing gets a TODO.
+  const names = [`${title} access`, `New ${words(sees.find((e) => e.create)?.singular ?? 'record')}`]
+  for (const e of [...sees, ...reads]) names.push(e.title, e.singularTitle, ...e.fields.map(labelOf))
+  const todo = addTexts(root, { known: RU, own: opts.title ? [title] : [], names: [...(opts.title ? [] : [title]), ...new Set(names)] })
   const fresh = loadConfig(root)
   fresh.accounts = {
     ...(fresh.accounts ?? {}),
@@ -251,7 +243,7 @@ export async function addAccounts(argv, { root = findRoot() } = {}) {
   if (rightsAdded) out.push(`  rights app/rights.ts ACCOUNT_RIGHTS.${k}: what they see (check compares their answers with it); staff invite only with create on ${opts.record} there`)
   if (config.notifications) out.push(`  notify ${notifyAccount(root, k).join(' ')}: "Where to notify me" in their cabinet (/#/${k}/notifications)`)
   out.push(`snapshot: ${snap}`)
-  if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
+  if (todo.length) out.push(todoLine(root, todo))
   if (hasBun() && existsSync(join(root, 'node_modules', '.bin', 'drizzle-kit'))) out.push(`migration: ${generateMigration(root).message}`)
   else out.push('next: bunx crmrails db')
   out.push('next: bunx crmrails check, then bunx crmrails try')

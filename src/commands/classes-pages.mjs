@@ -641,6 +641,7 @@ export function ${N.accPage}() {
 // ---------------------------------------------------------------------------- Russian texts
 
 export const CLASSES_RU = {
+  'until: a date on or after from': 'До: дата не раньше начала',
   'Previous week': 'Предыдущая неделя',
   'Next week': 'Следующая неделя',
   'Class schedule': 'Расписание занятий',

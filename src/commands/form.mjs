@@ -11,6 +11,7 @@ import { publicReadTables } from './booking.mjs'
 import { ensureLeads, leadTable } from './leads.mjs'
 import { generateMigration } from './db.mjs'
 import { hasBun } from '../lib/run.mjs'
+import { addTexts } from '../lib/i18n.mjs'
 
 const USAGE = `usage: crmrails add form <plural> [field ...] [--path <url>] [--title <label>] [--also <plural>] [--assign first-admin|round-robin]
   fields: which fields of <plural> visitors fill in (default: all its text, email, number, date and choice fields,
@@ -449,9 +450,7 @@ export async function addForm(argv, { root = findRoot(), snapshot = true, migrat
   ]) {
     insertAtMarker(root, ins)
   }
-  if (config.lang === 'ru' && !/[^\x00-\x7f]/.test(title) && !localeKeys(root).has(title)) {
-    insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(title)}: ${lit(title)}, // TODO translate` })
-  }
+  addTexts(root, { [opts.title ? 'own' : 'names']: [title] })
   const tabs = leads ? [opts.plural, ...(also ? [also.plural] : [])].map((p) => leadTable(root, p)).filter(Boolean) : []
   // crmrails try sends the form once as a visitor.
   const fresh = loadConfig(root)

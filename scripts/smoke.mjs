@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights|langs runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -19,7 +19,7 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'langs']
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 // crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
@@ -223,6 +223,7 @@ try {
   if (runs('move')) await moveSection()
   if (runs('theme')) await themeSection()
   if (runs('rights')) await rightsSection()
+  if (runs('langs')) await langsSection()
 } catch (e) {
   console.error(e)
   failures++
@@ -5373,4 +5374,161 @@ export const atRiskRoutes = new Hono<Env>()
   const written = readFileSync(of('app/rights.ts'), 'utf8')
   ok(up.status === 0 && up.stdout.includes('app/rights.ts added') && after.ok && written.includes("technician: {") && written.includes("requests: { rows: 'assigneeId', can: WORK }") && written.includes("flats: { rows: 'all', can: LOOK }") && written.includes("requests: { rows: 'own', can: WORK }") && readFileSync(of('app/api/_owned.ts'), 'utf8').includes("from './_rights'") && readFileSync(of('app/api/requests.ts'), 'utf8').includes("from './_rights'"), `crmrails upgrade writes app/rights.ts from crmrails.json, wires it in, and check is green (${up.stdout.trim().slice(0, 400)} ${brief(after)})`)
   ok(ocli('upgrade').stdout.includes('up to date'), 'a second upgrade has nothing to do')
+}
+
+// ---- interface languages beyond English and Russian: complete catalogs, apps fully translated, formats, crmrails lang ----
+async function langsSection() {
+  const { russianCatalog } = await import(pathToFileURL(join(ROOT, 'src', 'commands', 'lang.mjs')))
+  const { catalog } = await import(pathToFileURL(join(ROOT, 'src', 'lib', 'i18n.mjs')))
+  const { translations } = await import(pathToFileURL(join(ROOT, 'src', 'commands', 'check.mjs')))
+  const ru = russianCatalog()
+  const LANGS = ['es', 'de', 'pt', 'fr']
+  // Words that are the same in English (brands, abbreviations, cognates); anything else equal to its key is an English leak.
+  const SAME = {
+    es: ['CRM', 'no', 'ID', 'CSV', 'Excel', 'Total', '{n} min', 'Telegram', 'SMS', 'Error'],
+    de: ['CRM', 'Name', 'Team', 'Status', 'Details', 'ID', 'CSV', 'Excel', 'Navigation', 'Telegram', 'SMS', 'Website'],
+    pt: ['CRM', 'ID', 'CSV', 'Excel', 'Total', '{n} min', 'E-mail', 'Telegram', 'SMS'],
+    fr: ['CRM', 'Contact', 'image', 'Contacts', 'ID', 'CSV', 'Excel', 'Total', 'Notes', 'Navigation', 'Pages', 'Client', 'E-mail', 'Places', 'Minutes', 'Dates', 'absent', 'place', 'Source', 'Page', 'Telegram', 'SMS', 'Notifications', 'contact'],
+  }
+  const vars = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join()
+  for (const lang of LANGS) {
+    const c = catalog(lang)
+    const problems = [
+      ...Object.keys(ru).filter((k) => !(k in c)).map((k) => `missing '${k}'`),
+      ...Object.keys(c).filter((k) => !(k in ru)).map((k) => `stale '${k}'`),
+      ...Object.entries(c).filter(([k, v]) => v.split('|').some((f) => vars(f) !== vars(k))).map(([k]) => `placeholders of '${k}'`),
+      ...Object.entries(c).filter(([k, v]) => v.includes('|') && !/\{n\}/.test(k)).map(([k]) => `forms without {n}: '${k}'`),
+      ...Object.entries(c).filter(([k, v]) => k === v && !SAME[lang].includes(k)).map(([k]) => `English '${k}'`),
+      ...Object.entries(c).filter(([, v]) => !v.trim() || v.split('|').length > 2).map(([k]) => `empty or 3 forms '${k}'`),
+    ]
+    ok(problems.length === 0, `src/locales/${lang}.json has every text crmrails writes (${Object.keys(ru).length}), the same {placeholders}, one|other forms only with {n}, no English left (${problems.slice(0, 8).join('; ')})`)
+  }
+
+  // Apps in each language with the generators: no framework text missing or left English, TODO only for the app's own names.
+  const GENERATORS = [
+    ['entity', 'masters', 'name:text:required', 'phone:text', 'user:ref:users', '--shared'],
+    ['entity', 'services', 'name:text:required', 'minutes:int:required', 'price:money', '--shared'],
+    ['booking', 'visits', '--resource', 'masters', '--service', 'services'],
+    ['entity', 'bikes', 'name:text:required', '--shared'],
+    ['booking', 'rentals', '--resource', 'bikes', '--multi-day', '--path', 'rent'],
+    ['entity', 'teachers', 'name:text:required', 'user:ref:users', '--shared'],
+    ['entity', 'families', 'name:text:required', 'email:email'],
+    ['entity', 'invoices', 'number:text:required', 'fee:money:required', 'family:ref:families:required', 'dueOn:date', 'scan:file:types=pdf'],
+    ['entity', 'lines', 'item:text:required', 'amount:money:required', '--parent', 'invoices'],
+    ['accounts', 'parent', '--record', 'families', '--sees', 'invoices', '--signup'],
+    ['classes', 'lessons', '--capacity', '8', '--teacher', 'teachers', '--repeat', 'weekly', '--waitlist', '--public', '--accounts', 'parent'],
+    ['payments', 'invoices', '--amount', 'fee', '--for', 'parent'],
+    ['notifications', '--channels', 'telegram,sms'],
+    ['total', 'invoices.billed', 'sum:lines.amount', '--max', '100000', '--label', 'Facturado'],
+    ['view', 'invoices', 'overdue', '--where', 'dueOn<today'],
+    ['entity', 'products', 'name:text:required', 'price:money', '--shared'],
+    ['catalog', 'products'],
+    ['role', 'technician', '--can', 'invoices:read'],
+    ['reminder', 'invoices.dueOn', '--before', '1d', '--to', 'owner'],
+    ['job', 'cleanup', '--every', '1d'],
+    ['report', 'billing', '--from', 'invoices', '--group', 'dueOn:month', '--sum', 'fee'],
+    ['print', 'invoices', '--template', 'invoice', '--lines', 'lines'],
+    ['embed', 'contact-us', '--allow', 'example.com'],
+    ['hook', 'webform', '--to', 'contacts'],
+    ['calendar', 'invoices.dueOn'],
+  ]
+  const frameworkTexts = new Set(Object.keys(ru))
+  for (const lang of LANGS) {
+    const base = join(work, `lang-${lang}`)
+    mkdirSync(base, { recursive: true })
+    const dir = join(base, 'app')
+    const made = createSync(['app', '--lang', lang, '--example', 'crm', '--no-install'], { cwd: base, encoding: 'utf8' })
+    const runs = GENERATORS.map((g) => spawnSync('node', [CLI, 'add', ...g], { cwd: dir, encoding: 'utf8' }))
+    const failed = runs.map((r, i) => (r.status === 0 ? null : `${GENERATORS[i].slice(0, 2).join(' ')}: ${r.stderr.trim().split('\n').pop()}`)).filter(Boolean)
+    const config = JSON.parse(readFileSync(join(dir, 'crmrails.json'), 'utf8'))
+    const warnings = translations(dir, config)
+    const missing = warnings.filter((w) => !w.message.includes('TODO'))
+    const todo = warnings.filter((w) => w.message.includes('TODO')).map((w) => w.message.match(/^'(.*)' is not/)?.[1])
+    const leaked = todo.filter((k) => frameworkTexts.has(k))
+    const dict = readFileSync(join(dir, 'app', 'locales', `${lang}.ts`), 'utf8')
+    const q = (x) => `'${x.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+    const english = Object.keys(ru).filter((k) => dict.includes(`${q(k)}: ${q(k)},`) && !SAME[lang].includes(k))
+    const scan = spawnSync('bun', [join(ROOT, 'scripts', 'i18n-scan.ts'), join(dir, 'app', 'ui')], { encoding: 'utf8' })
+    const raw = scan.stdout.trim() ? JSON.parse(scan.stdout).map((p) => p.text).filter((t) => !/^(present|absent|utm_\w+)$/.test(t)) : ['scan failed: ' + scan.stderr.slice(0, 200)]
+    ok(
+      made.status === 0 && failed.length === 0 && config.lang === lang && !existsSync(join(dir, 'app', 'locales', 'ru.ts')) && missing.length === 0 && leaked.length === 0 && english.length === 0 && raw.length === 0 && todo.length > 0,
+      `--lang ${lang} with ${GENERATORS.length} generators and the CRM example: every t() text and server message has a ${lang} entry, // TODO only for the app's own names (${todo.length}), no raw UI text (${JSON.stringify({ failed, missing: missing.slice(0, 4).map((w) => w.message), leaked, english: english.slice(0, 5), raw: raw.slice(0, 5) })})`,
+    )
+    if (lang === 'es') {
+      // check warns about a server message and a t() text that have no Spanish entry, with file and line (a guard broken on purpose).
+      const api = join(dir, 'app', 'api', 'invoices.ts')
+      const original = readFileSync(api, 'utf8')
+      writeFileSync(api, original + "\nexport const _probe = () => { throw new HTTPException(409, { message: 'this invoice is locked' }) }\nexport const _label = () => t('Brand new label')\n")
+      const broken = translations(dir, config).filter((w) => w.message.includes('this invoice is locked') || w.message.includes('Brand new label'))
+      writeFileSync(api, original)
+      ok(broken.length === 2 && broken.every((w) => w.file === 'app/api/invoices.ts' && w.line > 1 && w.fix.includes('app/locales/es.ts') && w.message.includes('Spanish')) && broken.some((w) => w.message.includes('server message')), `a new server message and a new t() text without a Spanish entry are warnings with file, line and app/locales/es.ts (${JSON.stringify(broken.map((w) => w.message))})`)
+      const plain = spawnSync('node', [CLI, 'add', 'entity', 'cars', 'make:text:label=Marca', 'vin:text', '--title', 'Coches'], { cwd: dir, encoding: 'utf8' })
+      const carDict = readFileSync(join(dir, 'app', 'locales', 'es.ts'), 'utf8')
+      ok(plain.status === 0 && carDict.includes("'Marca': 'Marca',\n") && carDict.includes("'Coches': 'Coches',\n") && carDict.includes("'car': 'coches',") && carDict.includes("'Vin': 'Vin', // TODO translate") && plain.stdout.includes('translate in app/locales/es.ts'), `labels and titles given in Spanish are taken as written, a derived one is a TODO (${plain.stdout.split('\n').pop()})`)
+      const frozen = spawnSync('node', [CLI, 'add', 'crm', '--frozen'], { cwd: dir, encoding: 'utf8' })
+      ok(frozen.status !== 0 && frozen.stderr.includes('English and Russian'), 'frozen packs are refused in a Spanish app')
+    }
+    if (lang === 'pt') {
+      const i18n = readFileSync(join(dir, 'app', 'i18n.ts'), 'utf8')
+      const test = readFileSync(join(dir, 'app', 'test', 'invoices-invoice-print.test.ts'), 'utf8')
+      ok(i18n.includes("export const LOCALE = 'pt-BR'") && i18n.includes("export const CURRENCY = 'BRL'") && i18n.includes('export const WEEK_START = 7') && i18n.includes("import texts from './locales/pt'") && readFileSync(join(dir, 'app', 'ui', 'index.html'), 'utf8').includes('<html lang="pt"') && test.includes('nº ${row.id}'), 'a pt app: pt-BR, BRL, weeks from Sunday, <html lang="pt">, the print test looks for "nº"')
+    }
+  }
+
+  // One language end to end: a Spanish CRM installed, checked, served; then crmrails lang fr.
+  const es = scratchApp('lang-es-full', '--lang', 'es', '--example', 'crm', '--locale', 'es-MX', '--currency', 'mxn')
+  const green = es.checkOf()
+  ok(es.created && green.ok && green.tests.failed === 0 && !green.warnings.some((w) => w.check === 'i18n'), `the Spanish CRM passes check with every text translated (${es.brief(green)} ${JSON.stringify(green.warnings?.slice(0, 3))})`)
+  const fmt = spawnSync('bun', ['-e', "const { money, date } = await import('./app/ui/kit.tsx'); const { t, translateError, WEEK_START } = await import('./app/i18n.ts'); console.log(JSON.stringify([money(1234567).replace(/\\s/g, ' '), date('2026-03-05T12:00:00Z'), t('{n} selected', { n: 1 }), t('{n} selected', { n: 3 }), t('Delete {n} rows?', { n: 2 }), translateError('contact not found'), translateError('too many requests, try again in 5 s'), WEEK_START]))"], { cwd: es.dir, encoding: 'utf8' })
+  const shown = fmt.status === 0 ? JSON.parse(fmt.stdout.trim().split('\n').pop()) : []
+  ok(shown[0] === '$12,345.67' && shown[1] === '5/3/2026' && shown[2] === '1 seleccionado' && shown[3] === '3 seleccionados' && shown[4] === '¿Eliminar 2 registros?' && shown[5] === 'No encontrado: contacto' && /^Demasiadas solicitudes.*5 s$/.test(shown[6] ?? '') && shown[7] === 7, `es-MX: money in MXN as Mexico writes it, day first, plural forms by n, server messages translated, weeks from Sunday (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
+  const EPORT = await freePort()
+  await startServer({}, { cwd: es.dir, port: EPORT })
+  try {
+    const boss = session(EPORT)
+    await boss('POST', '/auth/setup', { email: 'jefa@example.com', password: 'secret123', name: 'Jefa' })
+    const bad = await boss('POST', '/contacts', { name: 'Ana', email: 'no-es-correo' })
+    const gone = await boss('GET', '/contacts/99999')
+    ok(bad.status === 400 && /correo/i.test(bad.body.error?.message ?? bad.body.error ?? '') && gone.body.error === 'contact not found', `a validation message comes in Spanish from zod; server messages stay English for the browser to translate (${JSON.stringify(bad.body).slice(0, 200)})`)
+  } finally {
+    await stopServer()
+  }
+  const switched = es.run('lang', 'fr')
+  const fr = es.checkOf()
+  const i18n = readFileSync(es.file('app/i18n.ts'), 'utf8')
+  ok(switched.status === 0 && fr.ok && fr.tests.failed === 0 && !fr.warnings.some((w) => w.check === 'i18n') && i18n.includes("export const LANG = 'fr'") && i18n.includes("export const LOCALE = 'fr-FR'") && i18n.includes("import texts from './locales/fr'") && JSON.parse(readFileSync(es.file('crmrails.json'), 'utf8')).lang === 'fr' && readFileSync(es.file('app/ui/index.html'), 'utf8').includes('<html lang="fr"') && existsSync(es.file('app/locales/es.ts')), `crmrails lang fr turns the Spanish CRM French: no warning, tests green, the Spanish dictionary kept (${switched.stdout.split('\n').slice(0, 2).join(' | ')} ${JSON.stringify(fr.warnings?.slice(0, 3))})`)
+  rmSync(join(work, 'lang-es-full'), { recursive: true, force: true })
+
+  // crmrails lang on an English app with its own table: crmrails's texts translated, the app's own names marked TODO.
+  const enBase = join(work, 'lang-en')
+  mkdirSync(enBase, { recursive: true })
+  const en = join(enBase, 'app')
+  createSync(['app', '--no-install'], { cwd: enBase, encoding: 'utf8' })
+  ok(readFileSync(join(en, 'app', 'i18n.ts'), 'utf8').includes('export const WEEK_START = 1 '), 'an English app made without --locale starts weeks on Monday, as before languages')
+  // Sunday only when the locale says so; an English app made by 0.7 keeps Monday on upgrade.
+  createSync(['us', '--no-install', '--locale', 'en-US'], { cwd: enBase, encoding: 'utf8' })
+  const usI18n = readFileSync(join(enBase, 'us', 'app', 'i18n.ts'), 'utf8')
+  writeFileSync(join(enBase, 'us', 'app', 'i18n.ts'), readFileSync(join(ROOT, 'src', 'lib', 'legacy', 'i18n.ts'), 'utf8'))
+  const usUp = spawnSync('node', [CLI, 'upgrade'], { cwd: join(enBase, 'us'), encoding: 'utf8' })
+  ok(usI18n.includes('export const WEEK_START = 7 ') && usUp.status === 0 && readFileSync(join(enBase, 'us', 'app', 'i18n.ts'), 'utf8').includes('export const WEEK_START = 1 '), `--locale en-US starts weeks on Sunday; an English app made before languages keeps Monday on upgrade (${usUp.stdout.trim().split('\n')[0]} ${usUp.stderr.slice(0, 200)})`)
+  const encli = (...args) => spawnSync('node', [CLI, ...args], { cwd: en, encoding: 'utf8' })
+  encli('add', 'entity', 'cars', 'make:text:required', 'plate:text')
+  const toDe = encli('lang', 'de')
+  const de = translations(en, JSON.parse(readFileSync(join(en, 'crmrails.json'), 'utf8')))
+  const deDict = readFileSync(join(en, 'app', 'locales', 'de.ts'), 'utf8')
+  ok(toDe.status === 0 && de.every((w) => w.message.includes('TODO')) && de.some((w) => w.message.includes("'Cars'")) && deDict.includes("'Search': 'Suchen',") && deDict.includes("'Sign in': 'Anmelden',") && toDe.stdout.includes('// TODO translate'), `crmrails lang de on an English app: crmrails's texts in German, the app's own names left as TODO (${toDe.stdout.split('\n')[1]})`)
+  ok(encli('lang', 'it').status !== 0 && encli('lang', 'de', '--currency', 'euro').status !== 0, 'crmrails lang refuses a language it has no texts for and a currency that is not a code')
+  // An app made by 0.7: its app/i18n.ts and kit.tsx as they were get LOCALE, CURRENCY and WEEK_START with the next add.
+  writeFileSync(join(en, 'app', 'i18n.ts'), readFileSync(join(ROOT, 'src', 'lib', 'legacy', 'i18n.ts'), 'utf8').replace("export const LANG = 'en' as", "export const LANG = 'de' as"))
+  const kit = join(en, 'app', 'ui', 'kit.tsx')
+  writeFileSync(kit, readFileSync(kit, 'utf8').replace("import { CURRENCY, LOCALE, t } from '../i18n'", "import { LANG, LOCALE, t } from '../i18n'").replace(/export const DEFAULT_CURRENCY = CURRENCY/, "export const DEFAULT_CURRENCY = LANG === 'ru' ? 'RUB' : 'USD'"))
+  const upgraded = encli('add', 'entity', 'notes', 'body:text:required')
+  const after = readFileSync(join(en, 'app', 'i18n.ts'), 'utf8')
+  ok(upgraded.status === 0 && upgraded.stdout.includes('language settings added') && after.includes("export const LANG = 'de'") && after.includes("export const CURRENCY = 'EUR'") && after.includes("import texts from './locales/de'") && readFileSync(kit, 'utf8').includes('export const DEFAULT_CURRENCY = CURRENCY'), `an app made before languages gets LOCALE, CURRENCY, WEEK_START with its next add (${upgraded.stdout.split('\n')[0]})`)
+
+  const help = spawnSync('node', [CLI, 'help', 'languages'], { encoding: 'utf8' })
+  const agents = readFileSync(join(work, 'lang-fr', 'app', 'AGENTS.md'), 'utf8')
+  ok(help.status === 0 && ['crmrails lang', 'WEEK_START', 'TODO translate', 'one|other', 'right-to-left'].every((s) => help.stdout.includes(s)) && agents.includes('crmrails help languages') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES + 800, `crmrails help languages prints the recipe; AGENTS.md points to it (${Buffer.byteLength(agents)} bytes)`)
+  for (const lang of LANGS) rmSync(join(work, `lang-${lang}`), { recursive: true, force: true })
+  rmSync(enBase, { recursive: true, force: true })
 }

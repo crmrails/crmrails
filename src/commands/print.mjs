@@ -7,7 +7,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
-import { ensureRussian, ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { ensureTemplateFiles } from '../lib/upgrade.mjs'
+import { addTexts, catalog, todoLine } from '../lib/i18n.mjs'
+
+/** What stands before the number in '{what} No. {n}' in the app's language, with its space: 'No. ', '№ ', 'n.º ', 'n°\u00a0'. */
+function numberSign(lang) {
+  const text = lang === 'ru' ? '{what} № {n}' : lang === 'en' ? '{what} No. {n}' : catalog(lang)['{what} No. {n}']
+  return text.slice(text.indexOf('{what}') + '{what}'.length, text.indexOf('{n}')).trimStart()
+}
 import { takeSnapshot } from './snapshot.mjs'
 import { addAllow } from '../lib/rights.mjs'
 import { an, labelOf, lit, localeKeys, sampleOf, singularOf, tr, used } from './entity.mjs'
@@ -162,7 +169,7 @@ function testFile(p) {
   L.push(`  const page = await a.request('GET', \`${url}/\${row.id}\`)`)
   L.push(`  expect(page.status).toBe(200)`)
   L.push(`  expect(page.body).toContain('@media print')`)
-  L.push(`  expect(page.body).toContain(\`${p.ru ? '№' : 'No.'} \${row.id}\`)`)
+  L.push(`  expect(page.body).toContain(\`${p.no}\${row.id}\`)`)
   if (label) L.push(`  expect(page.body).toContain('Printed &lt;1&gt;') // the record's text, escaped`)
   if (p.child?.labelField) L.push(`  expect(page.body).toContain('Line printed 1')`)
   L.push(`  expect((await b.request('GET', \`${url}/\${row.id}\`)).status).toBe(${p.owned ? 404 : 200})`)
@@ -246,7 +253,8 @@ export async function addPrint(argv, { root = findRoot(), snapshot = true, quiet
     routes: `${o.table}${pascal(tpl)}PrintRoutes`,
     owned: !ent.shared,
     tenants: !!config.tenants,
-    ru: config.lang === 'ru',
+    // The number sign of the app's language in '{what} No. {n}' (the test looks for it).
+    no: numberSign(config.lang ?? 'en'),
     fields,
     links: fields.filter((f) => f.type === 'ref' && f.alias),
     child,
@@ -271,15 +279,11 @@ export async function addPrint(argv, { root = findRoot(), snapshot = true, quiet
   insertAtMarker(root, { file: 'app/api/index.ts', marker: 'imports', line: `import { ${p.routes} } from './${o.table}${pascal(tpl)}Print'` })
   insertAtMarker(root, { file: 'app/api/index.ts', marker: 'routes', line: `.route('/print/${o.table}/${o.template}', ${p.routes})` })
 
-  const todo = []
-  if (config.lang === 'ru') {
-    ensureRussian(root, ['{what} No. {n}', 'Print: {what}', 'Print or save as PDF', 'Total', 'yes', 'no', 'Your company name', 'Address · tax number · bank details', 'Invoice', 'Work order', 'Receipt', 'Issued by', 'Received by', 'Customer signature'])
-    const have = localeKeys(root)
-    if (!have.has(title) && !/[А-Яа-яЁё]/.test(title)) {
-      insertAtMarker(root, { file: 'app/locales/ru.ts', marker: 'locales', line: `${lit(title)}: ${lit(title)}, // TODO translate` })
-      todo.push(title)
-    }
-  }
+  const todo = addTexts(root, {
+    known: ['{what} No. {n}', 'Print: {what}', 'Print or save as PDF', 'Total', 'yes', 'no', 'Your company name', 'Address · tax number · bank details', 'Invoice', 'Work order', 'Receipt', 'Issued by', 'Received by', 'Customer signature'],
+    own: o.title?.trim() ? [title] : [],
+    names: o.title?.trim() ? [] : [title],
+  })
 
   const fresh = loadConfig(root)
   fresh.prints = { ...fresh.prints, [`${o.table}.${o.template}`]: { table: o.table, template: o.template, ...(child ? { lines: child.table } : {}) } }
@@ -292,7 +296,7 @@ export async function addPrint(argv, { root = findRoot(), snapshot = true, quiet
   if (!card) out.push(`  note   no print link on the record page (${cardRel} is not in the generated shape): add <a href={\`/api/print/${o.table}/${o.template}/\${r.id}\`} target="_blank">…</a> where you want it`)
   out.push(`  edit   ISSUER (your company's name and details) at the top of ${rel.api}; the layout is printPage in app/api/_print.ts`)
   if (snap) out.push(`snapshot: ${snap}`)
-  if (todo.length) out.push(`translate in app/locales/ru.ts (// TODO translate): ${todo.map((x) => `'${x}'`).join(', ')}`)
+  if (todo.length) out.push(todoLine(root, todo))
   out.push('next: bunx crmrails check, then bunx crmrails try')
   if (!quiet) console.log(out.join('\n'))
   return 0

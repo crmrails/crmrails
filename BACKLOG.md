@@ -38,7 +38,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 30 | **Export and home papercuts**: list exports silently stop at 10,000 rows (`EXPORT_MAX`): say so in the file and offer a full export as a background job; a full-database export command (all tables and files, standard formats); the Home page is empty ("Pick a section on the left"): a default dashboard of counts, my tasks and recent activity, permission-aware | independent 20-criteria review, 2026-12-04 | every app | papercuts, alongside |
 | 31 | **The agent sees the project: `crmrails status`**: one command that reports the app as the framework knows it, so an agent stops rebuilding the picture from files. Tables (fields, links, who owns the rows, totals and bounds), roles and rights (who sees and changes what, portal accounts, organizations), routes and pages (which are public), generators and recipes already applied (booking, payments, reminders, notifications), migrations not yet applied, what the last `check` covered and did not, and deploy state (target, release, last backup). `--json` for agents (stable shape, documented), plain text for the owner ("7 tables, 3 roles, clients see only their own orders, last deploy yesterday"). Later on top of it: `--dry-run` on generators, an MCP server exposing status, check, try and logs, and the owner's "what changed" summary as a diff of two statuses | owner's question about project state, analytics or MCP; independent review (agent tooling 5/10), 2026-12-04 | every agent working on a grown app; weaker models (Haiku) most | next after notifications (25) |
 | 32 | **Invoices with lines and tax**: an invoice (or quote, order) with line items, quantities, unit prices, discounts and tax rates (VAT/GST, several rates, inclusive or exclusive), numbering per year, a PDF and a printable page, sent by e-mail with a payment link for the total; monthly runs for fees owed (tuition, rent, dues) and invoices built from time entries or job records; credit notes. The top single cause of lost votes inside crmrails' own area (13 of 25 lost votes on back-office requests) | choice measurement on 0.6.0, 35 fresh requests, 3 judges, 2026-12-04 | field service, agencies, schools, clinics, catering, rentals | next after notifications (25); this is the line-item part of item 5 |
-| 33 | **Interface languages beyond English and Russian**: es, de, pt, fr first (then pl, ja), the same `--lang` switch, dates, numbers and currency by locale; RTL (ar) later. The most-mentioned gap (29 votes on 11 requests); it rarely decides a loss alone but lowers the fit even where crmrails is picked | choice measurement on 0.6.0, 35 fresh requests, 3 judges, 2026-12-04 | every non-English owner and their staff | soon; small per language |
+| 33 | **Interface languages beyond English and Russian**: es, de, pt, fr first (then pl, ja), the same `--lang` switch, dates, numbers and currency by locale; RTL (ar) later. The most-mentioned gap (29 votes on 11 requests); it rarely decides a loss alone but lowers the fit even where crmrails is picked | choice measurement on 0.6.0, 35 fresh requests, 3 judges, 2026-12-04 | every non-English owner and their staff | done in 0.8.0 (unreleased): es, de, pt (Brazil), fr (`--lang`, `crmrails lang`, locale formats, plural forms); not built: a language per person, right-to-left, Polish, Japanese, a pt-PT dictionary (item 47); report weeks still Monday-based; AI-written translations not yet reviewed by native speakers |
 | 34 | **Outside accounts that do more than look**: portal clients and partners upload files, edit their own rows within limits, comment and approve or reject (a quote, a design, a document), with check probing that they never reach another account's rows | choice measurement on 0.6.0, 35 fresh requests, 3 judges, 2026-12-04 | client portals (accountants, designers), partner portals | with or after personal data (26) |
 | 35 | **Mobile and field work**: a phone-first view for staff (installable PWA), signature capture on a record, photo capture, barcode/QR scanning with the phone camera, QR check-in, optional GPS on clock-in | choice measurement on 0.6.0, 35 fresh requests, 3 judges, 2026-12-04 | field service, cleaning, inventory, gyms and classes | after invoices (32) |
 | 36 | **Booking with money and scheduling grids**: prices, deposits, prepayment and tips on the public booking page; buffers between appointments; a drag-and-drop schedule by person and time and a shift roster, recurring jobs | choice measurement on 0.6.0, 35 fresh requests, 3 judges, 2026-12-04 | barbers, salons, rentals, cleaning, field service | after mobile (35) |
@@ -52,6 +52,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 44 | **Lead source and ROI by channel**: forms, embeds and webhooks keep the source (UTM tags, gclid, referrer); the source follows the lead to the deal and the payment; a report of revenue and conversion by channel. Later: sending conversions back to ad platforms (Google Ads, Meta) through an adapter. Not a landing-page builder (WordPress, Webflow and Framer are the right answer there) | owner's idea set, 2026-12-04 | businesses that pay for ads | small; alongside |
 | 45 | **Payment providers beyond Stripe**: `add payments --provider mollie|paypal|razorpay|mercadopago|paystack` through the same interface and the same rule (paid only on a signed, verified webhook), probed the same way; fiscal receipts only per country on a real request, as a separate adapter; no crypto acquiring | owner's idea set, 2026-12-04; choice measurement gap 19 | businesses outside the US/Canada/EU Stripe reach | after invoices (32) |
 | 46 | **Industry templates as generator scripts**: `create --template auto-service|beauty-salon|online-school|real-estate…` runs a recorded sequence of ordinary generators (not frozen code, so it gets every framework fix), each template covered by the smoke test; the owner then asks the agent only for changes | owner's idea set, 2026-12-04 | beginners and cheap models: fewer steps and tokens | after status (31) |
+| 47 | **European Portuguese (pt-PT)**: a dictionary of its own next to Brazilian `pt` (`você`/`tu`, vocabulary such as *ecrã*, *ficheiro*, *utilizador*), `--lang pt-PT` with `pt-PT` formats and EUR; today `--lang pt --locale pt-PT` gives Portugal's formats with Brazilian words | judges' review of the languages challenger, 2026-12-04 | apps for Portugal | |
 
 ## Road to 1.0
 
@@ -60,9 +61,9 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | Release | Contents | Items |
 |---|---|---|
 | 0.7 | Telegram and SMS notifications with a channel choice per person (done in 0.7.0) | 25 |
-| 0.8 | check 2.0: access control that survives many agent changes (done in 0.8.0, unreleased; the 100-changes rerun is in progress) | 41 |
-| 0.9 | Invoices and quotes with lines and tax, monthly runs; inspector mode | 32, 39 |
-| 0.10 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; interface languages es, de, pt, fr | 31, 40, 33 |
+| 0.8 | check 2.0: access control that survives many agent changes (done in 0.8.0, unreleased; the 100-changes rerun is in progress); interface languages es, de, pt, fr (done in 0.8.0, unreleased) | 41, 33 |
+| 0.9 | Invoices and quotes with lines and tax, monthly runs; inspector mode; visual check (`try --visual`) | 32, 39, 42 |
+| 0.10 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console | 31, 40 |
 | 0.11 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
 | 0.12 | Data modeling (`add field`, many-to-many, record labels) and safe renames; errors visible in production | 11, 27, 29 |
 | 0.13 | Owner settings in the UI (picklists, simple fields, templates); booking with deposits and buffers; e-signature and checklists | 28, 36, 37 |
@@ -89,26 +90,27 @@ Done and no longer in the queue: custom roles and outside accounts (1), e-mail r
 3. Deploy for beginners (22): done in 0.6.0: a `Dockerfile` in every app, `ship fly`, `ship init --provider hetzner|digitalocean`, off-server S3 backups and `ship restore`; not yet run against real Fly, Hetzner, DigitalOcean or S3 accounts, and backups are not encrypted until item 26.
 4. Notifications beyond e-mail (25): (a)-(c) done in 0.7.0: `notify()` in every app, `add notifications --channels telegram,sms`, a channel per person and kind, one outbox with retries and an admin Outbox page, SMS limits and STOP; tested only against local fakes of the Bot API and Twilio, not yet run against real Telegram or Twilio accounts; not available in `--tenants` apps. WhatsApp, browser push (d) and incoming replies (e) stay open.
 5. check 2.0 (41): done in 0.8.0 (unreleased): `app/rights.ts` as the one table of rights with default deny and `crmrails upgrade`, a role matrix (every role and account kind against every route), tagged markers searched in every answer (PDF streams, ZIP and `.xlsx`, timelines, the activity log), counts on every staff GET route, owner-change probes (code and live), bounds on every write, jobs and reminders with every message's recipient checked, public lookups by identifier, unplantable rows as errors; the 15 leaks of the 100-changes test are made again in the self-test and each fails check. Not done: account routes still filter with `mine()` at runtime rather than through `app/rights.ts`; the probe's people own nothing and are assigned nothing, so "should see" is not checked (only "must not see"); not probed: rights per status, a public lookup by a parameter the route does not read, owner changes made without setting `ownerId`, some jobs (messages needing dates the planted rows lack); `--assign` PATCH does not move required child rows. The rerun of the 100-changes test with a fresh builder on this version is in progress.
-6. Invoices with lines and tax (32): the top cause of lost votes inside crmrails' area.
-7. Inspector mode (39): click an element in development, the agent gets the exact place in the code.
-8. Visual check `try --visual` (42), next to the inspector.
-9. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
-10. Install without pain and an owner console on top of status (40).
-11. Industry templates as generator scripts (46).
-12. Interface languages es, de, pt, fr (33).
-13. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
-14. Outside accounts that upload, edit their own rows and approve (34).
-15. Payment providers beyond Stripe (45); lead source and ROI by channel (44); AI fields, then questions to the data through the rights table (43).
-16. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
-17. Data modeling (11): many-to-many links, `add field`, record labels.
-18. Renames and safer migrations (27), together with data modeling.
-19. Errors visible in production (29), after deploy.
-20. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
-21. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
-22. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
-23. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
-24. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
-25. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
+6. Interface languages es, de, pt, fr (33): done in 0.8.0 (unreleased): `create --lang es|de|pt|fr`, `crmrails lang`, `LOCALE`, `CURRENCY` and `WEEK_START` (Monday unless the locale says otherwise), plural forms, zod messages in the app's language, a check warning for any text or server message without a translation. Not built: a language per person, right-to-left scripts, Polish and Japanese, a European Portuguese (pt-PT) dictionary (pt is Brazilian; item 47); report weeks and list filters stay Monday-based; the translations were written by an AI model and not yet reviewed by native speakers.
+7. Invoices with lines and tax (32): the top cause of lost votes inside crmrails' area.
+8. Inspector mode (39): click an element in development, the agent gets the exact place in the code.
+9. Visual check `try --visual` (42), next to the inspector.
+10. Booking and replies through the Telegram bot (25e): clients book or reschedule by writing to the bot, their replies land on the record, staff see new requests and accept or move a booking from the messenger.
+11. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
+12. Install without pain and an owner console on top of status (40).
+13. Industry templates as generator scripts (46).
+14. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
+15. Outside accounts that upload, edit their own rows and approve (34).
+16. Payment providers beyond Stripe (45); lead source and ROI by channel (44); AI fields, then questions to the data through the rights table (43).
+17. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
+18. Data modeling (11): many-to-many links, `add field`, record labels.
+19. Renames and safer migrations (27), together with data modeling.
+20. Errors visible in production (29), after deploy.
+21. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
+22. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
+23. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
+24. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
+25. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
+26. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
 
 ## Where other tools stay the better choice
 
