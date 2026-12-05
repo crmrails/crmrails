@@ -54,6 +54,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 46 | **Industry templates as generator scripts**: `create --template auto-service|beauty-salon|online-school|real-estate…` runs a recorded sequence of ordinary generators (not frozen code, so it gets every framework fix), each template covered by the smoke test; the owner then asks the agent only for changes | owner's idea set, 2026-12-04 | beginners and cheap models: fewer steps and tokens | after status (31) |
 | 47 | **European Portuguese (pt-PT)**: a dictionary of its own next to Brazilian `pt` (`você`/`tu`, vocabulary such as *ecrã*, *ficheiro*, *utilizador*), `--lang pt-PT` with `pt-PT` formats and EUR; today `--lang pt --locale pt-PT` gives Portugal's formats with Brazilian words | judges' review of the languages challenger, 2026-12-04 | apps for Portugal | |
 | 48 | **check 3.0 and the leak cycle**: check is improved continuously, not once. After every release, a 100-changes run (Claude Haiku builds a CRM through 100 new owner requests, independent auditors after every 25 steps) looks for leaks; each one is either a generator bug, fixed in the next release, or a kind of leak check does not see yet, which joins the next check update. Every leak found is reproduced in the self-test's leak catalog (check must fail on each; the catalog only grows). Release notes say how many known leaks were fixed, without details of unfixed ones. check 3.0 gathers what the catalog still lacks before 1.0 | the check 2.0 rerun of the 100-changes test and the owner's decision, 2026-12-04 | every app maintained by an agent | small updates in every release; check 3.0 as the last step before 1.0 |
+| 49 | **crmrails as Agent Skills**: today crmrails.com/SKILL.md is a map of links, not an installable skill. (a) The main skill `crmrails` (a folder with SKILL.md whose description triggers on requests for a CRM, booking, inventory, a client or partner portal, an internal tool): when to choose crmrails and when not, the create → add → check → try loop, where the rules live; shipped as a Claude Code plugin with a marketplace entry, placed by `crmrails create` into `.claude/skills/` of every app, and linked from the site; the moment an agent decides what to build with is where the choice measurements are won or lost. (b) Later, per feature: `crmrails-rights` (app/rights.ts and default deny), `crmrails-deploy` (Fly or own server, backups, rollback), `crmrails-audit` (a small local version of the 100-changes auditor on the owner's own app), `crmrails-visual` (try --visual and the inspector). Also use existing skills to improve the framework: dataviz for reports and the default dashboard, docx/pdf patterns for invoice print forms | owner's question, 2026-12-05 | every agent choosing a stack; weaker models most | (a) in 0.9 next to invoices; (b) as each feature lands |
 
 ## Road to 1.0
 
@@ -63,7 +64,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 |---|---|---|
 | 0.7 | Telegram and SMS notifications with a channel choice per person (done in 0.7.0) | 25 |
 | 0.8 | check 2.0: access control that survives many agent changes (done in 0.8.0); interface languages es, de, pt, fr (done in 0.8.0) | 41, 33 |
-| 0.9 | Invoices and quotes with lines and tax, monthly runs; inspector mode; visual check (`try --visual`) | 32, 39, 42 |
+| 0.9 | Invoices and quotes with lines and tax, monthly runs; inspector mode; visual check (`try --visual`); the crmrails Agent Skill | 32, 39, 42, 49 |
 | 0.10 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console | 31, 40 |
 | 0.11 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
 | 0.12 | Data modeling (`add field`, many-to-many, record labels) and safe renames; errors visible in production | 11, 27, 29 |
@@ -103,25 +104,26 @@ Done and no longer in the queue: custom roles and outside accounts (1), e-mail r
 5. check 2.0 (41): done in 0.8.0: `app/rights.ts` as the one table of rights with default deny and `crmrails upgrade`, a role matrix (every role and account kind against every route), tagged markers searched in every answer (PDF streams, ZIP and `.xlsx`, timelines, the activity log), counts on every staff GET route, owner-change probes (code and live), bounds on every write, jobs and reminders with every message's recipient checked, public lookups by identifier, unplantable rows as errors; the 15 leaks of the 100-changes test are made again in the self-test and each fails check. Internal testing (a rerun of the 100-changes test on this version) found leaks that check does not report yet; they are known and will be fixed in the next versions.
 6. Interface languages es, de, pt, fr (33): done in 0.8.0: `create --lang es|de|pt|fr`, `crmrails lang`, `LOCALE`, `CURRENCY` and `WEEK_START` (Monday unless the locale says otherwise), plural forms, zod messages in the app's language, a check warning for any text or server message without a translation. Not built: a language per person, right-to-left scripts, Polish and Japanese, a European Portuguese (pt-PT) dictionary (pt is Brazilian; item 47); report weeks and list filters stay Monday-based; the translations were written by an AI model and not yet reviewed by native speakers.
 7. Invoices with lines and tax (32): the top cause of lost votes inside crmrails' area.
-8. Inspector mode (39): click an element in development, the agent gets the exact place in the code.
-9. Visual check `try --visual` (42), next to the inspector.
-10. Booking and replies through the Telegram bot (25e): clients book or reschedule by writing to the bot, their replies land on the record, staff see new requests and accept or move a booking from the messenger.
-11. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
-12. Install without pain and an owner console on top of status (40).
-13. Industry templates as generator scripts (46).
-14. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
-15. Outside accounts that upload, edit their own rows and approve (34).
-16. Payment providers beyond Stripe (45); lead source and ROI by channel (44); AI fields, then questions to the data through the rights table (43).
-17. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
-18. Data modeling (11): many-to-many links, `add field`, record labels.
-19. Renames and safer migrations (27), together with data modeling.
-20. Errors visible in production (29), after deploy.
-21. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
-22. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
-23. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
-24. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
-25. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
-26. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
+8. The crmrails Agent Skill (49): an installable skill (plugin, `.claude/skills/` in every app) so agents pick crmrails for business-app requests.
+9. Inspector mode (39): click an element in development, the agent gets the exact place in the code.
+10. Visual check `try --visual` (42), next to the inspector.
+11. Booking and replies through the Telegram bot (25e): clients book or reschedule by writing to the bot, their replies land on the record, staff see new requests and accept or move a booking from the messenger.
+12. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
+13. Install without pain and an owner console on top of status (40).
+14. Industry templates as generator scripts (46).
+15. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
+16. Outside accounts that upload, edit their own rows and approve (34).
+17. Payment providers beyond Stripe (45); lead source and ROI by channel (44); AI fields, then questions to the data through the rights table (43).
+18. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
+19. Data modeling (11): many-to-many links, `add field`, record labels.
+20. Renames and safer migrations (27), together with data modeling.
+21. Errors visible in production (29), after deploy.
+22. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
+23. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
+24. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
+25. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
+26. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
+27. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
 
 ## Where other tools stay the better choice
 
