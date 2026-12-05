@@ -59,6 +59,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 51 | **What changed, in plain words, and undo**: after every agent change the owner sees a short summary in their own language (new tables and fields, who may now see or change what, anything touching money, anything deleted), risky items marked, built as a diff of two `crmrails status` snapshots; one command or button undoes the last change, code and data together, through the existing snapshot/undo | owner's decision, 2026-12-05: crmrails is for AI agents that build good, safe products for people who cannot program | every owner who cannot read code | release 0.10 |
 | 52 | **Can a person use it: a usability measurement**: an independent agent plays a non-programmer owner and staff member and tries ordinary tasks in a finished app with no hints, only through the screens (`try --visual` screenshots and a headless browser): add a client, find overdue invoices, invite a colleague, book a slot, change a price; findings become fixes in generators and the theme | owner's decision, 2026-12-05: crmrails is for AI agents that build good, safe products for people who cannot program | the people who use the apps | release 0.10, then every release |
 | 53 | **The non-programmer journey: the main measurement**: one repeatable end-to-end run per typical business (salon, clinic, workshop, school, rental, small B2B CRM): a non-programmer's request, an agent builds on crmrails, check and try green, deployed, the usability measurement (52) passes, a month of owner requests (the 100-changes run), rights and data intact with nothing the auditors find that check misses. Scores per step; the headline of every release and the main 1.0 criterion | owner's decision, 2026-12-05: crmrails is for AI agents that build good, safe products for people who cannot program | everything | first full run with release 0.10; the 1.0 gate |
+| 54 | **The company's own style from a source**: `crmrails theme --from <source>` (a website URL, a brand-guide PDF or a logo file): the agent reads the source and sets the accent, fonts, logo, corner shape and company name (check still enforces contrast, so a brand colour never makes text unreadable); invoices, quotes, print forms, e-mails and public pages (booking, status, sign-in) carry the logo, colours, company details and fonts from the same theme; the whole style (theme, document and e-mail texts, company details) saved as one company template file an agent can apply to the next app of the same company | owner's question, 2026-12-05 | owners who want the app to look like their business, not like crmrails | release 0.11, with the owner console and industry templates |
 
 ## Road to 1.0
 
@@ -70,7 +71,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 0.8 | check 2.0: access control that survives many agent changes (done in 0.8.0); interface languages es, de, pt, fr (done in 0.8.0) | 41, 33 |
 | 0.9 | Invoices and quotes with lines and tax, monthly runs; inspector mode (built, 0.9.0 unreleased); visual check (`try --visual`, built, 0.9.0 unreleased); the crmrails Agent Skill | 32, 39, 42, 49 |
 | 0.10 | Trust for a non-programmer: errors visible in production in plain words; what changed and undo; first runs against real services (Fly or a VPS, R2/S3, Stripe test mode, a Telegram bot, Twilio); the usability measurement; the first full non-programmer journey run | 29, 51, 52, 53 |
-| 0.11 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; a `simplify` pass over the generator templates and moving detail from AGENTS.md into the skill | 31, 40, 50 |
+| 0.11 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; industry templates as generator scripts (`create --template <business>`: salon, clinic, auto service…); the company's own style from a website or brand guide, branded documents and e-mails; a `simplify` pass over the generator templates and moving detail from AGENTS.md into the skill | 31, 40, 46, 54, 50 |
 | 0.12 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
 | 0.13 | Data modeling (`add field`, many-to-many, record labels) and safe renames | 11, 27 |
 | 0.14 | Owner settings in the UI (picklists, simple fields, templates); booking with deposits and buffers; e-signature and checklists | 28, 36, 37 |
@@ -94,7 +95,7 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 |---|---|---|
 | 1.1 | Booking and replies through the Telegram bot (clients book or reschedule by writing to the bot, replies land on the record, staff accept or move bookings from the messenger); payment providers beyond Stripe (Mollie, PayPal, Razorpay, Mercado Pago, Paystack) | 25e, 45 |
 | 1.2 | Mobile and field work: a phone-first installable view for staff, signature and photo capture, barcode/QR scanning, QR check-in | 35 |
-| 1.3 | Industry templates as generator scripts; lead source and ROI by channel | 46, 44 |
+| 1.3 | Lead source and ROI by channel | 44 |
 | 1.4 | Totals, deeper (grouped by a second key, a bound on a calc total) and a public status page by code | 10, 12 |
 
 **Not in 1.0** (1.x or later): AI fields and questions to the data (43), `crmrails doctor`, SaaS on organizations with billing (38), mobile and field work (35), WhatsApp and a request bot (25), an MCP server, caching across several servers (24), MySQL and connecting an existing database (21b), line-item helpdesk threads and e-mail sync. Outside the scope at any version: storefronts and carts, marketplaces, directories with maps, forums and content sites.
@@ -117,19 +118,20 @@ Done and no longer in the queue: custom roles and outside accounts (1), e-mail r
 12. Booking and replies through the Telegram bot (25e): clients book or reschedule by writing to the bot, their replies land on the record, staff see new requests and accept or move a booking from the messenger.
 13. The agent sees the project (31): `crmrails status` (`--json` for agents, plain text for the owner); then generator dry-run, an MCP server and the "what changed" summary on top of it.
 14. Install without pain and an owner console on top of status (40).
-15. Industry templates as generator scripts (46).
-16. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
-17. Outside accounts that upload, edit their own rows and approve (34).
-18. Payment providers beyond Stripe (45); lead source and ROI by channel (44); AI fields, then questions to the data through the rights table (43).
-19. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
-20. Data modeling (11): many-to-many links, `add field`, record labels.
-21. Renames and safer migrations (27), together with data modeling.
-22. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
-23. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
-24. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
-25. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
-26. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
-27. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
+15. Industry templates as generator scripts (46). In release 0.11.
+16. The company's own style from a website or brand guide, branded documents and e-mails (54). In release 0.11.
+17. Personal data (26): GDPR export and erase with a check that erase misses no table, access audit for sensitive tables, encrypted off-server backups, a `:secret` field type; no blanket field encryption and no HIPAA claim.
+18. Outside accounts that upload, edit their own rows and approve (34).
+19. Payment providers beyond Stripe (45); lead source and ROI by channel (44); AI fields, then questions to the data through the rights table (43).
+20. Mobile and field work (35); booking with money and scheduling grids (36); e-signature and checklists (37).
+21. Data modeling (11): many-to-many links, `add field`, record labels.
+22. Renames and safer migrations (27), together with data modeling.
+23. Owner settings without the agent (28): picklists, simple extra fields and e-mail templates in the UI.
+24. Totals, deeper (10: totals grouped by a second key, a bound on a calc total) and public status by code (12).
+25. Mail per record and SLA (the rest of 9); connecting an existing database read-only (21b).
+26. Caching and shared state for several servers (24), once PostgreSQL apps run on more than one instance; Redis only as an optional adapter.
+27. SaaS on organizations (38): booking, payments and accounts in `--tenants` apps, billing per organization.
+28. Papercuts (16, 17): alongside any of the above; exports beyond 10,000 rows, a full export and a default Home dashboard (30).
 
 ## Where other tools stay the better choice
 
