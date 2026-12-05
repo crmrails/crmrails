@@ -5672,7 +5672,7 @@ export const monthly: Job = {
     'app/api/client-auth.ts': (t) =>
       t
         .replace("    const [existing] = await db.select({ id: clientAccounts.id }).from(clientAccounts).where(eq(clientAccounts.email, invite.email))\n", '')
-        .replace(/ {4}\/\/ An invite never takes over[^\n]*\n {4}if \(existing && invite\.accountId !== existing\.id\)[^\n]*\n/, '')
+        .replace(/ {4}\/\/ An invite to an e-mail that already has an account[^\n]*\n {4}if \(existing && invite\.accountId !== existing\.id\)[^\n]*\n/, '')
         .replace("      // A forgot-password link names its account: a new password, and every other session ends.\n      if (existing) {\n        await tx.update(clientAccounts).set({ passwordHash })", "      const [existing] = await tx.select({ id: clientAccounts.id }).from(clientAccounts).where(eq(clientAccounts.email, invite.email))\n      // A new invite or a forgot-password link for an e-mail that has an account: a new password, the company of the link, and every other session ends.\n      if (existing) {\n        await tx.update(clientAccounts).set({ passwordHash, companyId: invite.companyId })")
         .replace('companyId: account.companyId, accountId: account.id, email,', 'companyId: account.companyId, email,'),
     'app/api/_client.ts': (t) => t.replace(/\/\/ {3}Per table:[^\n]*\n/, '').replace("import { ACCOUNT_RIGHTS } from '../rights'\nimport { actionOf, strip } from './_rights'\n", '').replace(/\/\*\* 403 unless app\/rights\.ts ACCOUNT_RIGHTS[\s\S]*?\n  \}\)\n\n/, ''),

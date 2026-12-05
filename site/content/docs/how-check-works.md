@@ -88,7 +88,7 @@ The generated tests passed: only the probe saw it. What it does not do: it never
 ## Classes, catalogs and views
 
 - `add classes`: teacher B calls every staff route of the classes file with teacher A's class, place and series and must not see, change or add to them; the public schedule and account routes must not return the name, e-mail or phone of anyone with a place.
-- `add catalog`: the probe plants a private value in every text column of the table that its `// crmrails:public-fields` line does not list, and fails any public GET that returns one. A number column leaking is not detected.
+- `add catalog`: the probe plants a private value in every text column of the table that its `// crmrails:public-fields` line does not list, and fails any public GET that returns one.
 - `add view` and the date filters: planted rows also get dates of yesterday, a month and a year ago, tomorrow and next month, so a view or a hand-written "overdue" route that drops the owner filter is caught. A staff GET that hands manager B a row with manager A's `ownerId` fails even when the table has no text column.
 - `add accounts`: account B must not get account A's record or totals from `/api/<kind>/summary`.
 

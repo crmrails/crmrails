@@ -421,7 +421,7 @@ function authFile(a) {
   body.push(`      .where(and(eq(${k}Invites.tokenHash, hashToken(token)), isNull(${k}Invites.usedAt), gt(${k}Invites.expiresAt, new Date())))`)
   body.push(`    if (!invite) throw new HTTPException(410, { message: 'this invite link was already used or has expired; ask for a new one' })`)
   body.push(`    const [existing] = await db.select({ id: ${k}Accounts.id }).from(${k}Accounts).where(eq(${k}Accounts.email, invite.email))`)
-  body.push(`    // An invite never takes over an account that exists: its password, sessions and ${words(rec.singular)} stay; its owner signs in.`)
+  body.push(`    // An invite to an e-mail that already has an account answers 409; that person signs in or uses "Forgot your password?".`)
   body.push(`    if (existing && invite.accountId !== existing.id) throw new HTTPException(409, { message: 'this email already has an account; sign in instead' })`)
   body.push(`    const passwordHash = await hashPassword(password)`)
   body.push(`    const accountId = await db.transaction(async (tx) => {`)
