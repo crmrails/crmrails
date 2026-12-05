@@ -21,6 +21,7 @@ import { addTenants } from './commands/tenants.mjs'
 import { addRole } from './commands/role.mjs'
 import { addAccounts } from './commands/accounts.mjs'
 import { addPayments } from './commands/payments.mjs'
+import { addInvoices } from './commands/invoices.mjs'
 import { addNotifications } from './commands/notifications.mjs'
 import { addJob, addReminder } from './commands/jobs.mjs'
 import { addBulk, addCalendar, addComments, addTasks, addViews } from './commands/crm.mjs'
@@ -101,6 +102,10 @@ Usage:
                                      paying for rows with any provider (Stripe and manual ready): a payments ledger, a Pay button and
                                      a pay link, class packs as credits, monthly charges, accounts pay their own; paid only by a verified
                                      webhook (crmrails help payments)
+  crmrails add invoices --customer <table> [--accounts <kind>] | --from <table> [--qty f] [--price f] | --monthly <table>
+                                     invoices, quotes and credit notes with lines, discounts and tax rates, numbered per year,
+                                     a PDF, sent by e-mail with a pay link, paid in parts; made from records or monthly fees
+                                     (crmrails help invoices)
   crmrails add notifications --channels telegram,sms
                                      notify() beyond e-mail: each person (staff and outside accounts) picks e-mail, Telegram or SMS
                                      per kind; one outbox for every channel with retries, an Outbox page for admins; SMS only to a
@@ -217,6 +222,8 @@ const commands = {
                     ? addAccounts(rest.slice(rest.indexOf('accounts') + 1))
                     : args[0] === 'payments'
                     ? addPayments(rest.slice(rest.indexOf('payments') + 1))
+                    : args[0] === 'invoices'
+                    ? addInvoices(rest.slice(rest.indexOf('invoices') + 1))
                     : args[0] === 'notifications'
                     ? addNotifications(rest.slice(rest.indexOf('notifications') + 1))
                     : args[0] === 'reminder'

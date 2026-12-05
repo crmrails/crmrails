@@ -16,6 +16,7 @@ import { CLASSES_RU } from './classes-pages.mjs'
 import { RU as LEADS_RU } from './leads.mjs'
 import { RU as NOTIFY_RU } from './notifications.mjs'
 import { RU as PAYMENTS_RU } from './payments.mjs'
+import { INVOICES_RU } from './invoices.mjs'
 import { RU as TENANTS_RU } from './tenants.mjs'
 import { REMINDER_RU } from './jobs.mjs'
 import { TOTALS_RU } from './total.mjs'
@@ -30,7 +31,7 @@ const unescape = (s) => s.replace(/\\(.)/g, '$1')
 export function russianCatalog() {
   const out = {}
   for (const m of readFileSync(join(TEMPLATE_DIR, 'app', 'locales', 'ru.ts'), 'utf8').matchAll(/^\s*(['"])((?:\\.|(?!\1).)*)\1\s*:\s*(['"])((?:\\.|(?!\3).)*)\3\s*,/gm)) out[unescape(m[2])] = unescape(m[4])
-  return { ...out, ...ACCOUNTS_RU, ...BOOKING_RU, ...DAYS_RU, ...CLASSES_RU, ...LEADS_RU, ...NOTIFY_RU, ...PAYMENTS_RU, ...TENANTS_RU, ...REMINDER_RU, ...TOTALS_RU, ...VIEW_RU, ...RIGHTS_RU, ...EXAMPLE_RU }
+  return { ...out, ...ACCOUNTS_RU, ...BOOKING_RU, ...DAYS_RU, ...CLASSES_RU, ...LEADS_RU, ...NOTIFY_RU, ...PAYMENTS_RU, ...INVOICES_RU, ...TENANTS_RU, ...REMINDER_RU, ...TOTALS_RU, ...VIEW_RU, ...RIGHTS_RU, ...EXAMPLE_RU }
 }
 
 /** crmrails's texts in lang: English → translation. */

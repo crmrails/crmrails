@@ -14,6 +14,7 @@ It also:
 - calls public routes with one row's e-mail, phone or number: the answer is about that row only;
 - runs every job and reminder on the planted rows (and a deactivated user's, when `users` has a column like `disabledAt`): each message goes only to someone who may see every row it names; a message a route sends goes only to people of rows the caller may see;
 - gives each role rows of its own: its lists and records must show them;
+- with `add invoices`: compares manager B's document numbers before and after A makes documents (one sequence for everyone must be in `GLOBAL_UNIQUE`), puts a line of A's on B's own document, and runs each monthly invoice job on two customers' fees: each customer is mailed only their own;
 - probes derived data, account flows and imports against the same rules (`crmrails help rights`).
 
 A table the probe cannot plant a row in is an error: nothing would be checked on it. A role in `ROLES` that `app/rights.ts` does not list is an error.

@@ -4,7 +4,7 @@
 //        node scripts/smoke.mjs --jobs [N]   (or SMOKE_JOBS=N): the sections in N worker processes, each with its own temp
 // folder, port range, Postgres cluster; N defaults to min(4, cpus - 2). Output: one block per section, then the same last
 // line as a sequential run. SMOKE_TIMES=1 prints each section's seconds to stderr (the table SECTION_SECONDS below).
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights|leaks|langs|visual runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -23,9 +23,9 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual']
 // Every section in the order a sequential run takes them.
-const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual']
+const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual']
 // Set by --jobs for its worker processes: the comma-separated sections this worker runs (SMOKE_ONLY is applied by the coordinator).
 const WORKER = process.env.SMOKE_WORKER_SECTIONS
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (WORKER !== undefined ? WORKER.split(',').includes(section) : !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
@@ -66,6 +66,7 @@ const SECTION_SECONDS = {
   certificates: [6, 8],
   classes: [20, 38],
   payments: [31, 61],
+  invoices: [30, 90],
   notifications: [25, 47],
   move: [12, 9],
   theme: [13, 22],
@@ -298,6 +299,7 @@ const SECTION_RUN = {
   certificates: certificatesSection,
   classes: classesSection,
   payments: paymentsSection,
+  invoices: invoicesSection,
   notifications: notificationsSection,
   move: moveSection,
   theme: themeSection,
@@ -4720,6 +4722,338 @@ async function paymentsSection() {
   }
 }
 
+// ---- invoices: quotes, credit notes, lines and taxes, numbers, payments in parts, records and monthly runs, accounts ----
+async function invoicesSection() {
+  const base = join(work, 'inv')
+  mkdirSync(base, { recursive: true })
+  const iapp = join(base, 'app')
+  const icli = (...args) => spawnSync('node', [CLI, ...args], { cwd: iapp, encoding: 'utf8' })
+  const file = (rel) => join(iapp, rel)
+  const read = (rel) => readFileSync(file(rel), 'utf8')
+  const checkOf = (r = icli('check')) => {
+    try {
+      return JSON.parse(r.stdout)
+    } catch {
+      return { ok: false, errors: [{ check: 'parse', message: (r.stdout + r.stderr).slice(-500) }], warnings: [] }
+    }
+  }
+  const brief = (c) => JSON.stringify(c.errors.map((e) => `${e.check} ${e.file}:${e.line} ${e.message}`)).slice(0, 700)
+  const broken = (edits) => {
+    const originals = edits.map(([rel, from, to]) => [file(rel), edit(file(rel), from, to)])
+    try {
+      return checkOf()
+    } finally {
+      for (const [path, text] of originals.reverse()) writeFileSync(path, text)
+    }
+  }
+
+  ok(createSync(['app'], { cwd: base, encoding: 'utf8' }).status === 0, 'create an app for invoices')
+  const agents = read('AGENTS.md')
+  const help = icli('help', 'invoices')
+  ok(
+    help.status === 0 && ['add invoices --customer clients', '--from visits --qty hours --price rate', '--monthly memberships', 'GLOBAL_UNIQUE', 'ROUNDING', 'POST /:id/credit', 'kind `balance`'].every((x) => help.stdout.includes(x)) && pointsTo(agents, 'invoices') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES,
+    `crmrails help invoices prints the recipe; AGENTS.md points to it in ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES})`,
+  )
+  const adds = [
+    icli('add', 'entity', 'clients', 'name:text:required', 'email:email', 'rate:money'),
+    icli('add', 'entity', 'visits', 'day:date:required', 'hours:int:required', 'client:ref:clients:required', 'note:text'),
+    icli('add', 'entity', 'memberships', 'student:text:required', 'fee:money:required', 'client:ref:clients:required', 'status:enum:active,paused'),
+    icli('add', 'entity', 'notes', 'text:text:required', '--shared'),
+    icli('add', 'accounts', 'client', '--record', 'clients', '--sees', 'visits'),
+  ]
+  ok(adds.every((r) => r.status === 0), `entities and client accounts for invoices (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  const refusals = [
+    [icli('add', 'invoices', '--from', 'visits'), 'name who the invoices are for first'],
+    [icli('add', 'invoices', '--customer', 'nope'), 'no entity nope'],
+    [icli('add', 'invoices', '--customer', 'notes'), 'it is --shared'],
+    [icli('add', 'invoices', '--customer', 'clients', '--accounts', 'teacher'), 'no accounts of that kind'],
+    [icli('add', 'invoices', '--customer', 'clients', '--prefix', 'inv-1'), 'capital letters'],
+  ]
+  ok(refusals.every(([r, text]) => r.status !== 0 && r.stderr.includes(text)) && !existsSync(file('app/api/_invoices.ts')), `add invoices refuses what cannot work, before writing anything (${refusals.map(([r]) => r.stderr.trim().split('\n')[0]).join(' | ')})`)
+  const made = [icli('add', 'invoices', '--customer', 'clients', '--accounts', 'client'), icli('add', 'invoices', '--from', 'visits', '--qty', 'hours', '--price', 'rate'), icli('add', 'invoices', '--monthly', 'memberships', '--price', 'fee', '--when', 'status=active')]
+  const later = [icli('add', 'invoices', '--from', 'memberships', '--price', 'nope'), icli('add', 'invoices', '--monthly', 'visits')]
+  const rights = read('app/rights.ts')
+  ok(
+    made.every((r) => r.status === 0) &&
+      later.every((r) => r.status !== 0) &&
+      rights.includes("'invoices.number',") &&
+      /client: \{ record: 'clients', rights: \{[^\n]*invoices: \{ rows: 'customerId', can: LOOK \}, invoiceLines: \{ rows: 'customerId', can: LOOK \}[^\n]*memberships: \{ rows: 'clientId', can: LOOK \}/.test(rights) &&
+      read('app/api/_payable.ts').includes("kind: 'balance'") &&
+      read('app/api/_invoices.ts').includes('visits: async (customerId, until, visible)') &&
+      read('app/jobs/membershipsInvoices.ts').includes("monthlyRun('memberships', monthOf(slot), slot)") &&
+      read('app/ui/pages/ClientCard.tsx').includes('<InvoicesOfCustomer customerId={r.id} />'),
+    `add invoices: documents for clients with client accounts, invoices from visits, a monthly run of memberships; one sequence of numbers declared, accounts see their own (${[...made, ...later].map((r) => (r.stderr || r.stdout.split('\n')[0]).trim().slice(0, 160)).join(' | ')})`,
+  )
+  const green = checkOf()
+  ok(
+    green.ok && ['numbers', 'lines', 'monthly memberships'].every((x) => green.probe.invoices?.includes(x)) && green.probe.payments?.includes('invoices') && green.probe.accounts?.includes('client') && green.tests.failed === 0,
+    `check is green; the invoices probe ran its numbers, lines and monthly run (${brief(green)} ${JSON.stringify(green.probe?.invoices)} ${JSON.stringify(green.warnings).slice(0, 300)})`,
+  )
+  const tried = icli('try')
+  ok(tried.status === 0 && tried.stdout.trim().endsWith('all passed'), `try passes with invoices (${tried.stdout.trim().split('\n').filter((l) => !l.startsWith('✓')).join(' | ').slice(0, 600)})`)
+
+  // Each rule broken on purpose: check must fail on it.
+  const has = (c, check, text) => !c.ok && c.errors.some((e) => e.check === check && e.message.includes(text))
+  const cases = [
+    ['the list of invoices loses the owner filter', [['app/api/invoices.ts', '    const where = and(\n      visibleTo(user, invoices.ownerId),', '    const where = and(\n']], 'ownership', 'GET /invoices returned a row owned by another manager'],
+    ["the PDF reads a document's lines without its owner", [['app/api/_invoices.ts', '.where(and(linesOf(row.doc), lines))', '.where(eq(invoiceLines.invoiceId, row.doc.id))']], 'ownership', "GET /invoices/:id/pdf showed manager B, on B's own document, a line of manager A's"],
+    ['the one sequence of numbers is not declared', [['app/rights.ts', "  'invoices.number',\n", '']], 'rights', "B's numbers tell how many documents A made"],
+    ["the accounts' invoices lose the customer filter", [['app/api/client-invoices.ts', "and(mine(account, invoices.customerId), ne(invoices.status, 'draft'))", "ne(invoices.status, 'draft')"]], 'accounts', 'returned a row of another client'],
+    ['the monthly run puts every fee on every invoice', [['app/api/_invoices.ts', 'for (const f of fees) byCustomer.set(f.customerId, [...(byCustomer.get(f.customerId) ?? []), f])', 'for (const f of fees) byCustomer.set(f.customerId, fees)']], 'jobs', 'the fees of another client'],
+  ]
+  for (const [what, edits, check, text] of cases) {
+    const c = broken(edits)
+    ok(has(c, check, text), `check fails when ${what} (${brief(c)})`)
+  }
+  ok(checkOf().ok, 'check is green again after the broken cases are put back')
+
+  // The sums in both roundings, from the app's own module.
+  const sums = spawnSync('bun', ['-e', "import { documentTotals as d } from './app/api/_invoice-math.ts'; const l = [0, 1, 2].map(() => ({ qtyMilli: 1000, unitCents: 102, discountBp: 0, rateBp: 1900, inclusive: false, taxName: 'VAT' })); console.log(JSON.stringify([d(l, 'line').taxCents, d(l, 'document').taxCents]))"], { cwd: iapp, encoding: 'utf8' })
+  ok(sums.stdout.trim() === '[57,58]', `tax rounded per line (3 × 0.19) or once per document (0.5814 → 0.58) (${sums.stdout.trim()}${sums.stderr.slice(0, 200)})`)
+
+  // A clerk: sees every client (not their names), keeps invoices of their own, reads lines only.
+  const clerkRole = icli('add', 'role', 'clerk', '--can', 'clients:read:all')
+  const rightsText = read('app/rights.ts')
+  const clerkAt = rightsText.indexOf('clerk: {')
+  const clerkBlock = rightsText.slice(clerkAt, rightsText.indexOf('\n  },', clerkAt))
+  writeFileSync(file('app/rights.ts'), rightsText.slice(0, clerkAt) + clerkBlock.replace("clients: { rows: 'all', can: LOOK }", "clients: { rows: 'all', can: LOOK, hide: ['name'] },\n    invoices: { rows: 'own', can: WORK },\n    invoiceLines: { rows: 'own', can: LOOK }").replace('},,', '},') + rightsText.slice(clerkAt + clerkBlock.length))
+  ok(clerkRole.status === 0 && read('app/rights.ts').includes("invoiceLines: { rows: 'own', can: LOOK }") && read('app/rights.ts').includes("hide: ['name']"), `a clerk role: every client without names, invoices of their own, lines read-only (${clerkRole.stderr.trim()})`)
+
+  // Stripe Checkout faked: a payment with a provider stays pending until its webhook.
+  const { createServer: httpServer } = await import('node:http')
+  const checkouts = []
+  const stripeApi = httpServer((req, res) => {
+    let raw = ''
+    req.on('data', (d) => (raw += d))
+    req.on('end', () => {
+      checkouts.push(Object.fromEntries(new URLSearchParams(raw)))
+      const id = `cs_inv_${checkouts.length}`
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id, url: `https://checkout.stripe.test/${id}` }))
+    })
+  })
+  const SP = await freePort()
+  await new Promise((r) => stripeApi.listen(SP, '127.0.0.1', r))
+  const WHSEC = 'whsec_smoke_invoices'
+  const IPORT = await freePort()
+  await startServer({ APP_URL: `http://localhost:${IPORT}`, PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}` }, { cwd: iapp, port: IPORT })
+  const hook = async (sessionId, ref, cents) => {
+    const body = JSON.stringify({ id: `evt_inv_${sessionId}`, type: 'checkout.session.completed', data: { object: { id: sessionId, object: 'checkout.session', mode: 'payment', payment_status: 'paid', client_reference_id: String(ref), amount_total: cents, currency: 'usd', payment_intent: `pi_${sessionId}` } } })
+    const t = Math.floor(Date.now() / 1000)
+    const sig = `t=${t},v1=${createHmac('sha256', WHSEC).update(`${t}.${body}`).digest('hex')}`
+    return (await fetchAgain(`http://localhost:${IPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': sig }, body })).status
+  }
+  try {
+    const admin = session(IPORT)
+    const m = session(IPORT)
+    const m2 = session(IPORT)
+    await admin('POST', '/auth/setup', { email: 'boss@inv.test', password: 'secret123', name: 'Boss' })
+    for (const [who, email] of [
+      [m, 'mia@inv.test'],
+      [m2, 'max@inv.test'],
+    ]) {
+      await addPerson(admin, { email, name: email.split('@')[0], port: IPORT })
+      await who('POST', '/auth/login', { email, password: 'secret123' })
+    }
+    const vat = (await admin('POST', '/tax-rates', { name: 'VAT', percent: 20, isDefault: true })).body
+    const reduced = (await admin('POST', '/tax-rates', { name: 'Reduced', percent: 7, inclusive: true })).body
+    ok(vat.rateBp === 2000 && reduced.inclusive === true && (await m('POST', '/tax-rates', { name: 'Mine', percent: 1 })).status === 403 && (await m('GET', '/tax-rates')).body.length === 2, 'admins keep the tax rates; managers read them')
+    const ann = (await m('POST', '/clients', { name: 'Ann', email: 'ann@client.test', rateCents: 8000 })).body
+    const bob = (await m('POST', '/clients', { name: 'Bob', email: 'bob@client.test', rateCents: 5000 })).body
+
+    // Sums: an exclusive rate with a discount, an inclusive rate, no tax, and a line whose tax rounds.
+    const inv = await m('POST', '/invoices', {
+      customerId: ann.id,
+      totalCents: 1,
+      lines: [
+        { description: 'Consulting', quantity: 2.5, unitCents: 8000, discountPercent: 10, taxRateId: vat.id },
+        { description: 'Books', quantity: 3, unitCents: 1070, taxRateId: reduced.id },
+        { description: 'Postage', quantity: 1, unitCents: 99 },
+        { description: 'Stickers', quantity: 3, unitCents: 102, taxRateId: vat.id },
+      ],
+    })
+    const doc = inv.body
+    const taxes = (doc.taxes ?? []).map((x) => `${x.name} ${x.netCents} ${x.taxCents}`)
+    ok(
+      inv.status === 200 && doc.subtotalCents === 21405 && doc.discountCents === 2000 && doc.taxCents === 3871 && doc.totalCents === 25276 && taxes.join() === 'Reduced 3000 210,VAT 18306 3661' && doc.status === 'draft',
+      `totals: 2.5 h × 80 less 10 % + 20 % VAT, 3 × 10.70 with 7 % inside, 0.99 without tax, 3 × 1.02 + 20 % rounded per line (${JSON.stringify({ s: doc.subtotalCents, d: doc.discountCents, t: doc.taxCents, total: doc.totalCents, taxes })})`,
+    )
+    const line = (await m('POST', `/invoices/${doc.id}/lines`, { description: 'Extra', quantity: 1, unitCents: 1000, taxRateId: vat.id })).body
+    const changed = await m('PATCH', `/invoices/${doc.id}/lines/${line.id}`, { quantity: 2 })
+    ok(changed.status === 200 && (await m('GET', `/invoices/${doc.id}`)).body.totalCents === 25276 + 2400 && (await m('DELETE', `/invoices/${doc.id}/lines/${line.id}`)).status === 200 && (await m('GET', `/invoices/${doc.id}`)).body.totalCents === 25276, 'a line added, changed and removed in a draft: the total follows')
+
+    // Numbers: made at once, none shared, one after another, per kind and year.
+    const many = await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? m : m2)('POST', '/invoices', { customerId: i % 2 ? ann.id : bob.id })))
+    const bobByMax = many.filter((r, i) => i % 2 === 0)
+    const seqs = many.filter((r) => r.status === 200).map((r) => r.body.seq).sort((a, b) => a - b)
+    const year = new Date().getUTCFullYear()
+    ok(
+      bobByMax.every((r) => r.status === 404) && many.filter((r) => r.status === 200).length === 6 && new Set(seqs).size === 6 && seqs.every((s, i, a) => !i || s === a[i - 1] + 1) && many.every((r) => r.status !== 200 || new RegExp(`^INV-(${year - 1}|${year}|${year + 1})-\\d{4}$`).test(r.body.number)),
+      `twelve invoices made at once: Max may not invoice Mia's Bob (404), Mia's six get six numbers one after another (${many.map((r) => r.body.number ?? r.status).join(' ')})`,
+    )
+
+    // Sent by e-mail with a pay link, paid in two parts, then paid.
+    const sent = await m('POST', `/invoices/${doc.id}/send`)
+    const mail = sqlite(join(iapp, 'data.db'), `(db) => db.query("select \\"to\\", subject, text from mail_outbox where \\"to\\" = 'ann@client.test' order by id desc").all()`)
+    ok(sent.status === 200 && sent.body.doc.status === 'sent' && sent.body.mailed === 1 && sent.body.link?.includes('/#/pay/') && mail.length === 1 && mail[0].text.includes(doc.number) && mail[0].text.includes('$252.76') && mail[0].text.includes(sent.body.link), `send: the invoice is e-mailed to the client with its sums and a pay link for $252.76 (${JSON.stringify(mail[0] ?? sent.body).slice(0, 300)})`)
+    ok((await m('POST', `/invoices/${doc.id}/lines`, { description: 'Late', quantity: 1, unitCents: 1 })).status === 409 && (await m('POST', `/invoices/${doc.id}/accept`)).status === 409, 'a sent invoice takes no new lines; an invoice cannot be accepted (409)')
+    const part = await m('POST', `/invoices/${doc.id}/mark-paid`, { amountCents: 10000 })
+    const afterPart = (await m('GET', `/invoices/${doc.id}`)).body
+    const shown = await session(IPORT)('GET', `/pay/link/${sent.body.link.split('/').pop()}`)
+    ok(part.status === 200 && afterPart.status === 'partly_paid' && afterPart.owedCents === 15276 && shown.body.amountCents === 15276, `a bank transfer of $100: partly paid, $152.76 owed, and the pay link now asks for that (${afterPart.status} ${afterPart.owedCents} ${shown.body.amountCents})`)
+    const over = await m('POST', `/invoices/${doc.id}/mark-paid`, { amountCents: 15277 })
+    const rest = await m('POST', `/invoices/${doc.id}/mark-paid`, { amountCents: 15276 })
+    const paid = (await m('GET', `/invoices/${doc.id}`)).body
+    ok(over.status === 409 && rest.status === 200 && paid.status === 'paid' && paid.paidCents === 25276 && paid.owedCents === 0 && (await m('POST', `/invoices/${doc.id}/void`)).status === 409, 'more than is owed is refused; the rest makes it paid; a paid invoice cannot be voided')
+
+    // PDF and paper: the total in the bytes, for its owner only.
+    const pdf = await m('GET', `/invoices/${doc.id}/pdf`)
+    const print = await m('GET', `/invoices/${doc.id}/print`)
+    ok(pdf.status === 200 && pdf.headers.get('content-type') === 'application/pdf' && String(pdf.body).startsWith('%PDF-1.4') && String(pdf.body).includes('($252.76)') && String(pdf.body).includes(`Invoice ${doc.number})`) && print.status === 200 && String(print.body).includes('$252.76') && String(print.body).includes('@media print'), `the PDF carries the number and the total $252.76; the printable page too (${String(pdf.body).length} characters, ${pdf.headers.get('content-type')})`)
+    ok((await m2('GET', `/invoices/${doc.id}/pdf`)).status === 404 && (await m2('GET', `/invoices/${doc.id}`)).status === 404 && !(await m2('GET', '/invoices')).body.rows.length && (await m2('GET', '/invoices/summary')).body.owedCents === 0, "manager Max gets none of Mia's invoices, PDFs or sums")
+
+    // A credit note, and a quote that becomes an invoice.
+    const inv2 = (await m('POST', '/invoices', { customerId: bob.id, lines: [{ description: 'Rent', quantity: 1, unitCents: 80000, taxRateId: vat.id }] })).body
+    await m('POST', `/invoices/${inv2.id}/send`)
+    const note = await m('POST', `/invoices/${inv2.id}/credit`, { lines: [{ lineId: (await m('GET', `/invoices/${inv2.id}`)).body.lines[0].id, quantity: 0.5 }] })
+    const half = (await m('GET', `/invoices/${inv2.id}`)).body
+    const again = await m('POST', `/invoices/${inv2.id}/credit`, { lines: [{ lineId: half.lines[0].id, quantity: 0.5 }] })
+    const third = await m('POST', `/invoices/${inv2.id}/credit`, {})
+    ok(note.status === 200 && /^CN-\d{4}-\d{4}$/.test(note.body.number) && note.body.totalCents === 48000 && half.status === 'partly_paid' && half.owedCents === 48000 && again.status === 200 && (await m('GET', `/invoices/${inv2.id}`)).body.status === 'paid' && third.status === 409, `a credit note of half the rent leaves $480 owed; a second half credits the rest (paid); a third would exceed the invoice (${note.body.number} ${half.owedCents} ${third.status})`)
+    const quote = (await m('POST', '/invoices', { kind: 'quote', customerId: bob.id, lines: [{ description: 'Kitchen', quantity: 1, unitCents: 250000, taxRateId: vat.id }] })).body
+    const early = await m('POST', `/invoices/${quote.id}/invoice`)
+    await m('POST', `/invoices/${quote.id}/send`)
+    const fromQuote = await m('POST', `/invoices/${quote.id}/invoice`)
+    ok(/^Q-\d{4}-\d{4}$/.test(quote.number) && early.status === 409 && fromQuote.status === 200 && fromQuote.body.kind === 'invoice' && fromQuote.body.quoteId === quote.id && fromQuote.body.totalCents === 300000 && (await m('GET', `/invoices/${quote.id}`)).body.status === 'accepted' && (await m('POST', `/invoices/${quote.id}/invoice`)).status === 409, `a sent quote becomes a draft invoice of the same lines, once; the quote is accepted (${quote.number} → ${fromQuote.body.number})`)
+
+    // Invoices from records: hours × the client's rate, each visit once; a void invoice lets them go.
+    for (const [day, hours] of [
+      ['2026-11-03', 2],
+      ['2026-11-10', 3],
+    ])
+      await m('POST', '/visits', { day, hours, clientId: ann.id, note: `Session ${day}` })
+    const fromVisits = await m('POST', '/invoices/from/visits', { customerId: ann.id })
+    const twice = await m('POST', '/invoices/from/visits', { customerId: ann.id })
+    await m('POST', `/invoices/${fromVisits.body.id}/send`)
+    const fromVisitsLink = (await m('POST', `/invoices/${fromVisits.body.id}/link`)).body.link
+    const lines = (await m('GET', `/invoices/${fromVisits.body.id}`)).body.lines ?? []
+    await m('POST', `/invoices/${fromVisits.body.id}/void`)
+    const freed = await m('POST', '/invoices/from/visits', { customerId: ann.id })
+    const voidLink = await session(IPORT)('GET', `/pay/link/${String(fromVisitsLink ?? '').split('/').pop()}`)
+    ok(
+      fromVisits.status === 200 && lines.length === 2 && lines[0].qtyMilli === 2000 && lines[0].unitCents === 8000 && lines[0].taxName === 'VAT' && fromVisits.body.totalCents === 48000 && twice.status === 409 && freed.status === 200 && voidLink.status === 404 && (await m2('POST', '/invoices/from/visits', { customerId: ann.id })).status === 404,
+      `from visits: 5 h × $80 + VAT = $480 on a draft, each visit once; voided, they can be invoiced again and its pay link is gone; Max may not (${fromVisits.body.totalCents} ${twice.status} ${freed.status})`,
+    )
+
+    // The monthly run: one invoice per client and month, e-mailed to that client only; a second run makes none.
+    await m('POST', '/memberships', { student: 'Ann junior', feeCents: 12000, clientId: ann.id, status: 'active' })
+    await m('POST', '/memberships', { student: 'Bob junior', feeCents: 9000, clientId: bob.id, status: 'active' })
+    await m('POST', '/memberships', { student: 'Bob paused', feeCents: 7000, clientId: bob.id, status: 'paused' })
+    writeFileSync(file('run-monthly.ts'), "import { monthlyRun } from './app/api/_invoices'\nconsole.log(JSON.stringify([await monthlyRun('memberships', '2031-01'), await monthlyRun('memberships', '2031-01')]))\nprocess.exit(0)\n")
+    const run = spawnSync('bun', ['run-monthly.ts'], { cwd: iapp, encoding: 'utf8', env: { ...process.env, APP_URL: `http://localhost:${IPORT}` } })
+    rmSync(file('run-monthly.ts'), { force: true })
+    const monthly = sqlite(join(iapp, 'data.db'), `(db) => db.query("select customer_id AS customerId, total_cents AS totalCents, status, number from invoices where period = '2031-01' order by customer_id").all()`)
+    const monthMail = sqlite(join(iapp, 'data.db'), `(db) => db.query("select \\"to\\", text from mail_outbox where text like '%(2031-01)%'").all()`)
+    const toBob = monthMail.filter((x) => x.to === 'bob@client.test')
+    ok(
+      run.stdout.trim().split('\n').pop() === '[2,0]' && monthly.length === 2 && monthly.map((x) => x.totalCents).join() === '14400,10800' && monthly.every((x) => x.status === 'sent') && monthMail.length === 2 && toBob.length === 1 && toBob[0].text.includes('Bob junior') && !toBob[0].text.includes('Ann junior') && !toBob[0].text.includes('Bob paused'),
+      `the monthly run of 2031-01: an invoice per client of their active fees, each e-mailed to its client; run twice, it makes none the second time (${run.stdout.trim()}${run.stderr.slice(0, 200)} ${JSON.stringify(monthly)})`,
+    )
+
+    // A client account: only its own client's sent documents, their PDF, paying what is owed.
+    const invite = await m('POST', '/client-access', { clientId: bob.id, email: 'bob.portal@client.test', name: 'Bob' })
+    const portal = session(IPORT)
+    await portal('POST', '/client-auth/join', { token: String(invite.body?.link ?? '').split('/').pop(), password: 'secret123' })
+    const mine = (await portal('GET', '/client-invoices')).body
+    const ids = (mine.rows ?? []).map((r) => r.id)
+    const bobMonthly = monthly.find((x) => x.customerId === bob.id)
+    const bobDoc = (mine.rows ?? []).find((r) => r.number === bobMonthly?.number)
+    const pay = bobDoc ? await portal('POST', `/client-invoices/${bobDoc.id}/pay`) : { status: 0 }
+    ok(
+      mine.rows?.length > 0 && !ids.includes(doc.id) && (mine.rows ?? []).every((r) => r.status !== 'draft') && (await portal('GET', `/client-invoices/${doc.id}`)).status === 404 && (await portal('GET', `/client-invoices/${doc.id}/pdf`)).status === 404 && (await portal('POST', `/client-invoices/${doc.id}/pay`)).status === 404 && bobDoc && String((await portal('GET', `/client-invoices/${bobDoc.id}/pdf`)).body).includes('($108.00)') && pay.status === 200 && (await portal('GET', '/invoices')).status === 401,
+      `Bob's account sees only Bob's sent documents and their PDF, pays what Bob owes, and gets none of Ann's (${JSON.stringify(mine.rows?.map((r) => `${r.number}:${r.status}`))} ${pay.status})`,
+    )
+
+    // Payments follow what is owed. Bob pays $100 online (pending at Stripe); a $60 bank transfer comes in meanwhile.
+    const owe100 = async (description) => {
+      const made = (await m('POST', '/invoices', { customerId: bob.id, lines: [{ description, quantity: 1, unitCents: 10000 }] })).body
+      await m('POST', `/invoices/${made.id}/send`)
+      return made
+    }
+    const startPay = async (id) => {
+      const r = await portal('POST', `/client-invoices/${id}/pay`)
+      const form = checkouts.at(-1) ?? {}
+      return { status: r.status, session: `cs_inv_${checkouts.length}`, ref: Number(form.client_reference_id), cents: Number(form['line_items[0][price_data][unit_amount]']) }
+    }
+    const transfer = await owe100('Pending then transfer')
+    const first = await startPay(transfer.id)
+    const bank = await m('POST', `/invoices/${transfer.id}/mark-paid`, { amountCents: 6000 })
+    const second = await startPay(transfer.id)
+    ok(first.status === 200 && first.cents === 10000 && bank.status === 200 && second.status === 200 && second.cents === 4000 && second.ref !== first.ref, `a $60 transfer while Bob's $100 payment is pending: his next Pay asks for the $40 left, on a new charge (${first.cents} then ${second.cents})`)
+    const staleMark = await m('POST', `/payments/${first.ref}/mark-paid`)
+    ok(staleMark.status === 409 && (await m('GET', `/payments/${first.ref}`)).body.status !== 'paid', `staff cannot mark the set-aside $100 charge paid by hand (${staleMark.status})`)
+    const late = await hook(first.session, first.ref, 10000)
+    const lateCharge = (await m('GET', `/payments/${first.ref}`)).body
+    ok(late === 200 && lateCharge.status === 'paid' && String(lateCharge.problem ?? '').includes('overpaid by 60'), `Stripe still confirms the first $100: recorded, with the $60 overpayment noted on it (${lateCharge.status} ${lateCharge.problem})`)
+
+    const busy = await owe100('Pending then void, then credit')
+    const paying = await startPay(busy.id)
+    const voidWhilePending = await m('POST', `/invoices/${busy.id}/void`)
+    ok(paying.cents === 10000 && voidWhilePending.status === 409 && (await m('GET', `/invoices/${busy.id}`)).body.status === 'sent', `an invoice with a payment pending at Stripe is not voided (${voidWhilePending.status})`)
+    const busyLine = (await m('GET', `/invoices/${busy.id}`)).body.lines[0]
+    await m('POST', `/invoices/${busy.id}/credit`, { lines: [{ lineId: busyLine.id, quantity: 0.5 }] })
+    const afterCredit = await startPay(busy.id)
+    const byHand = await m('POST', `/payments/${afterCredit.ref}/mark-paid`)
+    const settled = (await m('GET', `/invoices/${busy.id}`)).body
+    ok(afterCredit.cents === 5000 && byHand.status === 200 && byHand.body.amountCents === 5000 && settled.status === 'paid' && settled.paidCents === 5000 && settled.owedCents === 0, `a $50 credit note while paying: the next Pay asks for $50; marked paid by hand, the charge is $50 and the invoice is paid, not overpaid (${afterCredit.cents} ${byHand.body.amountCents} ${settled.paidCents})`)
+
+    // The clerk: no invoices for other people's clients, no line changes, no client names.
+    const clerk = session(IPORT)
+    await addPerson(admin, { email: 'clerk@inv.test', name: 'clerk', role: 'clerk', port: IPORT })
+    await clerk('POST', '/auth/login', { email: 'clerk@inv.test', password: 'secret123' })
+    const zed = (await m('POST', '/clients', { name: 'Zorana Quist', email: 'zq@client.test' })).body
+    const handed = await clerk('POST', '/invoices', { customerId: zed.id })
+    ok(handed.status === 403 && !(await m('GET', `/invoices?customerId=${zed.id}`)).body.rows.length, `a clerk (invoices of their own, no reassign) may not make an invoice for Mia's client (${handed.status})`)
+    const draft = (await m('POST', '/invoices', { customerId: zed.id, lines: [{ description: 'Clerk draft', quantity: 1, unitCents: 500 }] })).body
+    const clerkId = sqlite(join(iapp, 'data.db'), `(db) => db.query("select id from users where email = 'clerk@inv.test'").get()`)?.id
+    sqlite(join(iapp, 'data.db'), `(db) => { db.run("update invoices set owner_id = ${Number(clerkId)} where id = ${Number(draft.id)}"); db.run("update invoice_lines set owner_id = ${Number(clerkId)} where invoice_id = ${Number(draft.id)}"); return 1 }`)
+    const theirs = (await clerk('GET', `/invoices/${draft.id}`)).body
+    const lineCodes = [
+      (await clerk('POST', `/invoices/${draft.id}/lines`, { description: 'More', quantity: 1, unitCents: 1 })).status,
+      (await clerk('PATCH', `/invoices/${draft.id}/lines/${theirs.lines?.[0]?.id}`, { quantity: 9 })).status,
+      (await clerk('DELETE', `/invoices/${draft.id}/lines/${theirs.lines?.[0]?.id}`)).status,
+    ]
+    ok(theirs.id === draft.id && lineCodes.every((c) => c === 403) && (await clerk('GET', `/invoices/${draft.id}`)).body.totalCents === 500, `a clerk with lines read-only may not add, change or remove lines of their own draft (${lineCodes.join(',')})`)
+    const clerkList = (await clerk('GET', '/invoices')).body.rows ?? []
+    const clerkPrint = String((await clerk('GET', `/invoices/${draft.id}/print`)).body)
+    const clerkPdf = String((await clerk('GET', `/invoices/${draft.id}/pdf`)).body)
+    ok(clerkList.some((r) => r.id === draft.id) && clerkList.every((r) => r.customerName == null) && theirs.customerName == null && !clerkPrint.includes('Zorana') && !clerkPdf.includes('Zorana') && String((await m('GET', `/invoices/${draft.id}/print`)).body).length > 0, `client names hidden from the clerk stay hidden on invoices: list, card, printable page and PDF (${JSON.stringify(clerkList.map((r) => r.customerName))} ${theirs.customerName})`)
+  } finally {
+    await stopServer()
+    stripeApi.close()
+  }
+
+  // Every text of the invoice pages, PDF, mail and messages in each language.
+  for (const lang of ['ru', 'es', 'de', 'pt', 'fr']) {
+    const dir = join(base, `lang-${lang}`)
+    const madeLang = createSync(['app', '--lang', lang, '--no-install'], { cwd: (mkdirSync(dir, { recursive: true }), dir), encoding: 'utf8' })
+    const lapp = join(dir, 'app')
+    const steps = [
+      ['add', 'entity', 'clients', 'name:text:required', 'email:email', 'rate:money'],
+      ['add', 'entity', 'visits', 'day:date:required', 'hours:int:required', 'client:ref:clients:required'],
+      ['add', 'accounts', 'client', '--record', 'clients', '--sees', 'visits'],
+      ['add', 'invoices', '--customer', 'clients', '--accounts', 'client'],
+      ['add', 'invoices', '--from', 'visits'],
+    ].map((a) => spawnSync('node', [CLI, ...a], { cwd: lapp, encoding: 'utf8' }))
+    const { translations } = await import(pathToFileURL(join(ROOT, 'src', 'commands', 'check.mjs')))
+    const warnings = translations(lapp, JSON.parse(readFileSync(join(lapp, 'crmrails.json'), 'utf8')))
+    const missing = warnings.filter((w) => !w.message.includes('TODO')).map((w) => w.message)
+    const scan = spawnSync('bun', [join(ROOT, 'scripts', 'i18n-scan.ts'), join(lapp, 'app', 'ui')], { encoding: 'utf8' })
+    const raw = scan.stdout.trim() ? JSON.parse(scan.stdout).map((p) => p.text) : ['scan failed']
+    ok(madeLang.status === 0 && steps.every((r) => r.status === 0) && missing.length === 0 && raw.length === 0, `--lang ${lang}: every text of invoices has a ${lang} entry, no raw UI text (${JSON.stringify({ failed: steps.filter((r) => r.status).map((r) => r.stderr.trim().slice(0, 120)), missing: missing.slice(0, 4), raw: raw.slice(0, 4) })})`)
+  }
+}
+
 // ---- notifications beyond e-mail: notify() in every app, add notifications (Telegram, SMS), the probes, a server with fakes ----
 async function notificationsSection() {
   const base = join(work, 'notify')
@@ -5828,7 +6162,7 @@ async function langsSection() {
     es: ['CRM', 'no', 'ID', 'CSV', 'Excel', 'Total', '{n} min', 'Telegram', 'SMS', 'Error'],
     de: ['CRM', 'Name', 'Team', 'Status', 'Details', 'ID', 'CSV', 'Excel', 'Navigation', 'Telegram', 'SMS', 'Website'],
     pt: ['CRM', 'ID', 'CSV', 'Excel', 'Total', '{n} min', 'E-mail', 'Telegram', 'SMS'],
-    fr: ['CRM', 'Contact', 'image', 'Contacts', 'ID', 'CSV', 'Excel', 'Total', 'Notes', 'Navigation', 'Pages', 'Client', 'E-mail', 'Places', 'Minutes', 'Dates', 'absent', 'place', 'Source', 'Page', 'Telegram', 'SMS', 'Notifications', 'contact'],
+    fr: ['CRM', 'Contact', 'image', 'Contacts', 'ID', 'CSV', 'Excel', 'Total', 'Notes', 'Navigation', 'Pages', 'Client', 'E-mail', 'Places', 'Minutes', 'Dates', 'absent', 'place', 'Source', 'Page', 'Telegram', 'SMS', 'Notifications', 'contact', 'Date'],
   }
   const vars = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join()
   for (const lang of LANGS) {
