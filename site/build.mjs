@@ -17,7 +17,7 @@ const ORIGIN = 'https://crmrails.com'
 const REPO = 'https://github.com/crmrails/crmrails'
 const NPM = 'https://www.npmjs.com/package/crmrails'
 
-// Self-tests: the number of ✓ lines `node scripts/smoke.mjs` printed on this version (about 10 minutes to run).
+// Self-tests: the number of ✓ lines `node scripts/smoke.mjs` printed on this version (about 17 minutes to run, 6 with --jobs).
 const SELF_TESTS = 1044
 const SELF_TESTS_ON = '2026-12-05'
 

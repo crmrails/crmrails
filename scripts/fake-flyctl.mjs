@@ -45,10 +45,15 @@ const alive = (pid) => {
     return false
   }
 }
-const freePort = () =>
-  new Promise((r) => {
+// CRMRAILS_PORTS=lo-hi (a parallel smoke worker's range): a port from the upper half of it, as crmrails try picks.
+const portRange = /^(\d+)-(\d+)$/.exec(process.env.CRMRAILS_PORTS ?? '')
+const freePort = (left = 50) =>
+  new Promise((r, reject) => {
+    const lo = portRange ? Math.ceil((Number(portRange[1]) + Number(portRange[2])) / 2) : 0
+    const want = portRange ? lo + Math.floor(Math.random() * (Number(portRange[2]) - lo + 1)) : 0
     const srv = createServer()
-    srv.listen(0, '127.0.0.1', () => {
+    srv.on('error', (e) => (portRange && left > 0 ? r(freePort(left - 1)) : reject(e)))
+    srv.listen(want, '127.0.0.1', () => {
       const { port } = srv.address()
       srv.close(() => r(port))
     })

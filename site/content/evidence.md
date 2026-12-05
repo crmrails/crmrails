@@ -92,11 +92,11 @@ Caveats: as above, the judges and the builder were Claude models, and the transc
 
 ## Self-tests you can re-run
 
-`node scripts/smoke.mjs` in the repository builds apps with every generator, runs `check` and `try` on them, deploys to a local folder with a forced failure and rollback, and breaks each guard of `check` on purpose to see it fire. On {{selfTestsOn}} it printed **{{selfTests}}** `✓` lines (some sit in loops, so there are fewer call sites in the source) and `all passed`; it takes about 10 minutes and needs Bun.
+`node scripts/smoke.mjs` in the repository builds apps with every generator, runs `check` and `try` on them, deploys to a local folder with a forced failure and rollback, and breaks each guard of `check` on purpose to see it fire. On {{selfTestsOn}} it printed **{{selfTests}}** `✓` lines (some sit in loops, so there are fewer call sites in the source) and `all passed`; it takes about 17 minutes, or 6 with `--jobs`, and needs Bun.
 
 ```bash
 git clone https://github.com/crmrails/crmrails && cd crmrails
-node scripts/smoke.mjs          # about 10 minutes; SMOKE_ONLY=booking (or another section) runs one part
+node scripts/smoke.mjs --jobs   # about 6 minutes in parallel workers (17 without --jobs); SMOKE_ONLY=booking (or another section) runs one part
 node scripts/pack-test.mjs      # installs the packed npm tarball into an empty folder and builds four kinds of apps
 ```
 

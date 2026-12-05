@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // End-to-end smoke test: create apps from this checkout (empty, built by generators, the crm example), check them, run them over HTTP.
 // Usage: node scripts/smoke.mjs   (needs bun on PATH)
+//        node scripts/smoke.mjs --jobs [N]   (or SMOKE_JOBS=N): the sections in N worker processes, each with its own temp
+// folder, port range, Postgres cluster; N defaults to min(4, cpus - 2). Output: one block per section, then the same last
+// line as a sequential run. SMOKE_TIMES=1 prints each section's seconds to stderr (the table SECTION_SECONDS below).
 // SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|notifications|move|theme|rights|leaks|langs|visual runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
@@ -9,7 +12,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
+import { createInterface } from 'node:readline'
 import { crc32, deflateRawSync } from 'node:zlib'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -20,12 +24,74 @@ const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
 const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual']
-const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (!ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
+// Every section in the order a sequential run takes them.
+const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual']
+// Set by --jobs for its worker processes: the comma-separated sections this worker runs (SMOKE_ONLY is applied by the coordinator).
+const WORKER = process.env.SMOKE_WORKER_SECTIONS
+const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (WORKER !== undefined ? WORKER.split(',').includes(section) : !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
+/**
+ * Typical seconds of each section alone on an idle machine, [SQLite, SMOKE_DB=postgres] (measured with SMOKE_TIMES=1 on a
+ * sequential run on a 12-core Mac, 2026-12-05; frozen does not run on Postgres). Only the balance of the workers depends
+ * on them; a missing section counts 30 s.
+ */
+const SECTION_SECONDS = {
+  main: [43, 85],
+  entity: [37, 92],
+  crm: [20, 48],
+  frozen: [22, null],
+  ship: [30, 48],
+  docker: [20, 32],
+  s3: [13, 16],
+  fly: [24, 38],
+  provider: [7, 7],
+  i18n: [10, 18],
+  import: [38, 56],
+  try: [12, 22],
+  totals: [15, 28],
+  booking: [35, 61],
+  tenants: [53, 91],
+  accounts: [45, 80],
+  files: [13, 22],
+  jobs: [15, 28],
+  combined: [13, 24],
+  reports: [21, 40],
+  'reports-access': [7, 11],
+  signin: [24, 48],
+  leads: [17, 34],
+  'unique-tests': [6, 8],
+  'creator-edit': [12, 22],
+  'date-filters': [10, 18],
+  library: [13, 27],
+  garden: [11, 20],
+  certificates: [6, 8],
+  classes: [20, 38],
+  payments: [31, 61],
+  notifications: [25, 47],
+  move: [12, 9],
+  theme: [13, 22],
+  rights: [121, 378],
+  leaks: [93, 275],
+  langs: [22, 34],
+  visual: [65, 68],
+}
+
+/**
+ * Sections that run after the parallel phase, on their own. Each worker has its own folders, ports, Postgres cluster and
+ * databases, so this is for sections that are not safe next to others. None is today: every section, docker included
+ * (its image tag and container name are its own), passed next to the others on SQLite and on Postgres.
+ */
+const RUN_ALONE = []
+const JOBS = WORKER === undefined ? jobsWanted() : 0
+if (JOBS) process.exit(await coordinate(JOBS))
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 // crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
 process.env.CRMRAILS_DOCKER = 'off'
 const app = join(work, 'app')
-const PORT = 3900 + Math.floor(Math.random() * 90)
+// A --jobs worker owns CRMRAILS_PORTS=lo-hi: the smoke hands out the lower half in turn (PORT is the first), crmrails try and
+// the fake flyctl pick from the upper half, so no two workers take the same port and the smoke's own ports never meet those of try.
+const PORTS = /^(\d+)-(\d+)$/.exec(process.env.CRMRAILS_PORTS ?? '')
+let nextPort = PORTS ? Number(PORTS[1]) : 0
+const PORT = PORTS ? nextPort++ : 3900 + Math.floor(Math.random() * 90)
 let failures = 0
 let server
 
@@ -101,8 +167,22 @@ async function stopServer() {
   await done
 }
 
-/** A TCP port nobody listens on. */
+/** A TCP port nobody listens on (in a --jobs worker: the next free one of the lower half of its range). */
 function freePort() {
+  if (PORTS) {
+    const lo = Number(PORTS[1])
+    const mid = Math.ceil((lo + Number(PORTS[2])) / 2)
+    return new Promise((resolve, reject) => {
+      const attempt = (left) => {
+        if (nextPort >= mid) nextPort = lo + 1
+        const want = nextPort++
+        const srv = createServer()
+        srv.once('error', () => (left > 0 ? attempt(left - 1) : reject(new Error(`no free port in CRMRAILS_PORTS=${PORTS[0]}`))))
+        srv.listen(want, '127.0.0.1', () => srv.close(() => resolve(want)))
+      }
+      attempt(mid - lo)
+    })
+  }
   return new Promise((resolve) => {
     const srv = createServer()
     srv.listen(0, '127.0.0.1', () => {
@@ -186,46 +266,67 @@ const AGENTS_MAX_BYTES = 6500
 /** AGENTS.md points to a recipe: `crmrails help <topic>` on its own, or the topic in the one line that lists them. */
 const pointsTo = (agents, topic) => agents.split('\n').some((l) => l.includes('crmrails help') && (l.includes(`help ${topic}`) || l.includes(`\`${topic}\``)))
 
+const SECTION_RUN = {
+  main: mainSection,
+  entity: entitySection,
+  crm: crmSection,
+  frozen: frozenSection,
+  ship: shipSection,
+  docker: dockerSection,
+  s3: s3Section,
+  fly: flySection,
+  provider: providerSection,
+  i18n: i18nSection,
+  import: importSection,
+  try: trySection,
+  totals: totalsSection,
+  booking: bookingSection,
+  tenants: tenantsSection,
+  accounts: accountsSection,
+  files: filesSection,
+  jobs: jobsSection,
+  combined: combinedSection,
+  reports: reportsSection,
+  'reports-access': reportsAccessSection,
+  signin: signinSection,
+  leads: leadsSection,
+  'unique-tests': uniqueTestsSection,
+  'creator-edit': creatorEditSection,
+  'date-filters': dateFiltersSection,
+  library: librarySection,
+  garden: gardenSection,
+  certificates: certificatesSection,
+  classes: classesSection,
+  payments: paymentsSection,
+  notifications: notificationsSection,
+  move: moveSection,
+  theme: themeSection,
+  rights: rightsSection,
+  leaks: leaksSection,
+  langs: langsSection,
+  visual: visualSection,
+}
 try {
   if (PG) await startPostgres()
-  if (runs('main')) await mainSection()
-  if (runs('entity')) await entitySection()
-  if (runs('crm')) await crmSection()
-  if (runs('frozen')) await frozenSection()
-  if (runs('ship')) await shipSection()
-  if (runs('docker')) await dockerSection()
-  if (runs('s3')) await s3Section()
-  if (runs('fly')) await flySection()
-  if (runs('provider')) await providerSection()
-  if (runs('i18n')) await i18nSection()
-  if (runs('import')) await importSection()
-  if (runs('try')) await trySection()
-  if (runs('totals')) await totalsSection()
-  if (runs('booking')) await bookingSection()
-  if (runs('tenants')) await tenantsSection()
-  if (runs('accounts')) await accountsSection()
-  if (runs('files')) await filesSection()
-  if (runs('jobs')) await jobsSection()
-  if (runs('combined')) await combinedSection()
-  if (runs('reports')) await reportsSection()
-  if (runs('reports-access')) await reportsAccessSection()
-  if (runs('signin')) await signinSection()
-  if (runs('leads')) await leadsSection()
-  if (runs('unique-tests')) await uniqueTestsSection()
-  if (runs('creator-edit')) await creatorEditSection()
-  if (runs('date-filters')) await dateFiltersSection()
-  if (runs('library')) await librarySection()
-  if (runs('garden')) await gardenSection()
-  if (runs('certificates')) await certificatesSection()
-  if (runs('classes')) await classesSection()
-  if (runs('payments')) await paymentsSection()
-  if (runs('notifications')) await notificationsSection()
-  if (runs('move')) await moveSection()
-  if (runs('theme')) await themeSection()
-  if (runs('rights')) await rightsSection()
-  if (runs('leaks')) await leaksSection()
-  if (runs('langs')) await langsSection()
-  if (runs('visual')) await visualSection()
+  for (const section of SECTIONS) {
+    if (!runs(section)) continue
+    const t = Date.now()
+    if (WORKER === undefined) await SECTION_RUN[section]()
+    else {
+      // A worker of --jobs: markers let the coordinator print each section as one block; a section that throws is one
+      // failure and the worker goes on with its next section.
+      console.log(`@@smoke-section ${section}`)
+      try {
+        await SECTION_RUN[section]()
+      } catch (e) {
+        console.log(e?.stack ?? String(e))
+        failures++
+        await stopServer()
+      }
+      console.log(`@@smoke-section-done ${section} ${Date.now() - t}`)
+    }
+    if (process.env.SMOKE_TIMES) console.error(`section ${section}: ${((Date.now() - t) / 1000).toFixed(1)} s`)
+  }
 } catch (e) {
   console.error(e)
   failures++
@@ -5996,4 +6097,115 @@ export function Broken() {
   ok(up.status === 0 && up.stdout.includes('Point button') && ['app/dev/plugin.ts', 'app/dev/inspector.ts', 'app/dev/selection.ts'].every((f) => existsSync(join(vapp, f))) && readFileSync(join(vapp, 'bunfig.toml'), 'utf8').includes('./app/dev/plugin.ts') && readFileSync(join(vapp, 'server.ts'), 'utf8').includes("'/__crmrails/selection'"), `crmrails upgrade adds the Point button to an older app (${up.stdout.trim().slice(0, 200)})`)
   rmSync(vapp, { recursive: true, force: true })
   rmSync(out, { recursive: true, force: true })
+}
+
+// ---- --jobs N: the sections split over N worker processes ----
+
+/** The number of workers asked for: --jobs N, --jobs=N, SMOKE_JOBS=N; --jobs alone is min(4, cpus - 2). 0: run sequentially. */
+function jobsWanted() {
+  const fallback = Math.max(1, Math.min(4, availableParallelism() - 2))
+  const args = process.argv.slice(2)
+  for (let i = 0; i < args.length; i++) {
+    const m = /^--jobs(?:=(\d+))?$/.exec(args[i])
+    if (!m) continue
+    if (m[1]) return Number(m[1])
+    return /^\d+$/.test(args[i + 1] ?? '') ? Number(args[i + 1]) : fallback
+  }
+  const env = process.env.SMOKE_JOBS ?? ''
+  return /^\d+$/.test(env) ? Number(env) : env ? fallback : 0
+}
+
+/**
+ * The coordinator: splits the sections that would run over `jobs` worker processes (this script again, with
+ * SMOKE_WORKER_SECTIONS, a port range CRMRAILS_PORTS and TMPDIR of their own), longest first onto the least loaded worker,
+ * prints each finished section as one block and ends with the line a sequential run ends with. Answers the exit code.
+ */
+async function coordinate(jobs) {
+  const t0 = Date.now()
+  const todo = SECTIONS.filter(runs)
+  // main + entity share one app: one unit.
+  const units = []
+  for (const s of todo) {
+    const main = units.find((u) => u.includes('main'))
+    if (s === 'entity' && main) main.push(s)
+    else units.push([s])
+  }
+  const cost = (u) => u.reduce((sum, s) => sum + (SECTION_SECONDS[s]?.[PG ? 1 : 0] ?? 30), 0)
+  const alone = units.filter((u) => u.some((s) => RUN_ALONE.includes(s)))
+  const shared = units.filter((u) => !alone.includes(u)).sort((a, b) => cost(b) - cost(a))
+  const plans = Array.from({ length: Math.max(1, Math.min(jobs, shared.length)) }, () => ({ sections: [], cost: 0 }))
+  for (const u of shared) {
+    const p = plans.reduce((a, b) => (b.cost < a.cost ? b : a))
+    p.sections.push(...u)
+    p.cost += cost(u)
+  }
+  const root = mkdtempSync(join(tmpdir(), 'crj')) // short: the Postgres socket lives in a folder under it
+  let failures = 0
+  let total = 0
+  const children = new Set()
+  const kill = () => {
+    for (const c of children) c.kill('SIGINT')
+  }
+  process.once('SIGINT', kill)
+  process.once('SIGTERM', kill)
+  const summary = []
+  const runWorker = (k, sections) =>
+    new Promise((resolve) => {
+      const dir = join(root, `w${k + 1}`)
+      mkdirSync(dir)
+      const lo = 21000 + k * 1000
+      const started = Date.now()
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+        cwd: process.cwd(),
+        env: { ...process.env, SMOKE_WORKER_SECTIONS: sections.join(','), CRMRAILS_PORTS: `${lo}-${lo + 999}`, TMPDIR: dir, SMOKE_JOBS: '' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      children.add(child)
+      let pre = []
+      let block = null
+      let begun = false
+      const tail = []
+      let result = null
+      const line = (l) => {
+        const start = /^@@smoke-section (\S+)$/.exec(l)
+        const done = /^@@smoke-section-done (\S+) (\d+)$/.exec(l)
+        if (start) (block = { name: start[1], lines: pre }), (begun = true)
+        else if (done && block) {
+          console.log(`── ${block.name} (worker ${k + 1}, ${(Number(done[2]) / 1000).toFixed(0)} s)`)
+          for (const x of block.lines) console.log(x)
+          block = null
+          pre = []
+        } else if (/^(\d+) failed$/.test(l) || l === 'all passed') result = l === 'all passed' ? 0 : Number(l.split(' ')[0])
+        else if (block) block.lines.push(l)
+        else if (l.trim()) (begun ? tail : pre).push(l) // before the first section (postgres <port>): into its block
+      }
+      createInterface({ input: child.stdout }).on('line', line)
+      createInterface({ input: child.stderr }).on('line', line)
+      child.on('exit', (code) => {
+        children.delete(child)
+        // A worker that died mid-section: print what it got to, count it as one failure at least.
+        if (block) {
+          console.log(`── ${block.name} (worker ${k + 1}, did not finish)`)
+          for (const x of block.lines) console.log(x)
+        }
+        for (const x of [...pre, ...tail]) console.log(x)
+        const failed = result ?? 1
+        if (result === null) console.log(`worker ${k + 1} exited with ${code} before its last line`)
+        failures += failed
+        const secs = (Date.now() - started) / 1000
+        summary.push(`worker ${k + 1}: ${secs.toFixed(0)} s, ${sections.join(' ')}${failed ? `, ${failed} failed` : ''}`)
+        if (!failed) rmSync(dir, { recursive: true, force: true })
+        resolve()
+      })
+    })
+  console.log(`--jobs ${plans.length}: ${plans.map((p, k) => `worker ${k + 1} ~${p.cost} s (${p.sections.join(' ')})`).join('; ')}${alone.length ? `; then alone: ${alone.flat().join(' ')}` : ''}`)
+  await Promise.all(plans.map((p, k) => runWorker(k, p.sections)))
+  if (alone.length) await runWorker(plans.length, alone.flat())
+  total = (Date.now() - t0) / 1000
+  for (const l of summary) console.log(l)
+  console.log(`total ${total.toFixed(0)} s with ${plans.length} worker${plans.length === 1 ? '' : 's'}${alone.length ? ' and one alone after them' : ''}`)
+  if (!failures) rmSync(root, { recursive: true, force: true })
+  else console.log(`folders of failed workers kept: ${root}`)
+  console.log(failures ? `\n${failures} failed` : '\nall passed')
+  return failures ? 1 : 0
 }

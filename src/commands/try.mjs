@@ -74,16 +74,21 @@ function fileFormOf(f) {
 const fileUrl = (base, id, f) => `${base}/${id}/${f.key}${f.many ? '/0' : ''}`
 const SKIP_KEYS = new Set(['id', 'ownerId', 'createdBy', 'orgId', 'createdAt', 'updatedAt', 'externalSource', 'externalId'])
 
-/** A TCP port nobody listens on. */
+/** A TCP port nobody listens on: one the system picks, or with CRMRAILS_PORTS=lo-hi one from the upper half of that range (parallel self-test workers each own a range). */
 function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = createServer()
-    srv.on('error', reject)
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address()
-      srv.close(() => resolve(port))
+  const range = /^(\d+)-(\d+)$/.exec(process.env.CRMRAILS_PORTS ?? '')
+  const lo = range ? Math.ceil((Number(range[1]) + Number(range[2])) / 2) : 0
+  const pick = (left) =>
+    new Promise((resolve, reject) => {
+      const want = range ? lo + Math.floor(Math.random() * (Number(range[2]) - lo + 1)) : 0
+      const srv = createServer()
+      srv.on('error', (e) => (range && left > 0 ? resolve(pick(left - 1)) : reject(e)))
+      srv.listen(want, '127.0.0.1', () => {
+        const { port } = srv.address()
+        srv.close(() => resolve(port))
+      })
     })
-  })
+  return pick(50)
 }
 
 /** The rows of a list answer: { rows, total } from lists made by add entity, a plain array from older ones. */
