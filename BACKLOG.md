@@ -81,6 +81,15 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 6. **Evidence**: on a fresh blind set of back-office, portal and internal-tool requests, judges pick crmrails in at least 70% of votes (54% on 0.6.0); Claude Haiku builds working apps in 6 of 6 runs with 0 security holes.
 7. **Docs**: every generator and command has a help topic, the site matches the released version, and the agent instructions fit the AGENTS.md budget.
 
+**After 1.0** (planned order, not a promise or a date; semver from 1.0 on, so these are minor releases):
+
+| Release | Contents | Items |
+|---|---|---|
+| 1.1 | Booking and replies through the Telegram bot (clients book or reschedule by writing to the bot, replies land on the record, staff accept or move bookings from the messenger); payment providers beyond Stripe (Mollie, PayPal, Razorpay, Mercado Pago, Paystack) | 25e, 45 |
+| 1.2 | Mobile and field work: a phone-first installable view for staff, signature and photo capture, barcode/QR scanning, QR check-in | 35 |
+| 1.3 | Industry templates as generator scripts; lead source and ROI by channel | 46, 44 |
+| 1.4 | Totals, deeper (grouped by a second key, a bound on a calc total) and a public status page by code | 10, 12 |
+
 **Not in 1.0** (1.x or later): AI fields and questions to the data (43), `crmrails doctor`, SaaS on organizations with billing (38), mobile and field work (35), WhatsApp and a request bot (25), an MCP server, caching across several servers (24), MySQL and connecting an existing database (21b), line-item helpdesk threads and e-mail sync. Outside the scope at any version: storefronts and carts, marketplaces, directories with maps, forums and content sites.
 
 ## Order of the work (after release 0.4.0)
