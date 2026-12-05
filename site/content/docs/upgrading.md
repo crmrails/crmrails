@@ -29,14 +29,9 @@ bunx crmrails check             # a newer check may report something new: fix it
 bunx crmrails try
 ```
 
-## From 0.3.0 to 0.4.0
+Versions before 0.9.0 are no longer on npm. An app made with any of them upgrades straight to the latest version with the steps above; the sections below say what each earlier step changed, so read every one between your version and {{version}}.
 
-```bash
-bun add -d crmrails@0.4.0
-bunx crmrails --version      # 0.4.0
-bunx crmrails check
-bunx crmrails try
-```
+## From 0.3.0 to 0.4.0
 
 The 0.4.0 section of the changelog has **no Changed: lines**: nothing you already generated has to be edited. What is new is used by running the new generators in the existing app:
 
@@ -52,13 +47,6 @@ What to expect in an app made with 0.3.0:
 - The app's `AGENTS.md` is not rewritten by an upgrade. A new app made with 0.4.0 has a line for `add view` and `add classes` and points to the `payments` and `public` (catalogs) recipes; in an older app, point the agent at `bunx crmrails help payments` (and `classes`, `lists`, `public`) or copy the lines over.
 
 ## From 0.4.0 to 0.5.0
-
-```bash
-bun add -d crmrails@0.5.0
-bunx crmrails --version      # 0.5.0
-bunx crmrails check
-bunx crmrails try
-```
 
 The 0.5.0 section of the changelog has **no Changed: lines**. Two things touch an existing app: the default theme arrives with the next generator run or `bunx crmrails theme`, and moving to Postgres is optional.
 
@@ -78,13 +66,6 @@ Pages generated before keep their markup; their class names (`card`, `btn`, `kan
 An app made with SQLite stays on SQLite after an upgrade; nothing about its database changes. To move it, `bunx crmrails db --to postgres [--url postgres://…]` (0.5.0) rewrites the code for Postgres and copies every row in one transaction; `data.db` is left as it was, and `bunx crmrails undo --code` puts the SQLite code back. Apps with frozen packs stay on SQLite. Then `check`, `try`, and on the server `DATABASE_URL` in `.env.production` before `ship`. Recipe: [Database](https://crmrails.com/docs/recipes/database).
 
 ## From 0.5.0 to 0.6.0
-
-```bash
-bun add -d crmrails@0.6.0
-bunx crmrails --version      # 0.6.0
-bunx crmrails check
-bunx crmrails try
-```
 
 The 0.6.0 section of the changelog has **no Changed: lines**. What to expect in an app made with 0.5.0:
 

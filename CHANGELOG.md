@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.9.0 — unreleased
+## 0.9.0 — 2026-12-05
+
+The project moved to its own GitHub organization ([github.com/crmrails/crmrails](https://github.com/crmrails/crmrails)) and npm account. Versions 0.3.0 to 0.8.1 were withdrawn from npm; 0.9.0 is the first version of the current numbering, and an app made with an earlier version upgrades straight to it (https://crmrails.com/docs/upgrading).
 
 ### Invoices and quotes with lines and tax (backlog item 32)
 

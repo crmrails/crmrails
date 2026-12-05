@@ -12,7 +12,7 @@ This page lists what has been measured about crmrails, on which version, how, an
 
 ## How new it is, and what is not published
 
-- The public repository ([github.com/crmrails/crmrails](https://github.com/crmrails/crmrails)) was created on 2026-12-03 and the npm package on 2026-12-04. 0.3.0 is the first public release; 0.1.0 and 0.2.0 in the changelog were internal versions and were never on npm.
+- The public repository ([github.com/crmrails/crmrails](https://github.com/crmrails/crmrails)) holds the history from 2026-12-03. 0.9.0 is the first version on npm in the current numbering: the earlier releases (0.3.0 to 0.8.1, published from 2026-12-04) were withdrawn from npm when the project moved to its own GitHub organization and npm account; their changes are in the changelog. 0.1.0 and 0.2.0 were internal versions and were never on npm.
 - The "tournaments" named in the [changelog](https://crmrails.com/changelog) and the [roadmap](https://crmrails.com/roadmap) are internal development rounds: candidate changes are judged blind against the main branch, and the winners are merged. Tournaments up to 7 ran before the first public release; tournament 8 produced 0.4.0, and the rounds after it 0.5.0 and 0.6.0 (below).
 - The judges' transcripts and the logs of the Haiku builds below are not published yet. The numbers on this page cannot be checked from public material today; the self-tests further down can be re-run by anyone.
 
