@@ -21,6 +21,8 @@ npx crmrails create my-app --lang es       # Spanish interface (also ru, de, pt,
 cd my-app && bun run dev                   # http://localhost:3000, first account = admin
 ```
 
+Agent Skill (0.9.0, not on npm yet): Claude Code installs the `crmrails` skill with `/plugin marketplace add crmrails/crmrails` and `/plugin install crmrails@crmrails` (the plugin is `plugin/` in the repository and holds only the skill); without the plugin, https://crmrails.com/SKILL.md saved as `~/.claude/skills/crmrails/SKILL.md`. Every new app gets `.claude/skills/crmrails/SKILL.md` (which generator and `crmrails help` topic a request starts with, check and try, what to leave alone); `crmrails upgrade` adds it to older apps and rewrites it while its `crmrails:skill` line is there. https://crmrails.com/docs/agent-skill
+
 ## Organizations (`--tenants`)
 
 - `crmrails create <dir> --tenants`, or `crmrails add tenants` in an app without entities yet (people who have accounts go to one organization, "My organization", code `main`). Frozen packs are refused in such an app.
@@ -140,9 +142,10 @@ Check is a safety net, not a proof: internal testing keeps looking for leaks it 
 
 ## Coming next
 
-Done in 0.7.0: Telegram and SMS notifications (`add notifications`; tested against local fakes of Telegram and Twilio only; not in `--tenants` apps). Done in 0.8.0: check 2.0 (`app/rights.ts`, default deny, every role against every route, owner changes, bounds on every write, jobs, public lookups) and interface languages es, de, pt, fr (`create --lang`, `crmrails lang`; one language per app). In 0.8.1 (not on npm yet): fixes of known access leaks found by internal testing. In 0.9.0 (not on npm yet): `try --visual` and the Point button with `crmrails selection`. Next, in this order, from the roadmap (https://crmrails.com/roadmap, BACKLOG.md; not a promise or a date): invoices and quotes with lines and tax; `crmrails status` (the app as the framework knows it, `--json` for agents); a one-command install and an owner console; personal data tools (GDPR export and erase, access audit, encrypted backups); portal accounts that upload, edit their own rows and approve; mobile and field work, booking with deposits and scheduling grids, e-signature and checklists; then data modeling (many-to-many, `add field`, renames), errors visible in production, owner settings in the UI, and SaaS on organizations. If the user needs one of these now, say it is planned and build it by hand on top of the generators; do not wait for it.
+Done in 0.7.0: Telegram and SMS notifications (`add notifications`; tested against local fakes of Telegram and Twilio only; not in `--tenants` apps). Done in 0.8.0: check 2.0 (`app/rights.ts`, default deny, every role against every route, owner changes, bounds on every write, jobs, public lookups) and interface languages es, de, pt, fr (`create --lang`, `crmrails lang`; one language per app). In 0.8.1 (not on npm yet): fixes of known access leaks found by internal testing. In 0.9.0 (not on npm yet): `try --visual` and the Point button with `crmrails selection`; the `crmrails` Agent Skill as a Claude Code plugin and in every app. Next, in this order, from the roadmap (https://crmrails.com/roadmap, BACKLOG.md; not a promise or a date): invoices and quotes with lines and tax; `crmrails status` (the app as the framework knows it, `--json` for agents); a one-command install and an owner console; personal data tools (GDPR export and erase, access audit, encrypted backups); portal accounts that upload, edit their own rows and approve; mobile and field work, booking with deposits and scheduling grids, e-signature and checklists; then data modeling (many-to-many, `add field`, renames), errors visible in production, owner settings in the UI, and SaaS on organizations. If the user needs one of these now, say it is planned and build it by hand on top of the generators; do not wait for it.
 
 ## Links
 
 - Repository: https://github.com/crmrails/crmrails
 - Roadmap: https://crmrails.com/roadmap
+- Agent Skill: https://crmrails.com/SKILL.md (install: https://crmrails.com/docs/agent-skill)

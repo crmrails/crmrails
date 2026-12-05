@@ -28,6 +28,7 @@ import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
 import { ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
 import { addTexts, appLang, localeFile, localeKeys, todoLine } from './lib/i18n.mjs'
@@ -268,6 +269,9 @@ function upgradeTheme() {
   if (notify.length) console.log(`added to this app (crmrails ${VERSION}): ${notify.join(', ')} (notify(): reminders, bookings and assignments go through it)`)
   const inspector = ensureInspector(root)
   if (inspector.changed.length) console.log(`the Point button of bun run dev added to this app (crmrails ${VERSION}): ${inspector.changed.join(', ')} (crmrails help visual)`)
+  // The app's own Agent Skill (0.9): added to older apps, kept at this version while crmrails owns it.
+  const skill = existsSync(join(root, 'crmrails.json')) ? renderSkill(root) : null
+  if (skill === 'added' || skill === 'updated') console.log(`${SKILL_FILE} ${skill} (crmrails ${VERSION}): which generator and help topic a request starts with`)
   const rights = ensureRights(root)
   rights.byHand.push(...inspector.byHand)
   if (rights.changed.length) console.log(`app/rights.ts added to this app (crmrails ${VERSION}): ${rights.changed.join(', ')}; a role or table it does not list now gets nothing (crmrails help rights)`)
@@ -290,7 +294,8 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of fixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
-  if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length) rights.other = true
+  if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || skill === 'added' || skill === 'updated') rights.other = true
+  rights.skill = skill
   return rights
 }
 
@@ -298,6 +303,8 @@ function upgradeTheme() {
 function upgrade() {
   findRoot()
   const rights = upgradeTheme()
+  // Said by upgrade only: every add runs the same steps, and this would repeat on each.
+  if (rights?.skill === 'by hand') console.log(`left as is: ${SKILL_FILE} has no crmrails:skill line (edited by hand)`)
   if (!rights?.changed.length && !rights?.byHand.length && !rights?.other) console.log(`up to date with crmrails ${VERSION}`)
   return rights?.byHand.length ? 1 : 0
 }

@@ -1,0 +1,10 @@
+{
+  "name": "crmrails",
+  "version": "0.8.1",
+  "description": "A skill for choosing crmrails and starting an app with it: business web apps (CRMs, booking, inventory, client portals, internal tools) built from generators, with access rules probed by crmrails check.",
+  "author": { "name": "crmrails", "url": "https://crmrails.com" },
+  "homepage": "https://crmrails.com/docs/agent-skill",
+  "repository": "https://github.com/crmrails/crmrails",
+  "license": "MIT",
+  "keywords": ["crm", "booking", "inventory", "client-portal", "internal-tools", "admin-panel", "bun", "hono", "drizzle", "react"]
+}

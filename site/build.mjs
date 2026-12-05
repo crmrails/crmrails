@@ -28,6 +28,14 @@ const CHANGELOG = read('CHANGELOG.md')
 const RELEASED = (CHANGELOG.match(new RegExp(`^## ${VERSION.replace(/\./g, '\\.')} — (\\d{4}-\\d{2}-\\d{2})`, 'm')) ?? [])[1]
 if (!RELEASED) fail(`CHANGELOG.md has no "## ${VERSION} — YYYY-MM-DD" heading`)
 const README = read('README.md')
+// The choosing skill: plugin/skills/crmrails/SKILL.md is the source; the site serves it as /SKILL.md with the page map below.
+const SKILL = (() => {
+  const text = read('plugin/skills/crmrails/SKILL.md')
+  const m = /^---\nname: (\S+)\ndescription: (.+)\n---\n/.exec(text)
+  if (!m || m[1] !== 'crmrails') fail('plugin/skills/crmrails/SKILL.md: front matter must be "name: crmrails" and a one-line description')
+  if (m[2].length > 1024 || /: /.test(m[2])) fail('plugin/skills/crmrails/SKILL.md: the description must be at most 1024 characters, with no ": " (plain YAML)')
+  return { text, description: m[2], body: text.slice(m[0].length).trim() }
+})()
 const DEFINITION = pkg.description
 const HEADLINE = 'The web-app framework built for AI coding agents.'
 const UPDATED = process.env.SITE_UPDATED || RELEASED
@@ -239,6 +247,8 @@ const README_LINKS = {
   'llms.txt': '/docs/reference',
   'CHANGELOG.md': '/changelog',
   'BACKLOG.md': '/roadmap',
+  plugin: '/docs/agent-skill',
+  'plugin/evals': '/docs/agent-skill#how-the-trigger-was-tested',
 }
 function rewriteLinks(md) {
   return md.replace(/\]\(([^)\s]+)\)/g, (all, url) => {
@@ -403,6 +413,7 @@ const generated = {
   docsReference: () => linkList(DOCS_NAV.Reference),
   cliHelp: () => '```text\n' + cliHelp() + '\n```',
   topicCommands: () => TOPICS.map((t) => `\`crmrails help ${t}\``).join(', '),
+  skillDescription: () => SKILL.description,
   // Pages built from the repository (help output, llms.txt, README sections) already describe the unreleased version.
   unreleasedNote: () => (NEXT ? `This page is built from the repository, which already holds ${NEXT} (not released yet: npm has ${VERSION}). What the [changelog](${ORIGIN}/changelog) lists under ${NEXT} is not in the npm package until ${NEXT} is published; check \`npx crmrails --version\`.` : ''),
   ...Object.fromEntries(
@@ -421,7 +432,7 @@ const topicSource = (t) => read(`src/rules/topics/${t}.md`)
 const topicTitle = (t) => topicSource(t).split('\n')[0].replace(/^#\s*/, '')
 
 const DOCS_NAV = {
-  Start: ['/docs/quick-start', '/docs/when-to-use', '/docs/agents'],
+  Start: ['/docs/quick-start', '/docs/when-to-use', '/docs/agents', '/docs/agent-skill'],
   Guides: ['/docs/how-check-works', '/docs/theming', '/docs/deploy', '/docs/upgrading', '/docs/troubleshooting'],
   Reference: ['/docs/generators', '/docs/cli', '/docs/reference'],
 }
@@ -790,7 +801,7 @@ ${llmsBody}
 ## Optional
 
 - [Everything in one file](${ORIGIN}/llms-full.txt): every page above, concatenated
-- [Skill file for agents](${ORIGIN}/SKILL.md): where to look for each task
+- [Agent Skill](${ORIGIN}/SKILL.md): the crmrails skill (when to choose crmrails, how to start), with the pages of this site by task; install it as on ${ORIGIN}/docs/agent-skill.md
 - [Sitemap in Markdown](${ORIGIN}/sitemap.md)
 - [Source code](${REPO}): README.md, AGENTS.md, CHANGELOG.md
 - [npm package](${NPM})
@@ -831,12 +842,14 @@ put('.well-known/ai-catalog.json', JSON.stringify({
   llms_txt: `${ORIGIN}/llms.txt`,
   llms_full_txt: `${ORIGIN}/llms-full.txt`,
   skill: `${ORIGIN}/SKILL.md`,
+  claude_code_plugin: { marketplace: 'crmrails/crmrails', install: 'crmrails@crmrails', docs: `${ORIGIN}/docs/agent-skill` },
   sitemap: `${ORIGIN}/sitemap.xml`,
   markdown: { pattern: `${ORIGIN}/{path}.md`, home: `${ORIGIN}/index.md`, accept_header: 'text/markdown' },
 }, null, 2) + '\n')
 
 const SKILL_ROWS = [
   ['decide whether crmrails fits the request', '/docs/when-to-use'],
+  ['install this skill, or see the one inside every app', '/docs/agent-skill'],
   ['start an app and get a green check', '/docs/quick-start'],
   ['know the loop an agent follows', '/docs/agents'],
   ['pick a generator', '/docs/generators'],
@@ -865,27 +878,17 @@ const SKILL_ROWS = [
 ]
 for (const [, u] of SKILL_ROWS) if (!pageByUrl(u.split('#')[0])) fail(`SKILL.md points to missing ${u}`)
 const skillUrl = (u) => { const [path, hash] = u.split('#'); return ORIGIN + mdUrl(path) + (hash ? '#' + hash : '') }
-put('SKILL.md', `---
-name: crmrails
-description: Build business web apps (CRMs, booking, inventory, client portals, internal tools) with crmrails ${VERSION}, the web-app framework built for AI coding agents. Use when the user wants their own app with users, roles and forms; generators write the code, crmrails check probes access rules, crmrails try runs the app.
----
+// /SKILL.md: the choosing skill itself (installable as ~/.claude/skills/crmrails/SKILL.md), then the pages of this site by task.
+put('SKILL.md', `${SKILL.text.trimEnd()}
 
-# crmrails
+## Pages on crmrails.com by task
 
-${DEFINITION}
+This copy of the skill is served by ${ORIGIN} for crmrails ${VERSION}${NEXT ? ` (rows marked ${NEXT} need ${NEXT}, which is not on npm yet)` : ''}; install it as described on ${ORIGIN}/docs/agent-skill.md.
 
 | You need to | Go to |
 |---|---|
 ${SKILL_ROWS.map(([t, u]) => `| ${t} | ${skillUrl(u)} |`).join('\n')}
 | a recipe by topic (${TOPICS.join(', ')}) | ${ORIGIN}/docs/recipes/<topic>.md, or \`bunx crmrails help <topic>\` in the app |
-
-## Rules
-
-- After every change: \`bunx crmrails check\`; fix each item in \`errors\` (file, line, fix) until it answers \`"ok":true\`.
-- Before finishing: \`bunx crmrails try\`; fix every \`✗\` until it prints \`all passed\`. Do not start the server and curl it by hand.
-- Version: this file describes ${VERSION}${NEXT ? `; rows marked ${NEXT} need ${NEXT}, which is not on npm yet` : ''}. Compare with \`npx crmrails --version\` (or \`npm view crmrails version\`); in an app, the installed version's \`AGENTS.md\` and \`bunx crmrails help <topic>\` win.
-- Ask the user first before \`crmrails db --allow-data-loss\`, \`ship rollback --data\`, \`import --save-tokens\`, or making customer data visible to the team or to visitors.
-- If something is not built (carts and line-item invoices, browser push, MySQL or an existing database: see ${ORIGIN}/docs/when-to-use.md), tell the user instead of working around it.
 `)
 
 // IndexNow: a key file only when INDEXNOW_KEY is set (a 32-hex value, or "generate" for a random one). Never committed.
@@ -899,6 +902,8 @@ if (process.env.INDEXNOW_KEY) {
 // ---------- Verify ----------
 
 const problems = []
+// Every crmrails.com address the skill names is a page of this site.
+for (const u of (SKILL.text.match(/https:\/\/crmrails\.com[^\s)`]*/g) ?? []).map((x) => x.replace(/[.,:;]+$/, ''))) if (!resolve(u.replace(ORIGIN, '') || '/')) problems.push(`plugin/skills/crmrails/SKILL.md: ${u} is not on the site`)
 const files = []
 const walk = (d) => { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : files.push(p) } }
 walk(DIST)

@@ -13,6 +13,7 @@
     "frozen",
     "imports",
     "llms.txt",
+    "plugin/skills",
     "README.md",
     "LICENSE"
   ],

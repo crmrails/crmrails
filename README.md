@@ -80,6 +80,8 @@ Requires [Bun](https://bun.sh) (`npm i -g bun`) to run the app, Node 20+ for the
 5. `bun run dev` is for the person to look at the app. In it, the Point button (or Alt+click) saves the element the person means; `bunx crmrails selection` prints its file and line (0.9.0, unreleased).
 6. Ask the person, in plain words, before: a migration that deletes data (`crmrails db --allow-data-loss`), `ship rollback --data`, `import --save-tokens`, or making customer data visible to the whole team or to visitors.
 
+**Agent Skill** (0.9.0, unreleased): in Claude Code, `/plugin marketplace add crmrails/crmrails` and then `/plugin install crmrails@crmrails` (or, on Claude Code 2.1.275 or later, `/plugin install crmrails --marketplace crmrails/crmrails`) installs the `crmrails` skill from [`plugin/`](plugin): its description tells the agent to load it for requests for a CRM, booking, inventory, a client or partner portal or an internal tool, and not for shops, marketplaces, blogs or mobile apps; the file says when to suggest another product, how to start and where the rules live. Without the plugin, save https://crmrails.com/SKILL.md as `~/.claude/skills/crmrails/SKILL.md`. Every new app also gets `.claude/skills/crmrails/SKILL.md` (which generator and help topic a request starts with, what to leave alone); `crmrails upgrade` adds it to older apps. The trigger test set and its results: [`plugin/evals/`](plugin/evals). Details: https://crmrails.com/docs/agent-skill.
+
 **What the person has to provide** (the agent runs everything else): to go online, either a Fly.io account they sign in to in a browser (`fly auth login`), or a Debian or Ubuntu server they can reach with an SSH key (`ssh-copy-id`, or a Hetzner or DigitalOcean API token in `.env` and crmrails makes the server); crmrails never handles passwords; a domain for HTTPS on their own server (Fly gives `<app>.fly.dev`); to send real e-mail, a Resend or Postmark key (without one, mail stays in an outbox table); for an import, the source service's API keys in `.env`.
 
 ---
@@ -388,6 +390,7 @@ app/
   jobs/      reminders and recurring jobs (after the first one)
 drizzle/     migrations (generated; edit only to add the approval line check asks for)
 AGENTS.md    rules for AI agents (generated + your project notes)
+.claude/skills/crmrails/SKILL.md   which generator and help topic a request starts with (0.9.0; generated)
 ```
 
 The browser calls the API through Hono's typed client, and `check` runs the TypeScript compiler, so a renamed column fails `check` in the page that uses it.

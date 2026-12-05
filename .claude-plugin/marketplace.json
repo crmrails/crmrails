@@ -1,0 +1,12 @@
+{
+  "name": "crmrails",
+  "description": "crmrails for Claude Code: the skill that picks crmrails for business apps and starts one",
+  "owner": { "name": "crmrails", "url": "https://crmrails.com" },
+  "plugins": [
+    {
+      "name": "crmrails",
+      "source": "./plugin",
+      "description": "Business web apps (CRMs, booking, inventory, client portals, internal tools) from generators, with access rules probed by crmrails check"
+    }
+  ]
+}
