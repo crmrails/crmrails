@@ -1190,7 +1190,7 @@ export function ensureGenFixes(root) {
     const anchor = 'const password = z.string()'
     // App.tsx may have the field already (ensureTheme writes a new app's App.tsx over an untouched earlier one).
     if (auth.includes(OLD_ME) && auth.includes(anchor) && app && APP_SETUP.every(([a, b]) => app.includes(a) || app.includes(b))) {
-      const next = auth.replace(OLD_ME, NEW_ME).replace(OLD_SETUP, NEW_SETUP).replace(anchor, `${fn}\n${anchor}`)
+      const next = auth.replace('  // Current user, and whether the app still needs its first (admin) account.\n', '  // Current user, and whether the app still needs its first (admin) account (and its setup code).\n').replace(OLD_ME, NEW_ME).replace(OLD_SETUP, NEW_SETUP).replace(anchor, `${fn}\n${anchor}`)
       const hono = "import { Hono } from 'hono'\n"
       const crypto = "import { createHash, timingSafeEqual } from 'node:crypto'\n"
       save('app/api/auth.ts', next.includes(hono) ? next.replace(hono, crypto + hono) : withImport(next, 'createHash, timingSafeEqual', 'node:crypto'), 'the first admin of a deployed app needs the setup code')

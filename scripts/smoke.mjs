@@ -2807,10 +2807,17 @@ async function deeperBookingSection() {
   ok(seesAll.errors.some((e) => e.check === 'tests' && e.message.includes('who signs in sees only their own schedule')), `a staff member who sees everyone's bookings fails the generated test (${JSON.stringify(seesAll.errors.map((e) => e.message))})`)
   writeFileSync(salonRules, salonOriginal)
   // As crmrails wrote it before 0.10: anyone no staff row links to (a stylist not linked yet) worked on every booking.
-  edit(salonRules, "  return rightOf(user.role, 'appointments')?.rows === 'all' ? null : []\n", '  return null\n')
-  const unlinked = json(dcli('check'))
-  ok(unlinked.errors.some((e) => e.check === 'rights' && e.file === 'app/api/appointments.ts' && e.message.includes('to the stylist role') && e.message.includes('rows by myAppointments')), `check fails when a stylist no staff row links to sees every booking (${JSON.stringify(unlinked.errors.map((e) => e.message)).slice(0, 600)})`)
-  writeFileSync(salonRules, salonOriginal)
+  // A small salon of its own: staff linked to accounts, a stylist role; check must see the stylist reach every booking.
+  {
+    const sapp = join(work, 'stylebook')
+    const scli = (...args) => spawnSync('node', [CLI, ...args], { cwd: sapp, encoding: 'utf8' })
+    const made = [createSync(['stylebook'], { cwd: work, encoding: 'utf8' }), scli('add', 'entity', 'staff', 'name:text:required', 'user:ref:users', '--shared'), scli('add', 'entity', 'services', 'name:text:required', 'minutes:int:required', '--shared'), scli('add', 'booking', 'appointments', '--resource', 'staff', '--service', 'services'), scli('add', 'role', 'stylist', '--can', 'appointments:write', '--can', 'staff:read:all', '--can', 'services:read:all')]
+    const sRules = join(sapp, 'app', 'api', '_appointments.ts')
+    const green = made.every((r) => r.status === 0) ? json(scli('check')) : { ok: false, errors: made.map((r) => r.stderr) }
+    edit(sRules, "  return rightOf(user.role, 'appointments')?.rows === 'all' ? null : []\n", '  return null\n')
+    const unlinked = json(scli('check'))
+    ok(green.ok && unlinked.errors.some((e) => e.check === 'rights' && e.file === 'app/api/appointments.ts' && e.message.includes('to the stylist role') && e.message.includes('rows by myAppointments')), `a stylist role on bookings is green; check fails when a stylist no staff row links to sees every booking (${JSON.stringify(green.errors).slice(0, 300)} ${JSON.stringify(unlinked.errors.map((e) => e.message)).slice(0, 600)})`)
+  }
   // crmrails upgrade brings ownRows of each booking (linked, unlinked, by days) from the earlier text to a new app's.
   const helpers = ['app/api/_appointments.ts', 'app/api/_tourBookings.ts', 'app/api/_rentals.ts']
   const freshHelpers = Object.fromEntries(helpers.map((f) => [f, readFileSync(join(dapp, f), 'utf8')]))
@@ -6281,7 +6288,7 @@ process.exit(0)`
     const r1 = json(pcli('ship'))
     ok(init.status === 0 && r1.ok && r1.newProblems?.some((p) => p.kind === 'job' && p.place === 'nightly') && r1.warnings?.some((w) => w.includes('new problem')), `a deploy whose new release records a new problem at its start is flagged and stays live (${JSON.stringify(r1).slice(0, 500)})`)
     const live = session(SPORT)
-    await live('POST', '/auth/setup', { email: 'boss@srv.test', password: 'secret123', name: 'Boss' })
+    await live('POST', '/auth/setup', { email: 'boss@srv.test', password: 'secret123', name: 'Boss', setupCode: setupCodeOf(papp) })
     const crashed = await fetchAgain(`http://127.0.0.1:${SPORT}/api/boom`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-smoke-crash': '1', cookie: '' }, body: '{}' })
     const signed = await fetchAgain(`http://127.0.0.1:${SPORT}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@srv.test', password: 'secret123' }) })
     const cookie = (signed.headers.get('set-cookie') ?? '').split(';')[0]
@@ -6324,7 +6331,7 @@ process.exit(0)`
     const port = JSON.parse(readFileSync(join(state, 'state.json'), 'utf8')).apps['smoke-problems']?.port
     ok(f1.ok && f1.newProblems?.some((p) => p.place === 'nightly'), `on Fly too, a release that records a new problem at its start is flagged (${JSON.stringify(f1).slice(0, 400)})`)
     const fly = session(port)
-    await fly('POST', '/auth/setup', { email: 'boss@fly.test', password: 'secret123', name: 'Boss' })
+    await fly('POST', '/auth/setup', { email: 'boss@fly.test', password: 'secret123', name: 'Boss', setupCode: setupCodeOf(papp) })
     const signed = await fetchAgain(`http://127.0.0.1:${port}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@fly.test', password: 'secret123' }) })
     const cookie = (signed.headers.get('set-cookie') ?? '').split(';')[0]
     await fetchAgain(`http://127.0.0.1:${port}/api/boom`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-smoke-crash': '1', cookie }, body: '{}' })
