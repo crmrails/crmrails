@@ -58,6 +58,17 @@ Backups are named by UTC time (`db-2026-01-31T1430Z.db`) and readable by their o
   (other migrations) is refused: restore it into the code it came from; `--force` puts it back anyway. After losing a
   server: set up a new one, ship, then restore.
 
+## Visitors' addresses (rate limits)
+
+Rate limits count each visitor by address (`clientIp` in `app/api/_guard.ts`). `X-Forwarded-For` is read only from a
+proxy the app trusts, so nobody picks their own address. `ship` with a domain: Caddy on the server, the app listening on
+127.0.0.1 only (`HOST`, `TRUST_PROXY=1`); without a domain the app answers on its port and the caller's own address
+counts. Fly: `Fly-Client-IP`. `TRUST_PROXY=1` trusts a proxy on the same machine (127.0.0.1, ::1); a proxy elsewhere is
+listed by address or range: `TRUST_PROXY=172.17.0.1` (nginx on the host in front of `docker run`; Docker's gateway is
+never trusted by itself), `TRUST_PROXY=10.0.0.0/8,fd00::/8`. Cloudflare straight to the app: list Cloudflare's ranges
+(cloudflare.com/ips) in `TRUST_PROXY`, or put Caddy in front. Cloudflare in front of Caddy or Fly: visitors count by
+Cloudflare's address, coarser but safe.
+
 ## Other Docker hosts (Coolify, Render, Railway, a VPS with Docker)
 
 The app's `Dockerfile` runs anywhere: one instance, a persistent volume mounted at `/data`, port 3000, health check

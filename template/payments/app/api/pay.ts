@@ -3,9 +3,9 @@
 // its provider verified it (verifyWebhook in app/api/_payments.ts); applyWebhook counts each event once.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { desc, eq } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import { db } from '../db/client'
-import { paymentEvents } from '../db/schema'
+import { paymentEvents, payments } from '../db/schema'
 import { clientIp, rateLimit } from './_guard'
 import { recordError } from './_errors'
 import { logError } from './_clean'
@@ -16,22 +16,32 @@ import { applyWebhook, paymentByLink, publicCharge, returnUrl, startPayment } fr
 // owner hears (one problem, cause 'signature') only when the check stops passing for the provider the app uses:
 //  - at once when the provider cannot check at all (no secret in .env);
 //  - 3 refused in an hour from addresses that delivered a verified webhook of it before (the secret changed there);
-//  - 5 refused in an hour, from any address, when not one webhook of it was verified in that hour. A wrong secret refuses
+//  - 5 refused in an hour, from any address, when not one webhook of it was verified in that hour and the refused ones
+//    could be the provider's own: none of its webhooks was ever verified (a wrong secret from the start), or a checkout
+//    of it is open (a pending charge) while its last verified webhook is under QUIET_DAYS old. A wrong secret refuses
 //    every webhook, also after a restart (when no address is known yet); the time of the last verified one is kept in
-//    payment_events, so posts from strangers stay warnings while the provider's webhooks keep passing.
+//    payment_events, so posts from strangers stay warnings while the provider's webhooks keep passing, and in a quiet
+//    shop with no checkout open (a refused webhook would have nothing to confirm).
 const HOUR = 3600_000
+const QUIET_DAYS = 30
 const refusedAt = new Map<string, number[]>()
 const knownRefusedAt = new Map<string, number[]>()
 /** Provider → the addresses its verified webhooks came from (the last 50). */
 const verifiedFrom = new Map<string, string[]>()
 /** Provider → when a webhook of it last passed in this process (ignored events too, which payment_events does not keep). */
 const verifiedAt = new Map<string, number>()
-/** Whether a webhook of this provider passed since `since`: in this process, or as the newest row of payment_events. */
-async function verifiedSince(name: string, since: number) {
-  if ((verifiedAt.get(name) ?? 0) >= since) return true
+/**
+ * Whether refused webhooks of this provider may be its own: none verified in the last hour (in this process, or as the
+ * newest row of payment_events), and either none ever verified, or a checkout of it open since one under QUIET_DAYS old.
+ */
+async function mayBeGenuine(name: string, now: number) {
   try {
     const [last] = await db.select({ at: paymentEvents.createdAt }).from(paymentEvents).where(eq(paymentEvents.provider, name)).orderBy(desc(paymentEvents.id)).limit(1)
-    return !!last && last.at.getTime() >= since
+    const lastAt = Math.max(verifiedAt.get(name) ?? 0, last?.at.getTime() ?? 0)
+    if (!lastAt) return true
+    if (now - lastAt < HOUR || now - lastAt > QUIET_DAYS * 86400_000) return false
+    const [open] = await db.select({ id: payments.id }).from(payments).where(and(eq(payments.provider, name), eq(payments.status, 'pending'))).limit(1)
+    return !!open
   } catch {
     return false
   }
@@ -53,7 +63,7 @@ async function refused(name: string, failure: unknown, ip: string) {
     inUse ||= activeProvider().name === name
   } catch {}
   const noSecret = failure !== null && /not set/.test(String((failure as Error)?.message))
-  const alarm = inUse && (noSecret || known >= 3 || (fromAnyone >= 5 && !(await verifiedSince(name, now - HOUR))))
+  const alarm = inUse && (noSecret || known >= 3 || (fromAnyone >= 5 && (await mayBeGenuine(name, now))))
   if (alarm) {
     knownRefusedAt.delete(name)
     refusedAt.delete(name)

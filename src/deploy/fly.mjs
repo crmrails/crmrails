@@ -209,7 +209,7 @@ function stageSecrets(root, fly, app) {
   if (!env || !env.count) return 'no .env.production here: no secrets on Fly; put API keys in .env.production and ship again'
   const r = fly.run(['secrets', 'import', '--app', app, '--stage'], { input: env.text, timeout: 120_000 })
   if (r.status !== 0) throw new Error(`fly secrets import failed: ${tail(r)}`)
-  return `secrets from .env.production (${env.count} values, not printed)${env.dropped.length ? `; left out ${env.dropped.join(', ')} because the Dockerfile sets those` : ''}`
+  return `secrets from .env.production (${env.count} values, not printed)${env.dropped.length ? `; left out ${env.dropped.join(', ')} because ship and the Dockerfile control those` : ''}`
 }
 
 /** crmrails ship init fly: the app on Fly, its volume, fly.toml, the secrets, the certificate of a custom domain. */

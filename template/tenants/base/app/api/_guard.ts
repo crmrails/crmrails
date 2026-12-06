@@ -49,18 +49,48 @@ export const requireRole = (role: Role) =>
 // `crmrails check` fails when a public file has post/patch/put/delete without rateLimit.
 
 /**
- * Caller's IP. Behind a proxy (Caddy of crmrails ship, nginx, Fly) set TRUST_PROXY=1 (ship and the Dockerfile do): on Fly
- * its Fly-Client-IP, elsewhere the LAST X-Forwarded-For entry, the one the proxy in front of the app added. The entries
- * before it are whatever the caller sent, so they never name the caller here (nor its rate limit).
+ * Caller's IP. On Fly (FLY_APP_NAME set) every request comes through Fly's proxy and Fly-Client-IP names the caller.
+ * Elsewhere X-Forwarded-For is read only when the request came from a proxy the app trusts: with TRUST_PROXY set, one on
+ * this machine (127.0.0.1, ::1: Caddy of crmrails ship, nginx), plus the addresses or ranges TRUST_PROXY lists
+ * (TRUST_PROXY=172.17.0.1 or 10.0.0.0/8,fd00::/8); then its LAST entry, the one that proxy added, names the caller.
+ * Anyone else's headers are ignored (they could pick their own rate limit): the address the request came from counts.
  */
 export function clientIp(c: { req: { header(name: string): string | undefined }; env: unknown }): string {
-  if (process.env.TRUST_PROXY) {
-    const fly = process.env.FLY_APP_NAME ? c.req.header('fly-client-ip')?.trim() : undefined
+  const peer = (c.env as { ip?: string } | undefined)?.ip || 'unknown'
+  if (process.env.FLY_APP_NAME) {
+    const fly = c.req.header('fly-client-ip')?.trim()
     if (fly) return fly
+  }
+  if (process.env.TRUST_PROXY && ['127.0.0.0/8', '::1', ...process.env.TRUST_PROXY.split(',')].some((range) => inRange(peer, range))) {
     const forwarded = c.req.header('x-forwarded-for')?.split(',').pop()?.trim()
     if (forwarded) return forwarded
   }
-  return (c.env as { ip?: string } | undefined)?.ip || 'unknown'
+  return peer
+}
+
+/** An IPv4 or IPv6 address as a number and its width in bits (::ffff:1.2.3.4 as IPv4), or null. */
+function ipBits(text: string): [bigint, number] | null {
+  const ip = text.trim().replace(/^\[(.*)\]$/, '$1')
+  const v4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(ip)
+  if (v4) return v4.slice(1).every((p) => Number(p) < 256) ? [v4.slice(1).reduce((n, p) => (n << 8n) | BigInt(p), 0n), 32] : null
+  const halves = ip.split('::')
+  if (halves.length > 2) return null
+  const [head, tail] = halves.map((h) => (h ? h.split(':') : []))
+  const groups = tail ? (head.length + tail.length < 8 ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : []) : head
+  if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g))) return null
+  return [groups.reduce((n, g) => (n << 16n) | BigInt(parseInt(g, 16)), 0n), 128]
+}
+
+/** Whether address `ip` is `range`: an address, or an address/bits CIDR. */
+function inRange(ip: string, range: string): boolean {
+  const [base, bits = ''] = range.trim().split('/')
+  const a = ipBits(ip)
+  const b = ipBits(base)
+  if (!a || !b || a[1] !== b[1]) return false
+  const len = bits === '' && !range.includes('/') ? b[1] : /^\d+$/.test(bits) ? Number(bits) : -1
+  if (len < 0 || len > b[1]) return false
+  const shift = BigInt(b[1] - len)
+  return a[0] >> shift === b[0] >> shift
 }
 
 const hits = new Map<string, number[]>()

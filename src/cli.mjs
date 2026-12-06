@@ -372,7 +372,7 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of hashed.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
-  // 0.10: the review before release: clientIp takes the proxy's address; the history of a record shows lines per reader.
+  // 0.10: the review before release: clientIp trusts forwarding headers only from a trusted proxy; server.ts listens on HOST; the history of a record shows lines per reader.
   const review = ensureReviewFixes(root)
   if (review.changed.length) {
     console.log(`Changed: fixes of crmrails ${VERSION}: ${review.changed.join('; ')}`)

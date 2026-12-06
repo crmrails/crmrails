@@ -676,11 +676,11 @@ function ensureActivityReader(root, out) {
     out.byHand.push(`app/api/_events.ts: take onlyFor and forReader from a new app's _events.ts, then in app/api/activity.ts answer ${want}: ${why}`)
     return
   }
-  const imp = "import { visibleTo } from './_owned'\n"
+  const imp = ["import { visibleTo } from './_owned'\n", "import { visibleTo } from './_crm'\n"].find((i) => text.includes(i)) // the frozen crm: ./_crm
   const sel = '        summary: activities.summary,\n'
   const rets = ['    return c.json(rows)\n', "    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))\n"]
   const ret = rets.find((r) => text.split(r).length === 2)
-  if (ret && text.split(sel).length === 2 && (text.includes("import { forReader } from './_events'\n") || text.includes(imp))) {
+  if (ret && text.split(sel).length === 2 && (text.includes("import { forReader } from './_events'\n") || imp)) {
     let next = (text.includes(`${sel}        by: activities.userId,\n`) ? text : text.replace(sel, `${sel}        by: activities.userId,\n`)).replace(ret, "    return c.json(rows.map(({ by, ...r }) => ({ ...r, summary: forReader(c.get('user'), r.summary, by) })))\n")
     if (!next.includes("import { forReader } from './_events'\n")) next = next.replace(imp, `${imp}import { forReader } from './_events'\n`)
     writeFileSync(path, next)
@@ -732,6 +732,8 @@ export const ACTIVITY_LINES = [
     "    // The amount only for readers who see what was paid (app/rights.ts hide), whoever recorded it.\n    await logEvent(user, 'invoice', doc.id, 'updated', onlyFor('invoices.paidCents,payments.amountCents', t('Payment recorded: {amount} for {what}', { amount: amount(paid.amountCents, paid.currency), what: doc.number }), t('Payment recorded for {what}', { what: doc.number })))\n",
   ],
 ]
+/** Calls in the form of the earlier builds that the patch of a file must leave none of. */
+const OLD_CALLS = { 'app/api/payments.ts': /\bpaidLine\(\s*user\b/ }
 /** The shorter lines readers who may not see the amount or e-mail read, for the dictionary of an app not in English. */
 const ACTIVITY_TEXTS = ['Invited {name} as {role}', 'Removed {name} from the team', 'Payment recorded for {what}', 'Payment refunded for {what}', 'Price changed on {what}: {line}']
 /** A text of an Activity line that names an e-mail, an amount or a price; on a line without onlyFor, every reader reads it. */
@@ -750,16 +752,21 @@ function ensureActivityLines(root, out) {
     const path = join(root, rel)
     const was = readFileSync(path, 'utf8')
     let text = was
-    if (helper) {
-      for (const [file, old, now] of ACTIVITY_LINES) if (file === rel) text = text.split(old).join(now)
-      if (text !== was) text = withImport(text, 'onlyFor', './_events')
+    // All or nothing in a file: paidLine's new signature only together with every call of it.
+    const lines = ACTIVITY_LINES.filter(([file]) => file === rel)
+    if (helper && lines.every(([, old]) => was.split(old).length === 2)) {
+      for (const [, old, now] of lines) text = text.replace(old, now)
+      if (OLD_CALLS[rel]?.test(text)) text = was
+      else text = withImport(text, 'onlyFor', './_events')
     }
-    if (text !== was) {
+    const named = text === was && (lines.some(([, old]) => was.includes(old)) || OLD_CALLS[rel]?.test(was))
+    if (named) out.byHand.push(`${rel}: the Activity lines were changed by hand; write them as a new app's ${rel} does (onlyFor from './_events'${rel === 'app/api/payments.ts' ? '; paidLine(p, refunded) without the user, and every call of it' : ''})`)
+    else if (text !== was) {
       writeFileSync(path, text)
       out.changed.push(`${rel} (amounts and e-mails in Activity only for readers allowed to see them)`)
       ensureTexts(root, ACTIVITY_TEXTS)
     }
-    if (text.split('\n').some((l) => FULL_LINE.test(l) && !l.includes('onlyFor('))) out.byHand.push(`${rel}: write the Activity line's e-mail or amount as onlyFor(need, full, without) from './_events' (as a new app's ${rel} does), so only readers allowed to see it read it`)
+    if (!named && text.split('\n').some((l) => FULL_LINE.test(l) && !l.includes('onlyFor('))) out.byHand.push(`${rel}: write the Activity line's e-mail or amount as onlyFor(need, full, without) from './_events' (as a new app's ${rel} does), so only readers allowed to see it read it`)
   }
 }
 
@@ -774,29 +781,57 @@ export const OLD_CLIENT_IP = `export function clientIp(c: { req: { header(name: 
   }
   return (c.env as { ip?: string } | undefined)?.ip || 'unknown'
 }`
+/** clientIp as earlier 0.10 builds wrote it: forwarding headers from any caller while TRUST_PROXY is set. */
+export const PROXY_CLIENT_IP = `/**
+ * Caller's IP. Behind a proxy (Caddy of crmrails ship, nginx, Fly) set TRUST_PROXY=1 (ship and the Dockerfile do): on Fly
+ * its Fly-Client-IP, elsewhere the LAST X-Forwarded-For entry, the one the proxy in front of the app added. The entries
+ * before it are whatever the caller sent, so they never name the caller here (nor its rate limit).
+ */
+export function clientIp(c: { req: { header(name: string): string | undefined }; env: unknown }): string {
+  if (process.env.TRUST_PROXY) {
+    const fly = process.env.FLY_APP_NAME ? c.req.header('fly-client-ip')?.trim() : undefined
+    if (fly) return fly
+    const forwarded = c.req.header('x-forwarded-for')?.split(',').pop()?.trim()
+    if (forwarded) return forwarded
+  }
+  return (c.env as { ip?: string } | undefined)?.ip || 'unknown'
+}`
 export const TIMELINE_LINES = [
   ['      .select({ id: activities.id, at: activities.createdAt, action: activities.action, summary: activities.summary, who: users.name })\n', '      .select({ id: activities.id, at: activities.createdAt, action: activities.action, summary: activities.summary, by: activities.userId, who: users.name })\n'],
   ['      ...changes.map((a) => ({ key: `a${a.id}`, kind: a.action, commentId: null, at: a.at, who: a.who, text: a.summary, removable: false })),\n', "      // Parts of a line only some readers may see (an amount, an e-mail: onlyFor in ./_events), as this reader's rights allow.\n      ...changes.map((a) => ({ key: `a${a.id}`, kind: a.action, commentId: null, at: a.at, who: a.who, text: forReader(user, a.summary, a.by), removable: false })),\n"],
 ]
 
 /**
- * Fixes of the review before 0.10 for files as crmrails wrote them: clientIp of app/api/_guard.ts takes the address the
- * proxy in front of the app added (Fly-Client-IP on Fly, else the last X-Forwarded-For entry), not the first one, which
- * the caller writes; the history of a record (crmrails add comments, GET /:id/timeline) shows each Activity line as its
- * reader may read it (forReader). A file changed by hand is named. Returns { changed, byHand }.
+ * Fixes of the review before 0.10 for files as crmrails wrote them: clientIp of app/api/_guard.ts reads forwarding
+ * headers only from a proxy the app trusts (on this machine, or listed in TRUST_PROXY; Fly-Client-IP on Fly) and takes
+ * the entry that proxy added; server.ts listens on HOST when it is set; the history of a record (crmrails add comments,
+ * GET /:id/timeline) shows each Activity line as its reader may read it (forReader). A file changed by hand is named.
+ * Returns { changed, byHand }.
  */
 export function ensureReviewFixes(root) {
   const out = { changed: [], byHand: [] }
   const guard = join(root, 'app', 'api', '_guard.ts')
   if (existsSync(guard)) {
     const text = readFileSync(guard, 'utf8')
-    if (text.includes(OLD_CLIENT_IP)) {
+    const old = [`/** Caller's IP. Behind a proxy (nginx, Cloudflare) set TRUST_PROXY=1 to use X-Forwarded-For. */\n${OLD_CLIENT_IP}`, OLD_CLIENT_IP, PROXY_CLIENT_IP].find((o) => text.split(o).length === 2)
+    if (text.includes('inRange(peer, range)')) {
+      // the fix is in already
+    } else if (old && !/\bfunction (ipBits|inRange)\b/.test(text)) {
       const tpl = readFileSync(join(TEMPLATE_DIR, 'app', 'api', '_guard.ts'), 'utf8')
-      const from = tpl.indexOf('/**\n * Caller\'s IP.')
-      const now = tpl.slice(from, tpl.indexOf('\n}\n', from) + 2)
-      writeFileSync(guard, text.replace(/\/\*\* Caller's IP\.[^\n]*\*\/\n/, '').replace(OLD_CLIENT_IP, now))
-      out.changed.push('app/api/_guard.ts (clientIp: the address the proxy added, not one the caller wrote)')
-    } else if (/x-forwarded-for'\)\?\.split\(','\)\[0\]/.test(text)) out.byHand.push("app/api/_guard.ts: in clientIp take Fly-Client-IP on Fly (FLY_APP_NAME set), else the LAST X-Forwarded-For entry (.split(',').pop()): the first one is whatever the caller sent, so anyone could pick their own rate limit")
+      const from = tpl.indexOf("/**\n * Caller's IP.")
+      const now = tpl.slice(from, tpl.indexOf('\n}\n', tpl.indexOf('\nfunction inRange(', from)) + 2)
+      writeFileSync(guard, text.replace(old, () => now))
+      out.changed.push('app/api/_guard.ts (clientIp: forwarding headers only from a proxy the app trusts)')
+    } else if (/x-forwarded-for/i.test(text)) out.byHand.push("app/api/_guard.ts: take clientIp (with ipBits and inRange) from a new app's _guard.ts: X-Forwarded-For only when the request came from a proxy on this machine or one TRUST_PROXY lists, Fly-Client-IP on Fly; anyone else could pick their own rate limit")
+  }
+  const server = join(root, 'server.ts')
+  const serve = 'const server = Bun.serve({\n  port,\n'
+  if (existsSync(server)) {
+    const text = readFileSync(server, 'utf8')
+    if (!text.includes('process.env.HOST') && text.split(serve).length === 2) {
+      writeFileSync(server, text.replace(serve, `${serve}  // HOST=127.0.0.1 (crmrails ship with a domain): only the proxy on this machine reaches the app; unset: every address\n  ...(process.env.HOST ? { hostname: process.env.HOST } : {}),\n`))
+      out.changed.push('server.ts (listens on HOST when set)')
+    } else if (!text.includes('process.env.HOST')) out.byHand.push('server.ts: pass hostname: process.env.HOST to Bun.serve when it is set (crmrails ship sets HOST=127.0.0.1 with a domain, so only Caddy reaches the app)')
   }
   const api = join(root, 'app', 'api')
   for (const name of existsSync(api) ? readdirSync(api).filter((f) => f.endsWith('.ts')) : []) {

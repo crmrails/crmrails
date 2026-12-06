@@ -3,7 +3,9 @@
 # crmrails ship fly builds it on Fly; crmrails try builds it here when Docker is installed (crmrails help deploy).
 FROM oven/bun:1-slim
 WORKDIR /app
-ENV NODE_ENV=production PORT=3000 DATA_DIR=/data DATABASE_PATH=/data/data.db UPLOADS_DIR=/data/uploads BACKUP_DIR=/data/backups TRUST_PROXY=1
+ENV NODE_ENV=production PORT=3000 DATA_DIR=/data DATABASE_PATH=/data/data.db UPLOADS_DIR=/data/uploads BACKUP_DIR=/data/backups
+# No TRUST_PROXY: under docker run -p every request comes through Docker's gateway, so forwarding headers are not trusted;
+# on Fly the app reads Fly-Client-IP. Behind a proxy of your own, set TRUST_PROXY to its address (crmrails help deploy).
 COPY package.json bun.lock ./
 RUN bun install --production --frozen-lockfile
 COPY . .

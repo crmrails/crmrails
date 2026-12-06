@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdi
 import { createHmac, randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
-import { availableParallelism, tmpdir } from 'node:os'
+import { availableParallelism, networkInterfaces, tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { crc32, deflateRawSync } from 'node:zlib'
 import { join, dirname } from 'node:path'
@@ -1003,6 +1003,19 @@ async function shipSection() {
     init.status === 0 && sh(init).ok && ['releases', 'shared', 'backups', 'bin/svc'].every((p) => existsSync(join(srv, p))) && (PG ? !unit.includes('DATABASE_PATH=') && unit.includes(`EnvironmentFile=-${srv}/shared/database.env`) : unit.includes(`DATABASE_PATH=${srv}/shared/data.db`)) && unit.includes('EnvironmentFile='),
     `ship init local:<dir> creates the folders, bin/svc and the systemd unit${init.status === 0 ? '' : ` (${init.stdout.slice(-300)}${init.stderr.slice(-300)})`}`,
   )
+  // With a domain, Caddy on the server is the only way in: the unit has the app listen on 127.0.0.1 only (HOST), and a
+  // HOST in .env.production cannot undo it. Without a domain the app answers on its port and trusts no forwarding header.
+  {
+    const plan = await import(pathToFileURL(join(ROOT, 'src', 'deploy', 'plan.mjs')).href)
+    const target = { app: 'smoke', dir: '/srv/smoke', port: 3000, keep: 14, db: 'sqlite', local: false }
+    const unitOf = (script) => script.slice(script.indexOf('[Unit]\nDescription=crmrails app'), script.indexOf('CRMRAILS_EOF', script.indexOf('[Unit]\nDescription=crmrails app')))
+    const withDomain = unitOf(plan.setupScript({ ...target, domain: 'crm.example.test' }))
+    const bare = unitOf(plan.setupScript({ ...target, domain: null }))
+    ok(
+      withDomain.includes('Environment=HOST=127.0.0.1\n') && !bare.includes('HOST=') && !unit.includes('HOST=') && plan.RESERVED_ENV.includes('HOST'),
+      `ship init with a domain has the app listen on 127.0.0.1 only, behind Caddy; without one on every address (${JSON.stringify({ withDomain: withDomain.slice(-200), bare: bare.slice(-120) })})`,
+    )
+  }
   try {
     const r1 = sh(scli('ship'))
     const h1 = await health().catch(() => ({}))
@@ -1911,6 +1924,38 @@ async function frozenSection() {
   ok(fcli('add', 'helpdesk', '--frozen').status === 0 && fcli('add', 'shop', '--frozen').status === 0, 'add helpdesk --frozen, add shop --frozen (they bring the old crm and portal)')
   const fc = JSON.parse(fcli('check').stdout)
   ok(fc.ok && fc.probe.seeded.includes('tickets') && fc.probe.seeded.includes('orders') && !fc.probe.seeded.includes('products') && fc.tests.failed === 0 && fc.tests.passed >= 22 && !fc.warnings.some((w) => w.check === 'i18n'), `the frozen packs pass check in Russian (${JSON.stringify({ errors: fc.errors, probe: fc.probe, tests: fc.tests, warnings: fc.warnings.slice(0, 3) })})`)
+  // GET /api/activity of the frozen crm renders each line for its reader, as the activity pack does: a manager reads a line
+  // of their own whose e-mail part needs the team (admins) without the e-mail, and no stored marks.
+  {
+    const adb = join(fapp, 'activity-smoke.db')
+    const script = `const { runMigrations, db } = await import('./app/db/client.ts'); await runMigrations()
+const s = await import('./app/db/schema.ts'); const { hashToken } = await import('./app/api/_signin.ts'); const { onlyFor } = await import('./app/api/_events.ts'); const { api } = await import('./app/api/index.ts')
+const [m] = await db.insert(s.users).values({ email: 'm@example.com', name: 'M', passwordHash: 'x', role: 'manager' }).returning({ id: s.users.id })
+await db.insert(s.sessions).values({ id: hashToken('sid-smoke'), userId: m.id, expiresAt: new Date(Date.now() + 3600e3) })
+await db.insert(s.activities).values({ userId: m.id, entity: 'contacts', entityId: 1, action: 'updated', summary: 'Wrote to ' + onlyFor('users', 'olga@example.com', 'a person') })
+const r = await api.request('/api/activity', { headers: { cookie: 'sid=sid-smoke' } })
+console.log(JSON.stringify(await r.json()))`
+    const res = spawnSync('bun', ['-e', script], { cwd: fapp, encoding: 'utf8', env: { ...process.env, DATABASE_PATH: adb, NODE_ENV: 'test' } })
+    rmSync(adb, { force: true }); rmSync(`${adb}-wal`, { force: true }); rmSync(`${adb}-shm`, { force: true })
+    let rows = null
+    try { rows = JSON.parse(res.stdout.trim().split('\n').pop()) } catch {}
+    ok(Array.isArray(rows) && rows.length === 1 && rows[0].summary === 'Wrote to a person' && !('by' in rows[0]) && !('userId' in rows[0]), `the frozen crm's Activity shows a line as its reader may read it (${res.stdout.trim().slice(-300)} ${res.stderr.trim().slice(-300)})`)
+    // crmrails upgrade does the same to the frozen crm's activity.ts as 0.9 wrote it
+    const { ensureDates } = await import(pathToFileURL(join(ROOT, 'src', 'lib', 'upgrade.mjs')).href)
+    const now = readFileSync(join(ROOT, 'frozen', 'crm', 'files', 'app', 'api', 'activity.ts'), 'utf8')
+    const was = now.replace("import { forReader } from './_events'\n", '').replace('        by: activities.userId,\n', '').replace("    return c.json(rows.map(({ by, ...r }) => ({ ...r, summary: forReader(c.get('user'), r.summary, by) })))\n", '    return c.json(rows)\n')
+    const d = mkdtempSync(join(tmpdir(), 'crmrails-act-'))
+    mkdirSync(join(d, 'app', 'api'), { recursive: true })
+    mkdirSync(join(d, 'app', 'ui'), { recursive: true })
+    writeFileSync(join(d, 'app', 'ui', 'kit.tsx'), readFileSync(join(fapp, 'app', 'ui', 'kit.tsx'), 'utf8'))
+    writeFileSync(join(d, 'app', 'api', '_events.ts'), readFileSync(join(fapp, 'app', 'api', '_events.ts'), 'utf8'))
+    writeFileSync(join(d, 'app', 'api', 'activity.ts'), was)
+    writeFileSync(join(d, 'crmrails.json'), readFileSync(join(fapp, 'crmrails.json'), 'utf8'))
+    const up = ensureDates(d)
+    const after = readFileSync(join(d, 'app', 'api', 'activity.ts'), 'utf8')
+    rmSync(d, { recursive: true, force: true })
+    ok(!was.includes('forReader') && after.includes("summary: forReader(c.get('user'), r.summary, by)") && after.includes('by: activities.userId') && after.includes("import { forReader } from './_events'") && !up.byHand.length, `crmrails upgrade renders the frozen crm's Activity per reader (${JSON.stringify(up)})`)
+  }
   const addCars = fcli('add', 'entity', 'cars', 'make:text!', '--parent', 'contacts', '--title', 'Машины')
   ok(addCars.status === 0 && !existsSync(join(fapp, 'app', 'api', '_activity.ts')) && readFileSync(join(fapp, 'app', 'api', 'cars.ts'), 'utf8').includes("from './_crm'"), `add entity on the frozen crm logs through its _crm.ts (${addCars.stderr.trim()})`)
   const carsCheck = JSON.parse(fcli('check').stdout)
@@ -5223,9 +5268,24 @@ async function paymentsSection() {
     for (let i = 0; i < 12; i++) spoofed.push((await visitor('POST', `/pay/link/${'y'.repeat(32)}`, undefined, { 'x-forwarded-for': `198.51.100.${i}, 203.0.113.99`, 'fly-client-ip': `198.51.100.${i}` })).status)
     const ipOf = spawnSync('bun', ['-e', `import { clientIp } from './app/api/_guard.ts'; const c = (h) => ({ req: { header: (n) => h[n] }, env: { ip: '10.0.0.5' } }); console.log(JSON.stringify([clientIp(c({ 'fly-client-ip': '192.0.2.7', 'x-forwarded-for': '198.51.100.1, 192.0.2.7' })), clientIp(c({ 'x-forwarded-for': '198.51.100.1, 192.0.2.8' }))]))`], { cwd: papp, encoding: 'utf8', env: { ...process.env, TRUST_PROXY: '1', FLY_APP_NAME: 'smoke' } })
     ok(
-      spoofed.slice(0, 10).every((st) => st === 404) && spoofed.slice(10).every((st) => st === 429) && ipOf.stdout.trim().split('\n').pop() === '["192.0.2.7","192.0.2.8"]',
+      spoofed.slice(0, 10).every((st) => st === 404) && spoofed.slice(10).every((st) => st === 429) && ipOf.stdout.trim().split('\n').pop() === '["192.0.2.7","10.0.0.5"]',
       `a caller who writes other addresses before the proxy's in X-Forwarded-For (or a Fly-Client-IP off Fly) keeps one address and one rate limit; on Fly, Fly-Client-IP names the caller (${spoofed.join(',')}; ${ipOf.stdout.trim().slice(-200)} ${ipOf.stderr.trim().slice(-200)})`,
     )
+    // Forwarding headers only from a proxy the app trusts: one on this machine (TRUST_PROXY=1), or an address or range
+    // TRUST_PROXY lists. A caller that reaches the app directly (crmrails ship without a domain, docker run -p) keeps its
+    // own address whatever X-Forwarded-For it writes.
+    const peers = spawnSync('bun', ['-e', `import { clientIp } from './app/api/_guard.ts'; const c = (ip, xff) => clientIp({ req: { header: (n) => (n === 'x-forwarded-for' ? xff : undefined) }, env: { ip } }); const out = [c('203.0.113.9', '198.51.100.1'), c('203.0.113.9', '198.51.100.2, 198.51.100.3'), c('172.17.0.1', '198.51.100.4'), c('127.0.0.1', '1.2.3.4, 198.51.100.5'), c('::1', '198.51.100.6'), c('::ffff:127.0.0.1', '198.51.100.7')]; process.env.TRUST_PROXY = '10.0.0.0/8,2400:cb00::/32'; out.push(c('10.1.2.3', '198.51.100.8'), c('2400:cb00:2::1', '198.51.100.9'), c('11.1.2.3', '198.51.100.10'), c('127.0.0.1', '198.51.100.11')); process.env.TRUST_PROXY = ''; out.push(c('127.0.0.1', '198.51.100.12')); console.log(JSON.stringify(out))`], { cwd: papp, encoding: 'utf8', env: { ...process.env, TRUST_PROXY: '1', FLY_APP_NAME: '' } })
+    ok(
+      peers.stdout.trim().split('\n').pop() === JSON.stringify(['203.0.113.9', '203.0.113.9', '172.17.0.1', '198.51.100.5', '198.51.100.6', '198.51.100.7', '198.51.100.8', '198.51.100.9', '11.1.2.3', '198.51.100.11', '127.0.0.1']),
+      `X-Forwarded-For names the caller only when the request came from this machine or an address TRUST_PROXY lists; a direct caller and Docker's gateway keep their own address (${peers.stdout.trim().slice(-400)} ${peers.stderr.trim().slice(-300)})`,
+    )
+    // The same through the running app, from an address of this computer that is not loopback (when it has one).
+    const lan = Object.values(networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal)?.address
+    if (lan) {
+      const direct = []
+      for (let i = 0; i < 12; i++) direct.push(await fetch(`http://${lan}:${PPORT}/api/pay/link/${'z'.repeat(32)}`, { method: 'POST', headers: { 'x-forwarded-for': `198.51.100.${40 + i}` } }).then((r) => r.status, (e) => String(e.message)))
+      ok(direct.slice(0, 10).every((st) => st === 404) && direct.slice(10).every((st) => st === 429), `a direct caller (${lan}, not loopback) with a new X-Forwarded-For on every request keeps one rate limit with TRUST_PROXY=1 (${direct.join(',')})`)
+    } else console.log('  (skipped: this computer has no address but loopback, so no direct caller to try)')
 
     // Bank transfer: staff mark it paid by hand, and refunded.
     const inv2 = (await m('POST', '/invoices', { title: 'Costumes', amountCents: 4000 })).body
@@ -5350,6 +5410,34 @@ async function paymentsSection() {
   } finally {
     await stopServer()
     stripeApi.close()
+  }
+
+  // A quiet shop: the provider's webhooks passed two days ago, none since, no checkout open. Junk posts to the webhook stay
+  // warnings, however many come in an hour; once a checkout of the provider is open, refused webhooks may be its own, and
+  // five in an hour reach the owner.
+  sqlite(payDb, "(db) => { db.run('DELETE FROM errors'); db.run('DELETE FROM mail_outbox'); db.run(\"UPDATE payments SET status = 'failed' WHERE status = 'pending'\"); db.run('UPDATE payment_events SET created_at = unixepoch() - 2 * 86400'); return true }")
+  await startServer(payEnv, { cwd: papp, port: PPORT })
+  try {
+    const junk = async (n, from) => {
+      const out = []
+      for (let i = 0; i < n; i++) out.push((await fetchAgain(`http://localhost:${PPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': from }, body: JSON.stringify({ id: `evt_junk_${from}_${i}`, type: 'checkout.session.completed', data: { object: {} } }) })).status)
+      return out
+    }
+    const quiet = await junk(8, '203.0.113.88')
+    await settle(() => (signatureRows()[0]?.count ?? 0) >= 8 || signatureRows().some((r) => r.level === 'error'))
+    await new Promise((r) => setTimeout(r, 300))
+    const quietSeen = { rows: signatureRows(), mail: signatureMail() }
+    ok(
+      quiet.every((st) => st === 400) && quietSeen.rows.length === 1 && quietSeen.rows[0].level === 'warning' && quietSeen.rows[0].count === 8 && quietSeen.mail.length === 0,
+      `a quiet shop (its last verified webhook two days ago, no checkout open) keeps 8 junk webhooks in an hour as warnings; the owner gets no message (${JSON.stringify(quietSeen)})`,
+    )
+    sqlite(payDb, "(db) => { db.run(\"UPDATE payments SET status = 'pending' WHERE id = (SELECT max(id) FROM payments WHERE provider = 'stripe')\"); return true }")
+    const open = await junk(5, '203.0.113.89')
+    await settle(() => signatureRows().some((r) => r.level === 'error'))
+    const openSeen = signatureRows()
+    ok(open.every((st) => st === 400) && openSeen.some((r) => r.level === 'error' && r.cause === 'signature'), `with a checkout of the provider open, refused webhooks in an hour reach the owner (${JSON.stringify(openSeen)})`)
+  } finally {
+    await stopServer()
   }
 }
 
@@ -6328,6 +6416,11 @@ process.exit(0)`
   )
   // A long message costs no more than a short one: only its first 4000 characters go through the patterns (500 are kept);
   // a quoted value of a failed query that the cut leaves open goes whole.
+  // The 4000-character cut splits an e-mail, or leaves a Key (columns)=(values) open: neither half is printed.
+  const cutRun = spawnSync('bun', ['-e', `import { cleanMessage } from './app/api/_clean.ts'; const head = 'Key (n)=(' + 'z'.repeat(3970) + ') '; const s1 = head + 'w'.repeat(4000 - head.length - 12) + ' olga.petrova@example.com more'; const s2 = 'Key (a)=(' + 'q'.repeat(3000) + ') then Key (name)=(' + 'Ivan Petrov '.repeat(100) + ')'; console.log(JSON.stringify([s1, s2].map(cleanMessage)))`], { cwd: P.dir, encoding: 'utf8' })
+  let cutOut = null
+  try { cutOut = JSON.parse(cutRun.stdout.trim().split('\n').pop()) } catch {}
+  ok(Array.isArray(cutOut) && !cutOut[0].includes('olga') && !cutOut[1].includes('Ivan') && cutOut[1].startsWith('Key (a)=(<value>)'), `cleanMessage drops the word and the Key (…)=(… its 4000-character cut left half (${JSON.stringify(cutOut ?? cutRun.stderr.slice(-300)).slice(0, 300)})`)
   const longRun = spawnSync('bun', ['-e', `import { cleanMessage } from './app/api/_clean.ts'; const t = performance.now(); const out = [cleanMessage('a'.repeat(100000)), cleanMessage("Failed query: insert into notes values ('" + 'q'.repeat(5000) + " the note')\\nparams: 1")]; console.log(JSON.stringify({ ms: Math.round(performance.now() - t), out }))`], { cwd: P.dir, encoding: 'utf8', timeout: 60000 })
   const longOut = (() => {
     try {
@@ -8219,12 +8312,16 @@ async function everydaySection() {
     let text = (linesNow[rel] = readFileSync(x.file(rel), 'utf8'))
     for (const [file, was, now] of ACTIVITY_LINES) if (file === rel) text = text.split(now).join(was)
     for (const [was, now] of rel === 'app/api/clients.ts' ? TIMELINE_LINES : []) text = text.split(now).join(was)
-    if (rel === 'app/api/_guard.ts') text = text.replace(text.slice(text.indexOf("/**\n * Caller's IP."), text.indexOf('\n}\n', text.indexOf("/**\n * Caller's IP.")) + 2), `/** Caller's IP. Behind a proxy (nginx, Cloudflare) set TRUST_PROXY=1 to use X-Forwarded-For. */\n${OLD_CLIENT_IP}`)
+    if (rel === 'app/api/_guard.ts') text = text.replace(text.slice(text.indexOf("/**\n * Caller's IP."), text.indexOf('\n}\n', text.indexOf('\nfunction inRange(')) + 2), `/** Caller's IP. Behind a proxy (nginx, Cloudflare) set TRUST_PROXY=1 to use X-Forwarded-For. */\n${OLD_CLIENT_IP}`)
     writeFileSync(x.file(rel), text.replace(/^(import \{[^}\n]*), onlyFor( \} from '\.\/_events')$/m, '$1$2').replace(/^(import \{[^}\n]*), forReader( \} from '\.\/_events')$/m, '$1$2').replace("import { forReader } from './_events'\n", ''))
   }
   const oldLines = ['app/api/users.ts', 'app/api/invoices.ts'].map((rel) => readFileSync(x.file(rel), 'utf8')).join('\n')
   const oldTimeline = readFileSync(x.file('app/api/clients.ts'), 'utf8')
   const oldGuard = readFileSync(x.file('app/api/_guard.ts'), 'utf8')
+  // server.ts as crmrails wrote it before it read HOST
+  const serverNow = readFileSync(x.file('server.ts'), 'utf8')
+  writeFileSync(x.file('server.ts'), serverNow.replace(/  \/\/ HOST=127\.0\.0\.1[^\n]*\n  \.\.\.\(process\.env\.HOST[^\n]*\n/, ''))
+  const oldServer = readFileSync(x.file('server.ts'), 'utf8')
   const old = readFileSync(kitPath, 'utf8')
   const up = run('upgrade')
   const green = x.checkOf()
@@ -8236,10 +8333,52 @@ async function everydaySection() {
     `crmrails upgrade gives an app made before these days and times in APP_TZ, the date input, the reload after an action, Activity lines for their reader (${up.stdout.split('\n').filter((l) => l.includes('days and times') || l.includes('by hand')).join(' | ')}) ${x.brief(green)}`,
   )
   ok(
-    commented.status === 0 && /\(\{email\}\) as \{role\}', \{ name: data\.name, email: data\.email, role: t\(data\.role\) \}\)\)/.test(oldLines) && !oldLines.includes('onlyFor(') && !oldTimeline.includes('forReader') && oldGuard.includes(".split(',')[0]") &&
+    commented.status === 0 && /\(\{email\}\) as \{role\}', \{ name: data\.name, email: data\.email, role: t\(data\.role\) \}\)\)/.test(oldLines) && !oldLines.includes('onlyFor(') && !oldTimeline.includes('forReader') && oldGuard.includes(".split(',')[0]") && !oldGuard.includes('inRange') && !oldServer.includes('process.env.HOST') && readFileSync(x.file('server.ts'), 'utf8') === serverNow &&
       linesAfter.length === 0 && linesNow['app/api/clients.ts']?.includes('text: forReader(user, a.summary, a.by)') && up.stdout.includes('app/api/_events.ts (onlyFor, forReader)') && !up.stdout.includes('by hand'),
     `crmrails upgrade gives an earlier 0.10 build onlyFor and forReader in _events.ts, the team's and invoices' Activity lines with the e-mail and amounts only for readers allowed them, the history of a record per reader, clientIp from the proxy's entry (${commented.stderr.trim().slice(-200)} still old: ${linesAfter.join(', ')}; ${up.stdout.split('\n').filter((l) => /Activity|clientIp|history|_events|by hand/.test(l)).join(' | ').slice(0, 900)})`,
   )
+  // clientIp as the earlier 0.10 builds wrote it (forwarding headers from any caller while TRUST_PROXY is set) is replaced;
+  // one changed by hand is named, not touched.
+  {
+    const { ensureReviewFixes, PROXY_CLIENT_IP } = await import(pathToFileURL(join(ROOT, 'src', 'lib', 'upgrade.mjs')).href)
+    const guardNow = readFileSync(x.file('app/api/_guard.ts'), 'utf8')
+    const block = guardNow.slice(guardNow.indexOf("/**\n * Caller's IP."), guardNow.indexOf('\n}\n', guardNow.indexOf('\nfunction inRange(')) + 2)
+    const dirs = [mkdtempSync(join(tmpdir(), 'crmrails-ip-')), mkdtempSync(join(tmpdir(), 'crmrails-ip-'))]
+    const guards = [guardNow.replace(block, PROXY_CLIENT_IP), guardNow.replace(block, PROXY_CLIENT_IP.replace("?.split(',').pop()?.trim()", "?.split(',').at(-1)?.trim()"))]
+    dirs.forEach((d, i) => { mkdirSync(join(d, 'app', 'api'), { recursive: true }); writeFileSync(join(d, 'app', 'api', '_guard.ts'), guards[i]) })
+    const fixed = dirs.map((d) => ensureReviewFixes(d))
+    const after = dirs.map((d) => readFileSync(join(d, 'app', 'api', '_guard.ts'), 'utf8'))
+    dirs.forEach((d) => rmSync(d, { recursive: true, force: true }))
+    ok(
+      after[0] === guardNow && fixed[0].changed.some((l) => l.includes('clientIp')) && after[1] === guards[1] && fixed[1].byHand.some((l) => l.includes('clientIp')),
+      `crmrails upgrade gives an earlier 0.10 clientIp the check of who forwarded the request; a hand-edited one is named (${JSON.stringify(fixed)})`,
+    )
+  }
+  // payments.ts of an earlier 0.10 build whose paidLine was changed by hand: its calls are not moved to the new signature
+  // either (that would call paidLine(done) against paidLine(user, p)); the file is named instead. As written, all of it moves.
+  {
+    const { ensureDates, ACTIVITY_LINES } = await import(pathToFileURL(join(ROOT, 'src', 'lib', 'upgrade.mjs')).href)
+    let paymentsOld = readFileSync(join(ROOT, 'template', 'payments', 'app', 'api', 'payments.ts'), 'utf8')
+    for (const [file, was, now] of ACTIVITY_LINES) if (file === 'app/api/payments.ts') paymentsOld = paymentsOld.split(now).join(was)
+    const handEdited = paymentsOld.replace('  const what = paidWhat(p)\n  if (rightOf(user.role', '  const what = paidWhat(p).trim()\n  if (rightOf(user.role')
+    const dirs = [paymentsOld, handEdited].map((text) => {
+      const d = mkdtempSync(join(tmpdir(), 'crmrails-lines-'))
+      mkdirSync(join(d, 'app', 'api'), { recursive: true })
+      mkdirSync(join(d, 'app', 'ui'), { recursive: true })
+      writeFileSync(join(d, 'app', 'ui', 'kit.tsx'), readFileSync(join(ROOT, 'template', 'base', 'app', 'ui', 'kit.tsx'), 'utf8'))
+      writeFileSync(join(d, 'app', 'api', '_events.ts'), readFileSync(join(ROOT, 'template', 'base', 'app', 'api', '_events.ts'), 'utf8'))
+      writeFileSync(join(d, 'app', 'api', 'payments.ts'), text)
+      writeFileSync(join(d, 'crmrails.json'), readFileSync(x.file('crmrails.json'), 'utf8'))
+      return d
+    })
+    const res = dirs.map((d) => ensureDates(d))
+    const after = dirs.map((d) => readFileSync(join(d, 'app', 'api', 'payments.ts'), 'utf8'))
+    dirs.forEach((d) => rmSync(d, { recursive: true, force: true }))
+    ok(
+      paymentsOld.includes('paidLine(user, done))') && handEdited !== paymentsOld && !after[0].includes('paidLine(user') && after[0].includes('paidLine(done))') && after[1] === handEdited && res[1].byHand.some((l) => l.startsWith('app/api/payments.ts')) && !res[1].changed.some((l) => l.startsWith('app/api/payments.ts')),
+      `crmrails upgrade moves paidLine and its calls together or not at all: a paidLine changed by hand keeps its calls and is named (${JSON.stringify(res.map((r) => [r.changed, r.byHand]))})`,
+    )
+  }
 }
 
 // ---- --jobs N: the sections split over N worker processes ----
