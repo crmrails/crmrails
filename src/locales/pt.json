@@ -701,5 +701,9 @@
  "Even with your password, nobody can sign in without the code from your phone.": "Mesmo com sua senha, ninguém entra sem o código do seu celular.",
  "How paid": "Forma de pagamento",
  "by hand": "manualmente",
- "New {thing}": "Adicionar: {thing}"
+ "New {thing}": "Adicionar: {thing}",
+ "Invited {name} as {role}": "Convite enviado para {name} como {role}",
+ "Removed {name} from the team": "{name} foi removido da equipe",
+ "only an admin changes roles": "só um administrador muda as funções",
+ "only an admin removes people": "só um administrador remove pessoas"
 }

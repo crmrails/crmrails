@@ -152,11 +152,13 @@ Usage:
   crmrails snapshot | undo [--code] [--force]
                                      save / restore code and the local database together (every generator takes a
                                      snapshot first); undo refuses when data entered since would be lost, unless --force
-  crmrails changes [--since <snapshot|last|first|git ref>] [--lang ru] [--json]
+  crmrails changes [--since <snapshot|last|first|git ref>] [--trust-ref] [--lang ru] [--json]
                                      every change since the app was created, newest first (--since last: since the last
                                      snapshot), in plain words for the person: who may now see or change what, money,
                                      messages, public pages, deleted data (crmrails help changes);
-                                     --since a git ref runs that version's app/rights.ts and schema (without .env)
+                                     --since a git commit runs that version's app/rights.ts and schema as code, with
+                                     this user's file access: only commits in the history of HEAD; another branch's
+                                     only with --trust-ref, from an empty temporary folder
   crmrails status [--json]           the app as crmrails knows it: tables, rights, public pages, jobs, payments,
                                      settings with keys (names only), deploy targets
   crmrails ship fly [--app name] [--region ams] [--domain d] [--memory 512mb]
@@ -267,7 +269,7 @@ const commands = {
   db: () => (optionValue('--to') ? moveToPostgres({ to: optionValue('--to'), url: optionValue('--url') }) : db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') })),
   snapshot: () => snapshot(),
   undo: () => undo({ code: flags.has('--code'), force: flags.has('--force'), check: flags.has('--check'), expect: optionValue('--expect'), json: flags.has('--json') }),
-  changes: () => changes({ since: optionValue('--since'), lang: optionValue('--lang'), json: flags.has('--json') }),
+  changes: () => changes({ since: optionValue('--since'), lang: optionValue('--lang'), json: flags.has('--json'), trustRef: flags.has('--trust-ref') }),
   status: () => status({ json: flags.has('--json') }),
   ship: () => ship(rest),
   logs: () => logs(rest),

@@ -1,8 +1,10 @@
 // What `crmrails status` and `crmrails changes` need from an app's code that only running it can tell: app/rights.ts
 // (RIGHTS, ACCOUNT_RIGHTS, ADMIN_ONLY, OWNER_STAYS, GLOBAL_UNIQUE) and the tables of app/db/schema.ts (columns, types,
-// links). Run as: bun <crmrails>/src/status/read.ts <dir>... with cwd = the app root; each dir is the app itself, a snapshot
-// in .crmrails/snapshots/<id> or a git ref unpacked under .crmrails/tmp (both inside the app, so drizzle-orm resolves to
-// the app's node_modules). Nothing is opened but these two files: no database, no app/api code, no .env.
+// links). Run as: bun <crmrails>/src/status/read.ts <dir>... with cwd = the app root (or, for a git commit the person
+// trusted with --trust-ref, an empty temporary folder that links to the app's node_modules); each dir is the app itself, a
+// snapshot in .crmrails/snapshots/<id> or a git commit unpacked under .crmrails/tmp (one in the history of HEAD) or in that
+// temporary folder. Importing runs the two files with this user's file access: crmrails itself opens nothing else (no
+// database, no app/api code, no .env), but the files can, so src/lib/model.mjs only runs code that is the app's own.
 // Prints one JSON array, one entry per dir: { rights, tables } or { error }.
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'

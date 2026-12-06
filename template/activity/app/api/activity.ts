@@ -1,4 +1,5 @@
-// The activity log. Managers see their own actions, admins everyone's.
+// The activity log. Managers see their own actions, admins everyone's. Parts of a line some people may not read (an
+// amount, an e-mail: onlyFor in ./_events) are shown as the reader's rights allow, not the rights of whoever did it.
 // ?entity=deal&entityId=5 — the history of one record (record pages).
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -8,6 +9,7 @@ import { activities, users } from '../db/schema'
 import { requireUser, type Env } from './_guard'
 import { query } from './_validate'
 import { visibleTo } from './_owned'
+import { forReader } from './_events'
 
 export const activityRoutes = new Hono<Env>()
   .use('*', requireUser)
@@ -34,5 +36,5 @@ export const activityRoutes = new Hono<Env>()
       )
       .orderBy(desc(activities.id))
       .limit(200)
-    return c.json(rows)
+    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))
   })

@@ -346,5 +346,9 @@ export default {
   'New {thing}': 'Добавить: {thing}',
   'Phone code at sign-in': 'Код с телефона при входе',
   'Even with your password, nobody can sign in without the code from your phone.': 'Даже зная ваш пароль, никто не войдёт без кода с вашего телефона.',
+  'Invited {name} as {role}': 'Отправлено приглашение: {name}, роль: {role}',
+  'Removed {name} from the team': 'Из команды удалён сотрудник {name}',
+  'only an admin changes roles': 'роли меняет только администратор',
+  'only an admin removes people': 'удалять сотрудников может только администратор',
   // crmrails:locales
 } satisfies Record<string, string>

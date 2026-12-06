@@ -12,7 +12,7 @@ import { body, query } from './_validate'
 import { notFound, visibleTo } from './_owned'
 import { allow, can, handsOver, hiddenFields, rightOf, strip } from './_rights'
 import { logActivity } from './_activity'
-import { amount, logEvent } from './_events'
+import { amount, logEvent, onlyFor } from './_events'
 import { t } from '../i18n'
 import {
   addLine,
@@ -189,8 +189,8 @@ export const invoiceRoutes = new Hono<Env>()
     const line = await changeLine(doc, Number(c.req.param('lineId')), data)
     if (before && line.unitCents !== before.unitCents) {
       const what = doc.number || t('draft')
-      const shown = !hiddenOf(c.get('user')).line.includes('unitCents')
-      await logEvent(c.get('user'), 'invoice', doc.id, 'updated', shown ? t('Price changed on {what}: {line}, {from} → {to}', { what, line: line.description, from: amount(before.unitCents), to: amount(line.unitCents) }) : t('Price changed on {what}: {line}', { what, line: line.description }))
+      // The prices only for readers app/rights.ts lets see them (onlyFor in ./_events), whoever changed them.
+      await logEvent(c.get('user'), 'invoice', doc.id, 'updated', onlyFor('invoiceLines.unitCents', t('Price changed on {what}: {line}, {from} → {to}', { what, line: line.description, from: amount(before.unitCents), to: amount(line.unitCents) }), t('Price changed on {what}: {line}', { what, line: line.description })))
     }
     return c.json(line)
   })
@@ -226,9 +226,8 @@ export const invoiceRoutes = new Hono<Env>()
     const user = c.get('user')
     const doc = await docFor(user, Number(c.req.param('id')))
     const paid = await recordPayment(doc, c.req.valid('json').amountCents, user.id)
-    // The amount only for a role that sees what was paid (app/rights.ts hide).
-    const shown = !hiddenOf(user).doc.includes('paidCents') && !rightOf(user.role, 'payments')?.hide?.includes('amountCents')
-    await logEvent(user, 'invoice', doc.id, 'updated', shown ? t('Payment recorded: {amount} for {what}', { amount: amount(paid.amountCents, paid.currency), what: doc.number }) : t('Payment recorded for {what}', { what: doc.number }))
+    // The amount only for readers who see what was paid (app/rights.ts hide), whoever recorded it.
+    await logEvent(user, 'invoice', doc.id, 'updated', onlyFor('invoices.paidCents,payments.amountCents', t('Payment recorded: {amount} for {what}', { amount: amount(paid.amountCents, paid.currency), what: doc.number }), t('Payment recorded for {what}', { what: doc.number })))
     return c.json(paid)
   })
   // A secret link anyone can pay what is owed by (a new one replaces the old).
