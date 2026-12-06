@@ -592,6 +592,7 @@ export async function check({ pretty = false } = {}) {
       if (p.signin?.length) parts.push(`sign-in misuse tried on ${p.signin.join(', ')}`)
       if (p.hooks?.length) parts.push(`webhooks ${p.hooks.join(', ')}: secret, rate limit and answer checked`)
       if (p.payments?.length) parts.push(`payments of ${p.payments.join(', ')}: amount from the row, signatures, repeated webhooks and the return page checked`)
+      if (p.adminOnly?.length) parts.push(`${p.adminOnly.join(', ')} kept to admins (ADMIN_ONLY): a planted row was read and written on the routes as other roles, accounts and visitors (with organizations, also another organization's admin) and none of them saw or changed it`)
       if (p.notifications?.length) parts.push(`notifications: the outbox kept to admins${p.notifications.includes('telegram') ? ', the Telegram webhook secret and connect codes' : ''}${p.notifications.includes('sms') ? ', the SMS limits' : ''} checked; nobody messages people of rows they may not see`)
       console.log(`  probe: ${parts.join('; ')}`)
     }

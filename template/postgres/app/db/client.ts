@@ -22,6 +22,33 @@ const url = process.env.DATABASE_URL ?? 'pglite:./data.pglite'
 const lite = url.startsWith('pglite:') ? new PGlite(url === 'pglite:memory' ? undefined : url.slice('pglite:'.length)) : null
 const pool = lite ? null : new pg.Pool({ connectionString: url })
 
+/** Slow queries: app/api/_errors.ts sets onSlow (a warning in the error log); SLOW_QUERY_MS, default 500. */
+export const queryWatch: { slowMs: number; onSlow?: (query: string, ms: number) => void } = { slowMs: Number(process.env.SLOW_QUERY_MS) || 500 }
+
+/** A query function that reports a slow query to queryWatch (promise and callback forms of node-postgres and PGlite). */
+function timed<F extends (...args: never[]) => unknown>(fn: F): F {
+  const run = fn as unknown as (...args: unknown[]) => unknown
+  return function (this: unknown, ...args: unknown[]) {
+    const started = performance.now()
+    const first = args[0] as string | { text?: string } | undefined
+    const text = typeof first === 'string' ? first : (first?.text ?? '')
+    const done = () => {
+      const ms = performance.now() - started
+      if (ms > queryWatch.slowMs) queryWatch.onSlow?.(text, ms)
+    }
+    const last = args.at(-1)
+    if (typeof last === 'function') return run.call(this, ...args.slice(0, -1), (...r: unknown[]) => (done(), last(...r)))
+    const out = run.apply(this, args)
+    if (out instanceof Promise) out.then(done, () => {})
+    return out
+  } as unknown as F
+}
+// Every connection of the pool (transactions included); PGlite: queries outside transactions.
+pool?.on('connect', (client) => {
+  client.query = timed(client.query)
+})
+if (lite) lite.query = timed(lite.query)
+
 const real: NodePgDatabase<typeof schema> = lite ? (drizzlePglite(lite, { schema }) as unknown as NodePgDatabase<typeof schema>) : drizzle(pool!, { schema })
 
 /** The transaction a piece of code runs in, while it is open. */
@@ -71,6 +98,9 @@ real.transaction = (async (fn, config) => {
     if (open === mine) open = null
   }
 }) as typeof real.transaction
+
+/** Runs fn outside any open transaction: its queries wait for the transaction and stay when it rolls back (the error log). */
+export const outsideTransaction = <T>(fn: () => T): T => current.exit(fn)
 
 const causeOf = (e: unknown) => {
   let x = e as { cause?: unknown; code?: string; table?: string; detail?: string } | undefined

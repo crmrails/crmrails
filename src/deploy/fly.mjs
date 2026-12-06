@@ -14,7 +14,7 @@ import { loadConfig, saveConfig } from '../lib/project.mjs'
 import { dialectOf } from '../lib/dialect.mjs'
 import { runCheck } from '../commands/check.mjs'
 import { takeSnapshot } from '../commands/snapshot.mjs'
-import { RELEASE_ID, appName, log, postgresProblem, print, productionEnv, readHistory, releaseId, writeHistory } from './common.mjs'
+import { RELEASE_ID, appName, errorsReport, log, newProblems, ownerNotice, readLive, postgresProblem, print, problemSummary, problemsWarning, productionEnv, readHistory, releaseId, writeHistory } from './common.mjs'
 
 const INSTALL = 'flyctl is not installed. The person installs it once: on a Mac `brew install flyctl`, on Linux or WSL `curl -L https://fly.io/install.sh | sh` (https://fly.io/docs/flyctl/install/), then runs this again'
 const SIGN_IN = 'not signed in to Fly.io. The person runs `fly auth login` in a terminal: a browser opens, they sign in or sign up there (Fly may ask for a payment card). Then run this again. Never ask for their password or a token in chat'
@@ -66,6 +66,63 @@ function machineHealth(fly, app) {
   return r.status === 0 ? lastJson(r.stdout) : null
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const stateOf = (m) => m.state ?? m.State
+
+/**
+ * After a deploy of an earlier image (a rollback, a restore) Fly can leave the machine stopped: the failed deploy still
+ * held it when the new one went out. Every machine that is not started is started, then this waits (up to timeoutMs)
+ * until all run. Returns { started: how many it started, running, state: the states it saw last }.
+ */
+function startMachines(fly, app, timeoutMs = 60_000) {
+  const list = () => parseJson(fly.run(['machine', 'list', '--app', app, '--json'], { timeout: 60_000 }).stdout, null)
+  let machines = list() ?? []
+  const stopped = machines.filter((m) => stateOf(m) !== 'started')
+  for (const m of stopped) fly.run(['machine', 'start', m.id ?? m.ID, '--app', app], { timeout: 120_000 })
+  const until = Date.now() + timeoutMs
+  while (stopped.length && machines.some((m) => stateOf(m) !== 'started') && Date.now() < until) {
+    pause(2000)
+    machines = list() ?? machines
+  }
+  return { started: stopped.length, running: machines.length > 0 && machines.every((m) => stateOf(m) === 'started'), state: [...new Set(machines.map(stateOf))].join(', ') || 'none' }
+}
+
+/** The machine's report once `release` passes verify, asked again for up to `seconds` (a machine that has just started). */
+function healthyWithin(fly, app, release, seconds = 60) {
+  const until = Date.now() + seconds * 1000
+  for (;;) {
+    const m = machineHealth(fly, app)
+    const h = verify(m, release)
+    if (h.ok || Date.now() >= until) return { m, h }
+    pause(3000)
+  }
+}
+
+/**
+ * The deploy of an earlier image has returned 0: start the machine if Fly left it stopped, then wait for `release` to
+ * pass the checks. Returns { m, h, note } where h says what is really the case.
+ */
+function settleOn(fly, app, release) {
+  const up = startMachines(fly, app)
+  const { m, h } = healthyWithin(fly, app, release)
+  if (!h.ok && !up.running) return { m, h: { ok: false, error: `the machine is ${up.state}, not started, after the deploy of ${release}${up.started ? `; fly machine start did not start it within a minute` : ''} (fly status --app ${app})` } }
+  return { m, h, note: up.started ? `Fly left the machine stopped after the deploy of ${release}; crmrails started it (fly machine start)` : null }
+}
+
+/** The machine's error log (deploy/errors.ts with args), or { ok: false, error }. */
+function machineErrors(fly, app, args) {
+  const r = fly.run(['ssh', 'console', '--app', app, '--command', IN_MACHINE(['errors.ts', ...args].join(' '))], { timeout: 120_000 })
+  return errorsReport(r.stdout, r.status === 0 ? 'no answer from deploy/errors.ts' : `could not read the error log: ${tail(r)}`)
+}
+
+/** crmrails logs --target <a Fly target>. */
+export function errorsFly(root, t, args) {
+  const fly = flyctl()
+  const problem = signedIn(fly)
+  if (problem) return { ok: false, error: problem }
+  return machineErrors(fly, t.app, args)
+}
+
 /** The same rules as on a server: this release answers, every migration of the build applied, GET / serves the page. */
 function verify(m, id) {
   if (!m) return { ok: false, error: 'could not reach the machine with fly ssh console to check it' }
@@ -91,7 +148,20 @@ function publicUrl(t, st) {
   return `${/^(127\.0\.0\.1|localhost)(:|$)/.test(host) ? 'http' : 'https'}://${host}`
 }
 
-function flyToml(t) {
+/** The memory a Fly machine of shared-cpu-1x may have (ship fly --memory); fly.toml says 512mb unless told. */
+export const FLY_MEMORY = ['256mb', '512mb', '1gb', '2gb']
+
+/** ship fly --memory on an app that has fly.toml: its [[vm]] memory line set; returns what was done, in words. */
+export function flyMemory(root, memory, { dry = false } = {}) {
+  const path = join(root, 'fly.toml')
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const line = /^(\s*memory\s*=\s*)["'][^"'\n]*["']/m
+  if (!line.test(text)) return `fly.toml has no memory line: put memory = "${memory}" under [[vm]] by hand, then ship`
+  if (!dry) writeFileSync(path, text.replace(line, `$1"${memory}"`))
+  return `machine memory ${memory} (fly.toml, [[vm]]); it applies with this deploy`
+}
+
+function flyToml(t, memory = '512mb') {
   return `# Fly.io settings of this app, written by crmrails ship fly (crmrails help deploy). One machine: the reminders and jobs
 # run inside the app's process, and the SQLite file, the uploads and the backups live on the volume at /data.
 app = "${t.app}"
@@ -105,7 +175,7 @@ primary_region = "${t.region}"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "512mb"
+  memory = "${memory}"
 
 [[mounts]]
   source = "data"
@@ -168,12 +238,12 @@ export function initFly(root, o) {
 
   const tomlPath = join(root, 'fly.toml')
   if (!existsSync(tomlPath)) {
-    if (!fly.dry) writeFileSync(tomlPath, flyToml(t))
-    steps.push(`fly.toml (region ${t.region}, volume data at /data, health check /api/health, one machine always on)`)
+    if (!fly.dry) writeFileSync(tomlPath, flyToml(t, o.memory ?? undefined))
+    steps.push(`fly.toml (region ${t.region}, ${o.memory ?? '512mb'} of memory, volume data at /data, health check /api/health, one machine always on)`)
   } else {
     const named = readFileSync(tomlPath, 'utf8').match(/^app\s*=\s*["']([^"']+)["']/m)?.[1]
     if (named && named !== t.app) return { ok: false, step: 'app', error: `fly.toml is for the app ${named}, not ${t.app}: run crmrails ship fly --app ${named}, or remove fly.toml` }
-    steps.push('fly.toml kept as it is')
+    steps.push(o.memory ? flyMemory(root, o.memory, { dry: fly.dry }) : 'fly.toml kept as it is')
   }
 
   const vols = fly.dry ? [] : parseJson(fly.run(['volumes', 'list', '--app', t.app, '--json']).stdout, [])
@@ -271,6 +341,15 @@ export function deployFly(root, o, t) {
       log('health check')
       const h = verify(machineHealth(fly, app), id)
       if (!h.ok) throw Object.assign(new Error(h.error), { step: 'health' })
+      // The health window: new problems the release recorded at its start flag it (it stays live: it is healthy).
+      const report = machineErrors(fly, app, ['--since', id, '--settle', '2'])
+      const fresh = newProblems(report)
+      if (fresh.length) {
+        out.newProblems = fresh
+        ;(out.warnings ??= []).push(problemsWarning(fresh, o.name))
+      }
+      const notice = ownerNotice(report)
+      if (notice) out.ownerNotice = notice
     }
   } catch (e) {
     out.step = e.step ?? out.step
@@ -290,14 +369,16 @@ export function deployFly(root, o, t) {
       out.error += '. This was the first deploy, so there is no earlier release to go back to. Fix the error (fly logs --app ' + app + ' shows why), check, and ship again.'
     } else {
       log(`rolling back to ${prev}${backup ? ` with the data from ${backup}` : ''}`)
+      const wentBack = new Date().toISOString()
       const env = ['--env', `CRMRAILS_RELEASE=${prev}`, ...(backup ? ['--env', `CRMRAILS_RESTORE=${backup}@${id}`] : [])]
       const r = fly.run(['deploy', '--app', app, '--config', 'fly.toml', '--image', `registry.fly.io/${app}:${prev}`, '--ha=false', ...env, '--wait-timeout', '5m'])
-      const m = r.status === 0 ? machineHealth(fly, app) : null
-      const h = r.status === 0 ? verify(m, prev) : { ok: false, error: tail(r) }
+      const { m, h, note } = r.status === 0 ? settleOn(fly, app, prev) : { m: null, h: { ok: false, error: `fly deploy of ${prev} failed: ${tail(r)}` } }
+      if (note) (out.warnings ??= []).push(note)
       const restored = m?.restored?.[1] ?? null
       if (h.ok && (!backup || restored?.startsWith('restore:'))) {
         out.rolledBack = true
         out.restored = { release: prev, database: backup }
+        writeHistory(root, o.name, readHistory(root, o.name), { release: prev, since: wentBack })
       } else {
         out.rolledBack = 'failed'
         out.message =
@@ -327,7 +408,9 @@ export function deployFly(root, o, t) {
 function redeploy(fly, t, release, env) {
   const r = fly.run(['deploy', '--app', t.app, '--config', 'fly.toml', '--image', `registry.fly.io/${t.app}:${release}`, '--ha=false', '--env', `CRMRAILS_RELEASE=${release}`, ...env.flatMap((e) => ['--env', e]), '--wait-timeout', '5m'])
   if (r.status !== 0) return { error: `fly deploy of ${release} failed: ${tail(r)}` }
-  return { machine: machineHealth(fly, t.app) }
+  if (fly.dry) return { machine: null }
+  const { m, h, note } = settleOn(fly, t.app, release)
+  return { machine: m, ...(h.ok ? {} : { error: h.error }), note }
 }
 
 export function rollbackFly(root, o, t) {
@@ -341,6 +424,7 @@ export function rollbackFly(root, o, t) {
   if (!prev && !fly.dry) return print({ ok: false, error: `there is no release before ${cur} that this computer deployed (.crmrails/deploy/${o.name}.json); fly releases --app ${t.app} --image lists the images` }) ?? 1
   const backup = `pre-${cur}.${t.db === 'postgres' ? 'dump' : 'db'}`
   const stamp = releaseId()
+  const wentBack = new Date().toISOString()
   const r = redeploy(fly, t, prev ?? 'previous', o.data ? [`CRMRAILS_RESTORE=${backup}@${stamp}`] : [])
   if (fly.dry) return print({ ok: true, note: 'dry run: nothing changed' }) ?? 0
   const h = r.error ? { ok: false, error: r.error } : verify(r.machine, prev)
@@ -349,7 +433,8 @@ export function rollbackFly(root, o, t) {
   if (!h.ok) out.error = `went back to ${prev}, but it does not answer: ${h.error}`
   else if (o.data && !restored.startsWith('restore:')) out.error = `went back to ${prev}, but the data was not restored: ${restored || 'no result'}`
   out.data = o.data ? `${restored}: everything entered after ${cur} was deployed is gone from the live app` : 'kept: only the code went back'
-  if (out.ok) writeHistory(root, o.name, history.filter((x) => x !== cur))
+  if (r.note) out.warnings = [r.note]
+  if (out.ok) writeHistory(root, o.name, history.filter((x) => x !== cur), { release: prev, since: wentBack })
   print(out)
   return out.ok ? 0 : 1
 }
@@ -365,7 +450,7 @@ export function restoreFly(root, o, t, name) {
   const h = r.error ? { ok: false, error: r.error } : verify(r.machine, cur)
   const restored = r.machine?.restored?.[1] ?? ''
   const ok = h.ok && restored.startsWith('restore:')
-  print({ ok, release: cur, restored: restored || null, ...(ok ? {} : { error: h.ok ? restored || 'the restore did not run' : h.error }) })
+  print({ ok, release: cur, restored: restored || null, ...(ok ? {} : { error: h.ok ? restored || 'the restore did not run' : h.error }), ...(r.note ? { warnings: [r.note] } : {}) })
   return ok ? 0 : 1
 }
 
@@ -399,6 +484,7 @@ export function statusFly(root, o, t) {
   if (!st) return print({ ok: false, error: `fly status --app ${t.app} failed: is the app there? (fly apps list)` }) ?? 1
   const m = machineHealth(fly, t.app)
   const current = m?.health?.release ?? null
+  const live = readLive(root, o.name)
   const machines = st.Machines ?? st.machines ?? []
   print({
     ok: true,
@@ -411,6 +497,8 @@ export function statusFly(root, o, t) {
     machines: machines.length,
     health: m?.health ?? null,
     backups: m?.backups ?? [],
+    // since it went live: a rollback's own time when it went back to it, else its id (the time it was deployed)
+    ...(current ? { problems: problemSummary(machineErrors(fly, t.app, ['--since', live?.release === current ? live.since : current]), o.name) } : {}),
   })
   return 0
 }

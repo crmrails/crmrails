@@ -6,6 +6,7 @@
 //   current -> releases/<id>
 //   shared/.env         secrets (mode 600), from the local .env.production
 //   shared/release.env  CRMRAILS_RELEASE=<id>, read by the service
+//   shared/live-since   "<id> <time>": when the current release went live (a deploy or a rollback), for ship status
 //   shared/data.db      the database (SQLite); shared/uploads/ the uploaded files; shared/app.log (local: targets)
 //   shared/database.env DATABASE_URL of a Postgres made on the server by ship init --with-postgres (Postgres apps)
 //   backups/            pre-<id>.db before each deploy, db-<day>.db and uploads-<day>.tgz daily (Postgres apps: pg_dump
@@ -296,6 +297,7 @@ export function switchScript(t, id) {
   return `${preamble(t)}
 ln -sfn "$DIR/releases/${id}" "$DIR/current" || fail "cannot switch current"
 echo "CRMRAILS_RELEASE=${id}" > "$DIR/shared/release.env"
+echo "${id} $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIR/shared/live-since"
 svc restart || fail "the service did not restart"
 echo "@@ok@@"
 `
@@ -345,6 +347,7 @@ svc stop
 if [ -n ${q(prev)} ]; then
   ln -sfn "$DIR/releases/${prev}" "$DIR/current" || fail "cannot switch current back"
   echo "CRMRAILS_RELEASE=${prev}" > "$DIR/shared/release.env"
+  echo "${prev} $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIR/shared/live-since"
 ${
   t.db === 'postgres'
     ? `  if [ -f "$DIR/backups/pre-${failed}.dump" ]; then
@@ -380,6 +383,7 @@ echo "@@saved@@backups/replaced-${stamp}.db"` : ''}
 svc stop
 ln -sfn "$DIR/releases/$prev" "$DIR/current" || fail "cannot switch current back"
 echo "CRMRAILS_RELEASE=$prev" > "$DIR/shared/release.env"
+echo "$prev $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIR/shared/live-since"
 ${data && t.db === 'postgres' ? `pg_put "$(db_url)" "$DIR/backups/pre-$cur.dump" || fail "could not restore the database"
 echo "@@restored@@backups/pre-$cur.dump"` : ''}${data && t.db !== 'postgres' ? `rm -f "$DIR/shared/data.db-wal" "$DIR/shared/data.db-shm"
 cp "$DIR/backups/pre-$cur.db" "$DIR/shared/data.db.restore" && mv "$DIR/shared/data.db.restore" "$DIR/shared/data.db" || fail "could not restore the database"
@@ -446,7 +450,7 @@ echo "@@ok@@"
 `
 }
 
-/** Current and previous release, health, newest backups. */
+/** Current and previous release, health, newest backups, the problems recorded since the current release went live. */
 export function statusScript(t) {
   return `${preamble(t)}
 cur=$(release_of)
@@ -455,6 +459,33 @@ echo "@@previous@@$(ls -1 "$DIR/releases" 2>/dev/null | sort | awk -v c="$cur" '
 echo "@@running@@$(svc_alive && echo yes || echo no)"
 echo "@@health@@$(curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/health" 2>/dev/null || true)"
 ls -1t "$DIR/backups" 2>/dev/null | head -n 5 | while IFS= read -r f; do echo "@@backup@@$f"; done
+# since the current release went live: the time it was switched to (a rollback too), else its own id
+since="$cur"
+live=$(cat "$DIR/shared/live-since" 2>/dev/null || true)
+[ -n "$cur" ] && [ "\${live%% *}" = "$cur" ] && since="\${live#* }"
+if [ -n "$cur" ] && [ -f "$DIR/current/deploy/errors.ts" ]; then
+  # printf, not echo: echo would turn the \\n inside the JSON into line breaks
+  printf '@@problems@@%s\\n' "$( (app_env; cd "$DIR/current" && "$BUN" deploy/errors.ts --since "$since") 2>/dev/null | grep '^{' | tail -n 1)"
+fi
+echo "@@ok@@"
+`
+}
+
+/**
+ * The app's error log, read by deploy/errors.ts of a release (default: the live one) with the app's settings; prints one
+ * JSON line as @@errors@@. args are deploy/errors.ts options (--since, --all, --settle).
+ */
+export function errorsScript(t, args = [], { release = null } = {}) {
+  const dir = release ? `$DIR/releases/${release}` : '$DIR/current'
+  return `${preamble(t)}
+[ -d "${dir}" ] || fail "nothing is deployed on this target yet"
+[ -f "${dir}/deploy/errors.ts" ] || fail "the release has no deploy/errors.ts: it was made before crmrails 0.10 (ship it again)"
+[ -n "$BUN" ] || fail "bun is missing on the target"
+out=$( (app_env; export CRMRAILS_RELEASE="$(release_of)"; cd "${dir}" && "$BUN" deploy/errors.ts ${args.map(q).join(' ')}) 2>&1)
+json=$(printf '%s\\n' "$out" | grep '^{' | tail -n 1)
+[ -n "$json" ] || fail "deploy/errors.ts failed: $(last_error "$out")"
+# printf, not echo: echo would turn the \\n inside the JSON into line breaks
+printf '@@errors@@%s\\n' "$json"
 echo "@@ok@@"
 `
 }

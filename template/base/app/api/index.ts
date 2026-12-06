@@ -6,14 +6,20 @@ import { authRoutes } from './auth'
 import { healthRoutes } from './health'
 import { teamRoutes } from './users'
 import { isForeignKeyError } from '../db/client'
+import { errorWatch } from './_errors'
+import { logError } from './_clean'
+import { problemRoutes } from './problems'
 // crmrails:imports
 
 const routes = new Hono()
   .basePath('/api')
+  // Unhandled errors (500) and slow requests go to the error log (app/api/_errors.ts, the Problems page).
+  .use('*', errorWatch)
   .route('/health', healthRoutes)
   .route('/auth', authRoutes)
   .route('/users', teamRoutes)
   .route('/account', accountRoutes)
+  .route('/problems', problemRoutes)
   // crmrails:routes
 
 export const api = routes.onError((err, c) => {
@@ -22,7 +28,8 @@ export const api = routes.onError((err, c) => {
   if (isForeignKeyError(err)) {
     return c.json({ error: 'this record still has linked records; remove or move them first' }, 409)
   }
-  console.error(err)
+  // The console is the platform's log: the error is printed cleaned (no e-mail, phone or secret; app/api/_clean.ts).
+  logError(`[api] ${c.req.method} ${c.req.routePath} failed:`, err)
   return c.json({ error: 'server error' }, 500)
 })
 

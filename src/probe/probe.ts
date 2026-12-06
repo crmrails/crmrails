@@ -82,7 +82,7 @@ process.env.DATABASE_PATH = ':memory:'
 if (pg) process.env.DATABASE_URL = 'pglite:memory'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; notifications?: string[]; bounds?: string[]; owners?: string[]; lookups?: string[]; jobs?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; notifications?: string[]; adminOnly?: string[]; bounds?: string[]; owners?: string[]; lookups?: string[]; jobs?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -417,6 +417,7 @@ async function main() {
   let ACCOUNT_RIGHTS: Record<string, { record: string; rights: Rights }> = {}
   let OWNER_STAYS: string[] = []
   let GLOBAL_UNIQUE: string[] = []
+  let ADMIN_ONLY: string[] = []
   let ROW_RULES: Record<string, (user: any, table: string) => unknown> = {}
   const rightsFile = join(root, 'app', 'rights.ts')
   const hasRights = existsSync(rightsFile)
@@ -427,6 +428,7 @@ async function main() {
       ACCOUNT_RIGHTS = m.ACCOUNT_RIGHTS ?? {}
       OWNER_STAYS = m.OWNER_STAYS ?? []
       GLOBAL_UNIQUE = m.GLOBAL_UNIQUE ?? []
+      ADMIN_ONLY = m.ADMIN_ONLY ?? []
       ROW_RULES = existsSync(join(apiDir, '_rights.ts')) ? ((await import(join(apiDir, '_rights.ts'))).ROW_RULES ?? {}) : {}
     } catch (e) {
       errors.push({ check: 'rights', file: 'app/rights.ts', line: 1, message: `could not load app/rights.ts: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
@@ -2265,6 +2267,72 @@ async function main() {
   outboxWatch.cookies.clear()
   if (notifyMod) await notificationsProbe({ db, schema, orm, files, routesOf, call, A, B, config, mod: notifyMod, accounts: accountProbes.map((p) => ({ kind: p.kind, cookie: p.cookieA })) })
 
+  // ---- ADMIN_ONLY (app/rights.ts): tables only admins read, the error log first. A row planted in each must not show on
+  // any GET route to a manager, another role, an outside account, a visitor, or (with organizations) another one's admin;
+  // and none of them may change it: every other route of a file that names the table is called with the row's id
+  // (POST /problems/:id/fixed), and a row that changed fails the check (it is put back).
+  if (ADMIN_ONLY.length) {
+    const OTHER_ADMIN = 'the admin of another organization'
+    const staff = [{ cookie: A.cookie as string | undefined, who: 'a manager' }, ...roleActors.filter((r) => r.actor.role !== 'manager' && r.actor.role !== 'admin').map((r) => ({ cookie: r.cookie as string | undefined, who: r.actor.label }))]
+    if (tenant) staff.push({ cookie: (await manager('admin-only-x', { role: 'admin', orgId: orgB })).cookie, who: OTHER_ADMIN })
+    const viewersOf = (f: (typeof files)[number]) =>
+      f.kind === 'staff' ? staff : f.kind === 'account' ? accountProbes.filter((p) => p.kind === f.account).map((p) => ({ cookie: p.cookieA as string | undefined, who: `${p.kind} accounts` })) : f.kind === 'public' ? [{ cookie: undefined, who: 'visitors' }] : []
+    const fixOpen = "serve it only after requireRole('admin') from ./_guard (app/api/problems.ts does); if the user wants others to see it, ask them, then take it out of ADMIN_ONLY in app/rights.ts"
+    const probed: string[] = []
+    for (const name of ADMIN_ONLY) {
+      const t = schema[name]
+      if (!t || !tables.some(([, tt]) => tt === t)) {
+        errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('ADMIN_ONLY'), message: `ADMIN_ONLY names ${name}, which is not a table exported from app/db/schema.ts`, fix: 'write the export name of the table (appErrors), or take the name out' })
+        continue
+      }
+      let row: Record<string, unknown>
+      try {
+        // Dates that may be empty stay empty (a problem not marked fixed is what the page lists first).
+        const empty = Object.fromEntries(Object.entries(orm.getTableColumns(t) as Record<string, any>).filter(([, c]) => !c.notNull && c.dataType === 'date').map(([k]) => [k, null]))
+        row = await seed(t, empty, { canary: false })
+      } catch (e) {
+        errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('ADMIN_ONLY'), message: `could not plant a row in ${name} (ADMIN_ONLY): ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: plantFix(name) })
+        continue
+      }
+      const marks = Object.values(row).filter((v): v is string => typeof v === 'string' && /-t\d+/.test(v))
+      if (!marks.length) continue
+      for (const f of files) {
+        for (const r of routesOf(f).filter((r) => r.method === 'GET')) {
+          for (const v of viewersOf(f)) {
+            const res = await call(r.router, 'GET', fillFirst(r.path, String(row.id)), v.cookie)
+            if (res.status !== 200 || !marks.some((m) => res.text.includes(m))) continue
+            errors.push({ check: 'rights', file: f.file, line: lineOfRoute(f.text, 'GET', r.path), message: `GET ${r.shown} shows ${name} (${orm.getTableName(t)}) to ${v.who}; app/rights.ts keeps it for admins only (ADMIN_ONLY)`, fix: fixOpen })
+            break
+          }
+        }
+      }
+      // Writes: only files that name the table can change it (its export or its SQL name).
+      const sqlName = orm.getTableName(t)
+      const watched: [any, Record<string, unknown>][] = [[t, row]]
+      for (const f of files) {
+        if (!f.text.includes(name) && !new RegExp(`['"\`]${sqlName}['"\`]`).test(f.text)) continue
+        for (const r of routesOf(f).filter((r) => r.method !== 'GET' && r.method !== 'HEAD' && r.method !== 'OPTIONS')) {
+          for (const v of viewersOf(f)) {
+            const before = await snapshotOf(watched)
+            await call(r.router, r.method, fillFirst(r.path, String(row.id)), v.cookie, {})
+            if (!(await restoreChanged(watched, before)).length) continue
+            const scope = v.who === OTHER_ADMIN
+            errors.push({
+              check: 'rights',
+              file: f.file,
+              line: lineOfRoute(f.text, r.method, r.path),
+              message: `${r.method} ${r.shown} changed a row of ${name} (${sqlName}) ${scope ? 'of another organization, called by its admin' : `called by ${v.who}`}; app/rights.ts keeps it for admins only (ADMIN_ONLY)`,
+              fix: scope ? "add the organization to the where of the change: and(eq(appErrors.id, id), inScope(c.get('user'))) as app/api/problems.ts does" : fixOpen,
+            })
+            break
+          }
+        }
+      }
+      probed.push(sqlName)
+    }
+    stats.adminOnly = probed
+  }
+
   // ---- scheduled jobs and reminders: every message goes only to people who may see what it says ----
   // A deactivated user (when users has a column like disabledAt, active or accessUntil) owns copies of the planted rows.
   // Each reminder runs at several clocks (now, in an hour, a day, a week, a month) and each job once with the clock at its
@@ -2447,7 +2515,8 @@ async function paymentsProbe(ctx: {
   }
   const everything = async () => {
     const out: (readonly [string, string])[] = []
-    for (const [exp, t] of ctx.tables) out.push([exp, JSON.stringify(await db.select().from(t))] as const)
+    // The error log (appErrors) records a refused webhook on purpose; it is not a change to a payment.
+    for (const [exp, t] of ctx.tables) if (exp !== 'appErrors') out.push([exp, JSON.stringify(await db.select().from(t))] as const)
     return out
   }
   const changedTables = async (before: (readonly [string, string])[]) => {

@@ -1,6 +1,8 @@
 // Every reminder and scheduled job of the app. `crmrails add reminder` / `add job` list them at the markers;
 // crmrails check fails on a file in app/jobs that is not listed here (it would never run).
 import { runJobs, sendReminders, type Job, type Reminder } from './_scheduler'
+import { recordError } from '../api/_errors'
+import { logError } from '../api/_clean'
 // crmrails:job-imports
 
 export const reminders: Reminder[] = [
@@ -33,7 +35,8 @@ export function startScheduler(everyMs = 60_000) {
     try {
       await runDue()
     } catch (e) {
-      console.error('[jobs] the scheduler tick failed:', e)
+      logError('[jobs] the scheduler tick failed:', e)
+      void recordError({ kind: 'job', place: 'scheduler', error: e })
     } finally {
       busy = false
     }

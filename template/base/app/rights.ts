@@ -42,6 +42,12 @@ export const GLOBAL_UNIQUE: string[] = [
   // crmrails:global-unique
 ]
 
+/**
+ * Tables only admins read, whatever RIGHTS gives another role ('*' included): the error log (appErrors, the Problems page;
+ * messages may name what people did). crmrails check fails when anyone else can read a row of them.
+ */
+export const ADMIN_ONLY: string[] = ['appErrors']
+
 /** Whether a staff page opens for this role: admins and managers see every page, other roles Home and the tables they may read. */
 export function pageOpens(role: Role, path: string) {
   if (role === 'admin' || role === 'manager') return true

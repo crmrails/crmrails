@@ -10,15 +10,15 @@ Bun + Hono + Drizzle ({{db}}) + React. The person you work for rarely reads code
     bunx crmrails check
     bunx crmrails try
 
-Each `add` prints what it wrote. `check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
+`check`: one line of JSON; fix each item in `errors` (`file`, `line`, `fix`) until `"ok":true`. `try`: runs the app on a temporary database as an admin and two managers; fix each `✗` until `all passed`. Done = both. To test, never start the server or curl it: run `try`.
 
 ## Commands
 
 - `bunx crmrails db` after editing `app/db/` (writes the migration, applied on next start; `--redo` replaces the newest unapplied one).
 - `bunx crmrails snapshot` before a risky change; `undo` restores code and local data (`--code`: code only).
 - `bun run dev` is for the person.
-- `bunx crmrails ship fly` puts the app online with no server (rolls back on failure); `import` loads data from files or services.
-- Details: `bunx crmrails help check|database|deploy|import|lists|owners|public|rights|tests`.
+- `bunx crmrails ship fly` puts the app online with no server (rolls back on failure); `logs --target prod`: its errors; `import` loads data from files or services.
+- Details: `bunx crmrails help check|database|deploy|import|lists|owners|problems|public|rights|tests`.
 
 ## Generators: one command per step, then edit what they wrote
 
@@ -34,7 +34,7 @@ Each `add` prints what it wrote. `check`: one line of JSON; fix each item in `er
 
 Bookings: `add booking <plural> --resource <table>` (free slots, a public page); group classes with places: `add classes`; `crmrails help booking|classes`.
 
-Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit), `totals` (stock, debts), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, 2FA), `payments`, `notifications` (Telegram, SMS), `theme`, `visual` (screenshots; what the person pointed at).
+Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk edit), `totals` (stock, debts), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, 2FA), `payments`, `notifications` (Telegram, SMS), `theme`, `visual` (screenshots, the Point button).
 
 ## Where things go
 

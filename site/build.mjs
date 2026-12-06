@@ -31,15 +31,17 @@ const README = read('README.md')
 const DEFINITION = pkg.description
 const HEADLINE = 'The web-app framework built for AI coding agents.'
 const UPDATED = process.env.SITE_UPDATED || RELEASED
-// The version the repository is building towards: a "## x.y.z — unreleased" heading in CHANGELOG.md, or none.
-const NEXT = (CHANGELOG.match(/^## (\d+\.\d+\.\d+) — unreleased/m) ?? [])[1] ?? null
-/** "new in 0.5.0", plus "not released yet" while that version is the unreleased one. Fails on a version the changelog lacks. */
+// Versions not on npm yet ("## x.y.z — unreleased" headings in CHANGELOG.md), and the newest of them: the one the
+// repository is building towards, or none.
+const UNRELEASED = [...CHANGELOG.matchAll(/^## (\d+\.\d+\.\d+) — unreleased/gm)].map((m) => m[1])
+const NEXT = UNRELEASED[0] ?? null
+/** "new in 0.5.0", plus "not released yet" while that version is unreleased. Fails on a version the changelog lacks. */
 function since(v) {
   if (!new RegExp(`^## ${v.replace(/\./g, '\\.')} — `, 'm').test(CHANGELOG)) fail(`since(${v}): CHANGELOG.md has no "## ${v}" heading`)
-  return v === NEXT ? `new in ${v}, not released yet: npm has ${VERSION}` : `new in ${v}`
+  return UNRELEASED.includes(v) ? `new in ${v}, not released yet: npm has ${VERSION}` : `new in ${v}`
 }
 // Help topics that a later version added, for the "new in" line on their recipe pages.
-const TOPIC_SINCE = { database: '0.5.0', theme: '0.5.0', notifications: '0.7.0', rights: '0.8.0', check: '0.8.0', languages: '0.8.0', visual: '0.9.0' }
+const TOPIC_SINCE = { database: '0.5.0', theme: '0.5.0', notifications: '0.7.0', rights: '0.8.0', check: '0.8.0', languages: '0.8.0', visual: '0.9.0', problems: '0.10.0' }
 
 function fail(msg) {
   console.error(`site/build.mjs: ${msg}`)
@@ -346,6 +348,7 @@ const RECIPE_USE_CASES = {
   notifications: ['salon-booking', 'clinic-booking', 'client-portal'],
   owners: ['clinic-booking', 'crm-from-hubspot', 'client-portal'],
   payments: ['yoga-studio-classes', 'memberships-and-fees'],
+  problems: ['clinic-booking', 'salon-booking', 'crm-from-hubspot', 'client-portal', 'memberships-and-fees'],
   public: ['leads-from-website', 'client-portal', 'tool-library', 'yoga-studio-classes'],
   reports: ['inventory', 'crm-from-hubspot'],
   rights: ['internal-tool-with-roles', 'client-portal', 'crm-from-hubspot'],
@@ -377,6 +380,7 @@ const RECIPE_META = {
   notifications: ['Telegram and SMS notifications — crmrails recipe', 'Let staff and clients pick e-mail, Telegram or SMS per kind of message: one outbox with retries, Connect Telegram, confirmed numbers, SMS limits, STOP.'],
   owners: ['Row owners and unique fields — crmrails recipe', 'Who owns a new row (parent, first required link, creator), --owner-from, and what a 409 on a :unique or :unique:global field reveals.'],
   payments: ['Payments with Stripe or manual — crmrails recipe', 'Take money for rows: a payments ledger, pay links, Stripe Checkout or manual, class packs as credits, monthly charges, verified webhooks.'],
+  problems: ['Errors in production in plain words — crmrails recipe', 'The error log of every app: failed routes, jobs, messages, payment webhooks, slow pages; a Problems page for admins, a message to the owner, crmrails logs.'],
   public: ['Public pages without sign-in — crmrails recipe', 'Pages visitors use without signing in: public catalogs (add catalog), public-read tables, rate limits, lookups by code, and what check calls.'],
   reports: ['Reports, CSV/Excel export, print forms — crmrails recipe', 'Sums and counts by field or period with a chart, CSV and Excel export of every list, printable invoices and work orders.'],
   rights: ['Who may do what: app/rights.ts — crmrails recipe', 'One table of rights per app: rows, actions, hidden and by-design columns per role and account kind; default deny; how check holds the code to it.'],

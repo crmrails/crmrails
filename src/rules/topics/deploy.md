@@ -12,6 +12,8 @@ fails (it prints why). Passwords and tokens never go through the chat: the perso
 4. `bunx crmrails ship fly` — creates the app (`--app name`, default `<folder>-xxxx`), a 1 GB volume, `fly.toml`, the
    secrets, HTTPS on `https://<app>.fly.dev`, then deploys. `--region ams` (default), `--domain crm.example.com` adds a
    certificate; the person then adds the DNS record it prints. One machine, always on (jobs and reminders run in it).
+   `--memory 256mb|512mb|1gb|2gb`: the machine's memory (default 512mb; Fly bills by it); given again later, it changes
+   the `memory` line of `fly.toml` and applies with that deploy.
 5. Every update after that: `bunx crmrails ship`.
 
 Data lives on the volume at `/data` (SQLite `data.db`, `uploads/`, `backups/`). Before each deploy: `pre-<release>.db` on
@@ -41,7 +43,9 @@ Then the daily backup and the copy before each deploy also go to the bucket (new
 
 ## After it is online
 
-- `bunx crmrails ship status` — what runs, its health, the newest backups.
+- `bunx crmrails ship status` — what runs, its health, the newest backups, `problems` seen since the live release went out
+  (`crmrails logs --target <name>` lists them; `crmrails help problems`). A deploy whose new release records a new problem
+  while it is checked ends with `newProblems` and a warning; it stays live (rollback follows the health check).
 - `bunx crmrails ship backup [--pull]` — back up now (`--pull` copies it to `.crmrails/backups/` here).
 - `bunx crmrails ship rollback` — the previous release, code only. `ship rollback --data` also puts back the data from
   before the current deploy and LOSES what was entered since: ask the person first, in plain words.

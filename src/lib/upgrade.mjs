@@ -316,3 +316,58 @@ export function ensureInspector(root) {
   }
   return out
 }
+
+// ---- errors in the console (crmrails 0.10): printed cleaned, as the error log keeps them (app/api/_clean.ts) ----
+const CLEAN_LOGS = [
+  { rel: 'app/api/index.ts', from: './_clean', lines: [['  console.error(err)\n', "  // The console is the platform's log: the error is printed cleaned (no e-mail, phone or secret; app/api/_clean.ts).\n  logError(`[api] ${c.req.method} ${c.req.routePath} failed:`, err)\n"]] },
+  { rel: 'app/jobs/_scheduler.ts', from: '../api/_clean', lines: [
+    ['console.error(`[jobs] ${job.name} failed for ${slot.toISOString()}:`, e)', 'logError(`[jobs] ${job.name} failed for ${slot.toISOString()}:`, e)'],
+    ['console.error(`[jobs] reminder ${reminder.name} failed:`, e)', 'logError(`[jobs] reminder ${reminder.name} failed:`, e)'],
+  ] },
+  { rel: 'app/jobs/index.ts', from: '../api/_clean', lines: [["console.error('[jobs] the scheduler tick failed:', e)", "logError('[jobs] the scheduler tick failed:', e)"]] },
+  { rel: 'app/api/pay.ts', from: './_clean', lines: [['console.error(`[pay] ${name} webhook:`, e)', 'logError(`[pay] ${name} webhook:`, e)']] },
+  { rel: 'app/api/_errors.ts', from: './_clean', lines: ['could not record a problem:', 'could not tell the owner:', 'a background task failed:', 'the app stopped on an error:'].map((w) => [`console.error('[errors] ${w}', e)`, `logError('[errors] ${w}', e)`]) },
+]
+const QUIET_MAIL = [
+  ['app/api/_mail.ts', "    if (process.env.NODE_ENV !== 'test') console.log(`[mail] not sent (MAIL_PROVIDER is not set): to ${mail.to} — ${mail.subject}`)\n", "    // In production the console is the platform's log: the message's number only, never its address or subject.\n    if (process.env.NODE_ENV === 'production') console.log(`[mail] message ${row.id} not sent: MAIL_PROVIDER is not set`)\n    else if (process.env.NODE_ENV !== 'test') console.log(`[mail] not sent (MAIL_PROVIDER is not set): to ${mail.to} — ${mail.subject}`)\n"],
+  ['app/api/_mail.ts', "    if (process.env.NODE_ENV !== 'test') console.log(`[${message.channel}] not sent (no provider set): to ${message.to} — ${message.subject || message.text.slice(0, 60)}`)\n", "    // In production the console is the platform's log: the message's number only, never its address or text.\n    if (process.env.NODE_ENV === 'production') console.log(`[${message.channel}] message ${row.id} not sent: no provider set`)\n    else if (process.env.NODE_ENV !== 'test') console.log(`[${message.channel}] not sent (no provider set): to ${message.to} — ${message.subject || message.text.slice(0, 60)}`)\n"],
+]
+
+/**
+ * An app made before 0.10 printed raw errors to the console, which is the platform's log (fly logs, journalctl): with the
+ * e-mails, phones and secret values they failed on. app/api/_clean.ts is added, and each place that prints an error as
+ * crmrails wrote it prints it through logError; a place changed by hand is listed. Returns { changed, byHand }.
+ */
+export function ensureCleanLogs(root) {
+  const changed = []
+  const byHand = []
+  if (!existsSync(join(root, 'app', 'api')) || !existsSync(join(root, 'server.ts'))) return { changed, byHand }
+  changed.push(...ensureTemplateFiles(root, ['app/api/_clean.ts']))
+  for (const { rel, from, lines } of CLEAN_LOGS) {
+    const path = join(root, rel)
+    if (!existsSync(path)) continue
+    let text = readFileSync(path, 'utf8')
+    const before = text
+    for (const [old, now] of lines) text = text.split(old).join(now)
+    if (text !== before && !/\blogError\b[^\n]*from '[^']*_clean'/.test(text)) {
+      // after the last import line at the top of the file
+      const imports = [...text.matchAll(/^import [^\n]*\n/gm)]
+      const at = imports.length ? imports[imports.length - 1].index + imports[imports.length - 1][0].length : 0
+      text = text.slice(0, at) + `import { logError } from '${from}'\n` + text.slice(at)
+    }
+    if (text !== before) {
+      writeFileSync(path, text)
+      changed.push(`${rel} (errors printed cleaned)`)
+    }
+    if (/console\.(error|warn|log)\([^\n]*\b(e|err|error)\)/.test(text)) byHand.push(`${rel}: print errors with logError (app/api/_clean.ts) instead of console.error(e): the console is the platform's log, and a raw error carries the data it failed on`)
+  }
+  for (const [rel, old, now] of QUIET_MAIL) {
+    const path = join(root, rel)
+    const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+    if (text.includes(old)) {
+      writeFileSync(path, text.replace(old, now))
+      changed.push(`${rel} (no address in the production console)`)
+    }
+  }
+  return { changed, byHand }
+}

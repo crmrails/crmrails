@@ -20,16 +20,20 @@ type Slot = { active: boolean; tx?: Tx }
 const current = new AsyncLocalStorage<Slot>()
 let open: Promise<void> | null = null
 
+/** Slow queries: app/api/_errors.ts sets onSlow (a warning in the error log); SLOW_QUERY_MS, default 500. */
+export const queryWatch: { slowMs: number; onSlow?: (query: string, ms: number) => void } = { slowMs: Number(process.env.SLOW_QUERY_MS) || 500 }
+
 export const db = drizzle(
   async (query, params, method) => {
     // A transaction is running: the queries of other requests wait for it.
     while (open && !current.getStore()?.active) await open
+    const started = performance.now()
     const stmt = sqlite.query(query)
-    if (method === 'run') {
-      stmt.run(...(params as never[]))
-      return { rows: [] }
-    }
-    const rows = stmt.values(...(params as never[]))
+    let rows: unknown[] = []
+    if (method === 'run') stmt.run(...(params as never[]))
+    else rows = stmt.values(...(params as never[]))
+    const ms = performance.now() - started
+    if (ms > queryWatch.slowMs) queryWatch.onSlow?.(query, ms)
     return { rows: method === 'get' ? rows[0] : rows } as { rows: unknown[] }
   },
   { schema },
@@ -65,6 +69,9 @@ db.transaction = (async (fn, config) => {
     if (open === mine) open = null
   }
 }) as typeof db.transaction
+
+/** Runs fn outside any open transaction: its queries wait for the transaction and stay when it rolls back (the error log). */
+export const outsideTransaction = <T>(fn: () => T): T => current.exit(fn)
 
 const causeOf = (e: unknown) => {
   let x = e as { cause?: unknown; message?: string } | undefined
