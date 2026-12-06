@@ -2035,6 +2035,53 @@ async function main() {
         await compare(exp, true, `filter the query that reads ${exp} with inOrg(c.get('user'), ${exp}.orgId) from ./_owned (bunx crmrails help reports)`)
       }
     }
+    // Hidden numbers: a sum or a total over a column app/rights.ts hides from a role (the home page's cards, a dashboard, a
+    // report) never reaches that role. Rows of the viewer's own get the hidden column moved; an answer that moves with it
+    // shows the column.
+    for (const v of viewers) {
+      if (!v.actor) continue
+      const mine = pairs.map((p, i) => (p.v === v ? i : -1)).filter((i) => i >= 0)
+      if (!mine.length) continue
+      const read = async () => {
+        const out: (string | null)[] = []
+        for (const i of mine) out.push(await answer(pairs[i].r, v.cookie))
+        return out
+      }
+      for (const [exp, t] of tables) {
+        if (skipTable(t) || !kit.may(v.actor, exp, 'read')) continue
+        const cols = orm.getTableColumns(t) as Record<string, any>
+        // Amounts and counts, not links (a hidden link's name is the matrix's business).
+        const hidden = (kit.rightOf(v.actor, exp)?.hide ?? []).filter((k: string) => cols[k]?.dataType === 'number' && !cols[k].primary && !/Id$/.test(k))
+        if (!hidden.length) continue
+        const owner = 'ownerId' in cols ? { ownerId: v.actor.id } : 'createdBy' in cols ? { createdBy: v.actor.id } : {}
+        if (!(await addRows(t, { ...owner, ...(hasOrg(t) ? { orgId: orgA } : {}) }))) continue
+        const where = 'ownerId' in cols ? orm.eq(cols.ownerId, v.actor.id) : 'createdBy' in cols ? orm.eq(cols.createdBy, v.actor.id) : undefined
+        const [before, again] = [await read(), await read()]
+        for (const k of hidden) {
+          const key = `hidden ${exp}.${k} ${v.as}`
+          if (flagged.has(key)) continue
+          try {
+            await db.update(t).set({ [k]: orm.sql`${cols[k]} + 1013` }).where(where)
+          } catch {
+            continue
+          }
+          const after = await read()
+          await db.update(t).set({ [k]: orm.sql`${cols[k]} - 1013` }).where(where).catch(() => {})
+          mine.forEach((i, j) => {
+            const p = pairs[i]
+            if (before[j] === null || before[j] !== again[j] || after[j] === before[j] || flagged.has(key)) return
+            flagged.add(key)
+            errors.push({
+              check: 'rights',
+              file: p.f.file,
+              line: lineOfRoute(p.f.text, 'GET', p.r.path),
+              message: `GET ${p.r.shown} changed for ${v.as} when ${exp}.${k} changed, a column app/rights.ts hides from that role: it answers a sum or a total of it`,
+              fix: `when hiddenFields(c.req.raw) from ./_rights includes '${k}', answer null for that number (as GET /api/invoices/summary does) or 403; a home card of it checks reads(user.role, '${exp}', '${k}') (app/ui/pages/Home.tsx)`,
+            })
+          })
+        }
+      }
+    }
   }
 
   // ---- bounds: a total with --min/--max holds under every write, deletes and edits of its rows included ----

@@ -164,11 +164,34 @@ export function ErrorText({ error }: { error: string | null | undefined }) {
   ) : null
 }
 
+/**
+ * The fields of a form that are not filled in right (required and empty, not an e-mail, not a number), by their name, each
+ * with a message in the app's language; focuses the first. With <form noValidate> they show under each field (Field error)
+ * instead of the browser's bubbles in the browser's language:
+ *   const found = invalidFields(e.currentTarget); setBad(found); if (Object.keys(found).length) return
+ */
+export function invalidFields(form: HTMLFormElement): Record<string, string> {
+  const out: Record<string, string> = {}
+  let first: HTMLElement | null = null
+  for (const el of Array.from(form.elements) as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]) {
+    if (!el.name || !el.willValidate || el.validity.valid) continue
+    const v = el.validity
+    out[el.name] = v.valueMissing ? t('Fill this in') : el.type === 'email' ? t('Enter an e-mail address, like name@example.com') : el.type === 'number' ? t('Enter a number') : t('Check this value')
+    first ??= el
+  }
+  first?.focus()
+  return out
+}
+
 /** A column of a Table; numeric: right-aligned with tabular figures (money, counts). */
 export type Column<T> = { key: string; title: string; render: (row: T) => ReactNode; numeric?: boolean }
 
-/** Rows in a bordered box that scrolls sideways on small screens; while loading, grey bars; with no rows, `empty` and `emptyActions`. */
-export function Table<T extends { id: number | string }>({ rows, columns, empty = t('Nothing here yet'), emptyText, emptyActions }: { rows: T[] | undefined; columns: Column<T>[]; empty?: string; emptyText?: string; emptyActions?: ReactNode }) {
+/**
+ * Rows in a bordered box; while loading, grey bars; with no rows, `empty` and `emptyActions`. On a phone each row is a card
+ * (every cell under its column's title), so row actions never sit past the edge; wider, the first column stays in view when
+ * the table scrolls sideways. highlight: the id of a row just added (a short accent). cards={false}: scroll sideways instead.
+ */
+export function Table<T extends { id: number | string }>({ rows, columns, empty = t('Nothing here yet'), emptyText, emptyActions, highlight, cards = true }: { rows: T[] | undefined; columns: Column<T>[]; empty?: string; emptyText?: string; emptyActions?: ReactNode; highlight?: number | string | null; cards?: boolean }) {
   if (rows && !rows.length) {
     return (
       <div className="cr-table-wrap">
@@ -180,7 +203,7 @@ export function Table<T extends { id: number | string }>({ rows, columns, empty 
   }
   return (
     <div className="cr-table-wrap">
-      <table className="cr-table">
+      <table className={cards ? 'cr-table cr-table--cards' : 'cr-table'}>
         <thead>
           <tr>
             {columns.map((c) => (
@@ -202,9 +225,9 @@ export function Table<T extends { id: number | string }>({ rows, columns, empty 
                 </tr>
               ))
             : rows.map((r) => (
-                <tr key={r.id}>
+                <tr key={r.id} className={highlight != null && r.id === highlight ? 'cr-row-new' : undefined}>
                   {columns.map((c, j) => (
-                    <td key={c.key} className={c.numeric ? 'cr-cell-num' : j === 0 ? 'cr-cell-title' : undefined}>
+                    <td key={c.key} data-label={c.title} className={c.numeric ? 'cr-cell-num' : j === 0 ? 'cr-cell-title' : undefined}>
                       {c.render(r)}
                     </td>
                   ))}

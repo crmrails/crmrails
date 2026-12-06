@@ -29,7 +29,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureDeployFiles, ensureFirstLook, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -295,7 +295,9 @@ function upgradeTheme() {
   const rights = ensureRights(root)
   const changesPage = ensureChanges(root)
   if (changesPage.changed.length) console.log(`the Changes page added to this app (crmrails ${VERSION}): ${changesPage.changed.join(', ')}; admins see what each change did and undo the latest (crmrails help changes)`)
-  rights.byHand.push(...inspector.byHand, ...changesPage.byHand)
+  const firstLook = ensureFirstLook(root)
+  if (firstLook.changed.length) console.log(`the home summary, forms and phone tables of crmrails ${VERSION} added to this app: ${firstLook.changed.join(', ')} (crmrails help theme)`)
+  rights.byHand.push(...inspector.byHand, ...changesPage.byHand, ...firstLook.byHand)
   if (rights.changed.length) console.log(`app/rights.ts added to this app (crmrails ${VERSION}): ${rights.changed.join(', ')}; a role or table it does not list now gets nothing (crmrails help rights)`)
   for (const h of rights.byHand) console.log(`  by hand: ${h}`)
   // The 403 messages of app/api/_rights.ts in the app's dictionary (nothing in an English app).

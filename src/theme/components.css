@@ -601,3 +601,51 @@ a.cr-btn, a.cr-btn:hover { text-decoration: none; }
 .cr-sched-table .cr-table td { vertical-align: top; padding-top: 4px; padding-bottom: 4px; }
 .cr-sched-table .cr-table td:first-child { color: var(--text-subtle); font-variant-numeric: tabular-nums; width: 64px; }
 .cr-public__main > .cr-card { width: 100%; max-width: 560px; justify-self: center; }
+/* first look (0.10): the home summary, forms that open where the person is, filters that show, tables on a phone */
+.cr-home { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-4); }
+.cr-summary .cr-h2 { display: flex; align-items: center; gap: var(--space-2); }
+.cr-summary__items { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--space-3); }
+.cr-summary__item { display: grid; gap: 4px; padding: var(--space-2); margin: calc(-1 * var(--space-2)); border-radius: var(--radius-sm); color: var(--text); text-decoration: none; }
+a.cr-summary__item:hover { background: var(--surface-hover); }
+.cr-summary__bad { color: var(--danger); }
+.cr-home__links { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--space-2); }
+.cr-home__links a { display: flex; align-items: center; gap: var(--space-2); min-height: 40px; padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); text-decoration: none; font-weight: 500; }
+.cr-home__links a:hover { background: var(--surface-hover); }
+.cr-formcard { scroll-margin-top: calc(var(--topbar-height) + var(--space-4)); box-shadow: var(--shadow-2); }
+.cr-filters-on { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--info-soft); color: var(--text); font-size: 13px; }
+.cr-top__menu { gap: var(--space-2); padding: 0 var(--space-2); }
+.cr-top__menu-label { display: none; }
+.cr-table tbody tr.cr-row-new td { background: var(--accent-soft); }
+@media (min-width: 641px) {
+  .cr-table--cards td.cr-cell-title, .cr-table--cards th:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+  .cr-table--cards th:first-child { z-index: 2; background: var(--surface-sunken); }
+  .cr-table--cards tbody tr:hover td.cr-cell-title { background: var(--surface-hover); }
+  .cr-table--cards tbody tr.cr-row-new td.cr-cell-title { background: var(--accent-soft); }
+}
+@media (max-width: 767px) {
+  .cr-top__menu-label { display: inline; }
+}
+@media (max-width: 640px) {
+  .cr-table--cards thead { display: none; }
+  .cr-table--cards, .cr-table--cards tbody, .cr-table--cards tr, .cr-table--cards td { display: block; width: 100%; box-sizing: border-box; }
+  .cr-table--cards tbody tr { padding: var(--space-3); border-bottom: 1px solid var(--line); }
+  .cr-table--cards tbody tr:last-child { border-bottom: 0; }
+  .cr-table--cards td, .cr-table--cards tbody tr:last-child td { height: auto; padding: 2px 0; border: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .cr-table--cards td::before { content: attr(data-label); display: inline-block; min-width: 38%; max-width: 50%; margin-right: var(--space-2); vertical-align: top; color: var(--text-muted); font-weight: 400; font-size: 12px; }
+  .cr-table--cards td.cr-cell-title { font-size: 15px; padding-bottom: var(--space-1); }
+  .cr-table--cards td.cr-cell-title::before, .cr-table--cards td[data-label=""]::before { content: none; }
+  .cr-table--cards td[data-label=""] { padding-top: var(--space-1); }
+  .cr-table--cards tbody tr:hover td { background: none; }
+  .cr-table--cards tbody tr.cr-row-new { background: var(--accent-soft); }
+}
+.cr-anchor { scroll-margin-top: calc(var(--topbar-height) + var(--space-4)); }
+/* the month grid keeps all seven days in view at any width: a day never pushes the week past the edge */
+.cr-cal { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.cr-cal__cell, .cr-cal__dow { min-width: 0; }
+@media (max-width: 640px) {
+  .cr-cal__dow { padding: 4px 2px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cr-cal-wrap > .cr-cal { min-width: 0; }
+  .cr-cal__cell { min-height: 64px; padding: 2px; }
+  .cr-event { padding: 1px 3px; font-size: 11px; gap: 2px; }
+  .cr-event time { display: none; }
+}

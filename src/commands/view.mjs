@@ -188,7 +188,7 @@ function viewPage(ctx) {
   H.push(`// the rows come from GET /api/${T}/views/${name} (app/api/${T}.ts), owner filter included.`)
   H.push(`import { useState } from 'react'`)
   H.push(`import { client, call } from '../api'`)
-  H.push(`import { ${used(code, ['Badge', 'Card', 'ErrorText', 'FileLink', 'Icon', 'PageHeader', 'Pager', 'Table', 'date', 'dateTime', 'link', 'money', 'stageTone', 'useQuery'])} } from '../kit'`.replace(/,(?=\S)/g, ', '))
+  H.push(`import { ${used(code, ['Badge', 'Card', 'ErrorText', 'FileLink', 'Icon', 'PageHeader', 'Pager', 'Table', 'date', 'dateTime', 'link', 'money', 'stageTone', 'useQuery', 'valueLabel'])} } from '../kit'`.replace(/,(?=\S)/g, ', '))
   H.push(`import { t } from '../../i18n'`)
   return H.join('\n') + '\n\n' + code + '\n'
 }

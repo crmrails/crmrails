@@ -10,6 +10,7 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
+import { addHomeCard } from '../lib/home.mjs'
 import { addTableRight, ownerStays } from '../lib/rights.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { ensureTexts } from '../lib/upgrade.mjs'
@@ -1053,7 +1054,7 @@ function myTasksPage(on, config) {
   L.push(`import { useState, type FormEvent } from 'react'`)
   L.push(`import { client, call } from '../api'`)
   L.push(`import { useUser } from '../App'`)
-  L.push(`import { Button, ErrorText, Field, Icon, Input, PageHeader, Select, Table, dateTime, fromLocalInput, link, useAction, useQuery } from '../kit'`)
+  L.push(`import { Button, ErrorText, Field, Icon, Input, PageHeader, Select, SummaryCard, Table, dateTime, fromLocalInput, link, useAction, useQuery } from '../kit'`)
   L.push(`import { t } from '../../i18n'`)
   L.push('')
   L.push(`const emptyTask = { title: '', due: '', ownerId: '' }`)
@@ -1117,6 +1118,27 @@ function myTasksPage(on, config) {
   L.push(`    </div>`)
   L.push(`  )`)
   L.push(`}`)
+  L.push('')
+  L.push(`/** The home page's card (app/ui/pages/Home.tsx): how many of this person's open tasks are overdue and due today. */`)
+  L.push(`export function TasksHome() {`)
+  L.push(`  const me = useUser()`)
+  L.push(`  const end = new Date()`)
+  L.push(`  end.setHours(23, 59, 59, 999)`)
+  L.push(`  const due = useQuery(() => call(client.api.tasks.$get({ query: { ownerId: String(me.id), status: 'open', dueTo: end.toISOString(), limit: '500' } })), [me.id])`)
+  L.push(`  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate()).getTime()`)
+  L.push(`  const late = due.data?.rows.filter((r) => new Date(r.due).getTime() < start).length`)
+  L.push(`  return (`)
+  L.push(`    <SummaryCard`)
+  L.push(`      title={t('My tasks')}`)
+  L.push(`      icon="clipboard-list"`)
+  L.push(`      error={due.error}`)
+  L.push(`      items={[`)
+  L.push(`        { label: t('Overdue'), value: late, href: link('/my-tasks'), bad: !!late },`)
+  L.push(`        { label: t('Due today'), value: due.data && due.data.rows.length - (late ?? 0), href: link('/my-tasks') },`)
+  L.push(`      ]}`)
+  L.push(`    />`)
+  L.push(`  )`)
+  L.push(`}`)
   for (const x of on) {
     const K = `${x.singular}Id`
     L.push('')
@@ -1152,10 +1174,10 @@ function myTasksPage(on, config) {
     L.push(`        ]}`)
     L.push(`      />`)
     L.push(`      <form onSubmit={submit} className="cr-form-grid">`)
-    L.push(`        <Field label={t('New task')}>`)
+    L.push(`        <Field label={t('New task')} required>`)
     L.push(`          <Input value={form.title} onChange={set('title')} required />`)
     L.push(`        </Field>`)
-    L.push(`        <Field label={t('Due')}>`)
+    L.push(`        <Field label={t('Due')} required>`)
     L.push(`          <Input type="datetime-local" value={form.due} onChange={set('due')} required />`)
     L.push(`        </Field>`)
     L.push(`        <Field label={t('Assignee')}>`)
@@ -1276,6 +1298,9 @@ export async function addTasks(argv, { root = findRoot(), snapshot = true, migra
   write(root, 'app/test/my-tasks.test.ts', tasksTest(on))
   insertAtMarker(root, { file: 'app/ui/pages.ts', marker: 'page-imports', line: `import { MyTasks } from './pages/MyTasks'` })
   insertAtMarker(root, { file: 'app/ui/pages.ts', marker: 'pages', line: `{ path: '/my-tasks', title: t('My tasks'), component: MyTasks },` })
+  // The home page: my overdue tasks and today's, for roles that read tasks.
+  const home = addHomeCard(root, { component: 'TasksHome', from: './MyTasks', table: 'tasks' })
+  if (home) out.push(`  by hand: ${home}`)
   for (const x of on) {
     const comp = `TasksOf${pascal(x.singular)}`
     insertAtMarker(root, { file: x.card, marker: `${x.singular}-imports`, line: `import { ${comp} } from './MyTasks'` })

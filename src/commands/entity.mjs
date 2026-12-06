@@ -289,6 +289,8 @@ export const lit = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\
 export const tr = (s) => `t(${lit(s)})`
 /** What people see for a field: its =Label, or the field name in English words. */
 export const labelOf = (f) => f.label ?? pascal(words(f.name))
+/** Texts of the list and record pages since 0.10 (the form at the top, its checks, the filters line), in template ru.ts. */
+export const FIRST_LOOK_TEXTS = ['New {thing}', 'Filter: {field}', 'Filtered by: {names}', 'Reset filters', 'Added: {name}', 'Open', 'Add', 'Cancel', 'Close', 'Clear filters', 'Fill this in', 'Enter an e-mail address, like name@example.com', 'Enter a number', 'Check this value', '{what} not found or not yours']
 
 /** Generated code without its comments, for `used` (a comment that says "and" imports nothing). */
 const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
@@ -906,30 +908,37 @@ export function formParts(e, { withStatus = false } = {}) {
 const statusOptions = (e, current) => {
   const S = e.status
   const list = e.flow && current ? `[${current} as (typeof ${S.constName})[number], ...${S.constName}_FLOW[${current} as (typeof ${S.constName})[number]]]` : S.constName
-  return `${list}.map((v) => ({ value: v, label: t(v) }))`
+  return `${list}.map((v) => ({ value: v, label: valueLabel(v) }))`
 }
 
-export function formFields(e, indent, { withStatus = false, statusFrom = null } = {}) {
+/**
+ * The inputs of a form. checked: each input has a name and its Field shows bad.<name> (invalidFields of the kit, with
+ * <form noValidate>), so a missing or wrong value is said under the field in the app's language.
+ */
+export function formFields(e, indent, { withStatus = false, statusFrom = null, checked = false } = {}) {
   const pad = ' '.repeat(indent)
   const out = []
+  const nameOf = (key) => (checked ? ` name="${key}"` : '')
   const select = (L, key, required) =>
-    `<Select value={form.${key}} onChange={set('${key}')}${required ? ' required' : ''} options={[{ value: '', label: '—' }, ...(${L.items} ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`
+    `<Select${nameOf(key)} value={form.${key}} onChange={set('${key}')}${required ? ' required' : ''} options={[{ value: '', label: '—' }, ...(${L.items} ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`
+  const field = (label, key, required) => `${pad}<Field label={${label}}${required ? ' required' : ''}${checked ? ` error={bad.${key}}` : ''}>`
   for (const f of e.fields) {
     if ((f.type === 'status' && !withStatus) || isFile(f)) continue
     const req = f.required ? ' required' : ''
     let input
-    if (f.type === 'bool') input = `<input type="checkbox" checked={form.${f.name}} onChange={(e) => setForm({ ...form, ${f.name}: e.target.checked })} />`
-    else if (f.type === 'status') input = `<Select value={form.${f.name}} onChange={set('${f.name}')} options={${statusOptions(e, statusFrom)}} />`
+    const n = nameOf(f.name)
+    if (f.type === 'bool') input = `<input type="checkbox"${n} checked={form.${f.name}} onChange={(e) => setForm({ ...form, ${f.name}: e.target.checked })} />`
+    else if (f.type === 'status') input = `<Select${n} value={form.${f.name}} onChange={set('${f.name}')} options={${statusOptions(e, statusFrom)}} />`
     else if (f.type === 'enum')
-      input = `<Select value={form.${f.name}} onChange={set('${f.name}')} options={[${f.required ? '' : "{ value: '', label: '—' }, "}...${f.constName}.map((v) => ({ value: v, label: t(v) }))]} />`
+      input = `<Select${n} value={form.${f.name}} onChange={set('${f.name}')}${req} options={[${f.required ? '' : "{ value: '', label: '—' }, "}...${f.constName}.map((v) => ({ value: v, label: valueLabel(v) }))]} />`
     else if (f.type === 'ref') input = select(f.link, f.name, f.required)
     else {
       const type = { text: '', email: ' type="email"', int: ' type="number" step="1"', money: ' type="number" step="0.01"', date: ' type="date"', datetime: ' type="datetime-local"' }[f.type]
-      input = `<Input${type} value={form.${f.name}} onChange={set('${f.name}')}${req} />`
+      input = `<Input${type}${n} value={form.${f.name}} onChange={set('${f.name}')}${req} />`
     }
-    out.push(`${pad}<Field label={${tr(labelOf(f))}}>`, `${pad}  ${input}`, `${pad}</Field>`)
+    out.push(field(tr(labelOf(f)), f.name, f.required && f.type !== 'bool' && f.type !== 'status'), `${pad}  ${input}`, `${pad}</Field>`)
   }
-  if (e.parent) out.push(`${pad}<Field label={${tr(e.parent.title)}}>`, `${pad}  ${select(e.parent, e.parent.key, true)}`, `${pad}</Field>`)
+  if (e.parent) out.push(field(tr(e.parent.title), e.parent.key, true), `${pad}  ${select(e.parent, e.parent.key, true)}`, `${pad}</Field>`)
   if (e.assign) {
     out.push(`${pad}<Field label={t('Assignee')}>`, `${pad}  <Select value={form.ownerId} onChange={set('ownerId')} options={[{ value: '', label: t('Me') }, ...(usersList.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} />`, `${pad}</Field>`)
   }
@@ -960,13 +969,13 @@ export function cellOf(f, row, e) {
     date: `${row}.${f.key} ? date(${row}.${f.key}) : ''`,
     datetime: `${row}.${f.key} ? dateTime(${row}.${f.key}) : ''`,
     bool: `${row}.${f.key} ? t('yes') : t('no')`,
-    enum: `${row}.${f.key} ? t(${row}.${f.key}) : ''`,
+    enum: `valueLabel(${row}.${f.key})`,
     // The stage colour follows the value's place in the field (the const is imported by pages of the entity itself).
-    status: `<Badge tone={stageTone(${row}.${f.key}${e?.fields && f.constName ? `, ${f.constName}` : ''})}>{t(${row}.${f.key})}</Badge>`,
+    status: `<Badge tone={stageTone(${row}.${f.key}${e?.fields && f.constName ? `, ${f.constName}` : ''})}>{valueLabel(${row}.${f.key})}</Badge>`,
   }[f.type]
 }
 
-const KIT = ['Badge', 'Button', 'Card', 'ConfirmButton', 'DetailList', 'ErrorText', 'Field', 'FileField', 'FileLink', 'Icon', 'Input', 'PageHeader', 'Pager', 'SearchInput', 'Skeleton', 'exportLink', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'link', 'money', 'stageTone', 'toast', 'toLocalInput', 'useAction', 'useQuery', 'whenOptions']
+const KIT = ['Badge', 'Button', 'Card', 'ConfirmButton', 'DetailList', 'ErrorText', 'Field', 'FileField', 'FileLink', 'FiltersOn', 'FormCard', 'Icon', 'Input', 'PageHeader', 'Pager', 'SearchInput', 'Skeleton', 'exportLink', 'Select', 'Table', 'Tabs', 'date', 'dateTime', 'fromLocalInput', 'invalidFields', 'link', 'money', 'stageTone', 'toast', 'toLocalInput', 'useAction', 'useQuery', 'valueLabel', 'whenOptions']
 /** The import lines of a page, from what its code uses. */
 export function pageImports(e, code, { params = false } = {}) {
   const consts = [...e.fields.filter(isChoice).map((f) => f.constName), ...(e.flow ? [`${e.status.constName}_FLOW`] : [])]
@@ -1023,7 +1032,7 @@ function kanban(e, L) {
   L.push(`            >`)
   L.push(`              <div className="cr-lane__head">`)
   L.push(`                <span className="cr-row">`)
-  L.push(`                  <Badge tone={stageTone(lane, ${S.constName})}>{t(lane)}</Badge>`)
+  L.push(`                  <Badge tone={stageTone(lane, ${S.constName})}>{valueLabel(lane)}</Badge>`)
   L.push(`                  <span className="cr-count">{items.length}</span>`)
   L.push(`                </span>`)
   if (amount) L.push(`                <span className="cr-lane__sum">{money(items.reduce((sum, r) => sum + (r.${amount.key} ?? 0), 0))}</span>`)
@@ -1054,22 +1063,29 @@ function listFilters(e) {
   const init = []
   const query = []
   const bar = []
+  // key → its name in the line "Filtered by: …" over the list.
+  const names = []
   const all = `{ value: '', label: t('All') }`
   const field = (label, input) => [`<Field label={${label}}>`, `  ${input}`, `</Field>`]
+  // A filter's label is never the same as a field of the form ("Filter: Company"), so a choice is not made in the wrong one.
+  const filterOf = (label) => `t('Filter: {field}', { field: ${label} })`
   if (e.fields.some(isSearched)) {
     init.push(`q: ''`)
     query.push(`q: filter.q || undefined`)
     bar.push(`<SearchInput value={filter.q} onChange={narrow('q')} placeholder={t('Search')} />`)
+    names.push(`q: t('Search')`)
   }
   for (const L of e.links) {
     init.push(`${L.key}: ''`)
     query.push(`${L.key}: filter.${L.key} || undefined`)
-    bar.push(...field(tr(L.title), `<Select value={filter.${L.key}} onChange={narrow('${L.key}')} options={[${all}, ...(${L.items} ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`))
+    bar.push(...field(filterOf(tr(L.title)), `<Select value={filter.${L.key}} onChange={narrow('${L.key}')} options={[${all}, ...(${L.items} ?? []).map((p) => ({ value: p.id, label: String(p.${L.label ?? 'id'}) }))]} />`))
+    names.push(`${L.key}: ${tr(L.title)}`)
   }
   for (const f of e.fields.filter(isChoice)) {
     init.push(`${f.key}: ''`)
     query.push(`${f.key}: (filter.${f.key} || undefined) as (typeof ${f.constName})[number] | undefined`)
-    bar.push(...field(tr(labelOf(f)), `<Select value={filter.${f.key}} onChange={narrow('${f.key}')} options={[${all}, ...${f.constName}.map((v) => ({ value: v, label: t(v) }))]} />`))
+    bar.push(...field(filterOf(tr(labelOf(f))), `<Select value={filter.${f.key}} onChange={narrow('${f.key}')} options={[${all}, ...${f.constName}.map((v) => ({ value: v, label: valueLabel(v) }))]} />`))
+    names.push(`${f.key}: ${tr(labelOf(f))}`)
   }
   for (const f of e.fields.filter((f) => f.type === 'date' || f.type === 'datetime')) {
     // Days relative to today: before today (?<field>Before=today), today and the next days or the last ones (?<field>Within=).
@@ -1077,7 +1093,8 @@ function listFilters(e) {
     init.push(`${k}: ''`)
     query.push(`${f.key}Before: filter.${k} === 'past' ? 'today' : undefined`)
     query.push(`${f.key}Within: filter.${k} && filter.${k} !== 'past' ? filter.${k} : undefined`)
-    bar.push(...field(tr(labelOf(f)), `<Select value={filter.${k}} onChange={narrow('${k}')} options={whenOptions()} />`))
+    bar.push(...field(filterOf(tr(labelOf(f))), `<Select value={filter.${k}} onChange={narrow('${k}')} options={whenOptions()} />`))
+    names.push(`${k}: ${tr(labelOf(f))}`)
     const type = f.type === 'date' ? 'date' : 'datetime-local'
     for (const [end, text] of [
       ['From', '{field} from'],
@@ -1088,13 +1105,15 @@ function listFilters(e) {
       // datetime-local is local time without a zone; send the instant.
       query.push(f.type === 'date' ? `${k}: filter.${k} || undefined` : `${k}: filter.${k} ? fromLocalInput(filter.${k}) : undefined`)
       bar.push(...field(`t(${lit(text)}, { field: ${tr(labelOf(f))} })`, `<Input type="${type}" value={filter.${k}} onChange={narrow('${k}')} />`))
+      names.push(`${k}: t(${lit(text)}, { field: ${tr(labelOf(f))} })`)
     }
   }
   // Every list: whose rows (admins pick a person; a manager has only their own) and when they were added (whole local days).
   if (!e.shared) {
     init.push(`ownerId: ''`)
     query.push(`ownerId: filter.ownerId || undefined`)
-    bar.push(`{me.role === 'admin' && (`, `  <Field label={${tr(e.assign ? 'Assignee' : 'Owner')}}>`, `    <Select value={filter.ownerId} onChange={narrow('ownerId')} options={[${all}, ...(usersList.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} />`, `  </Field>`, `)}`)
+    bar.push(`{me.role === 'admin' && (`, `  <Field label={${filterOf(tr(e.assign ? 'Assignee' : 'Owner'))}}>`, `    <Select value={filter.ownerId} onChange={narrow('ownerId')} options={[${all}, ...(usersList.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} />`, `  </Field>`, `)}`)
+    names.push(`ownerId: ${tr(e.assign ? 'Assignee' : 'Owner')}`)
   }
   for (const [end, text, time] of [
     ['From', '{field} from', 'T00:00'],
@@ -1103,12 +1122,15 @@ function listFilters(e) {
     init.push(`added${end}: ''`)
     query.push(`added${end}: filter.added${end} ? fromLocalInput(filter.added${end} + '${time}') : undefined`)
     bar.push(...field(`t(${lit(text)}, { field: t('Added') })`, `<Input type="date" value={filter.added${end}} onChange={narrow('added${end}')} />`))
+    names.push(`added${end}: t(${lit(text)}, { field: t('Added') })`)
   }
-  return { init, query, bar }
+  return { init, query, bar, names }
 }
 
 function listPage(e) {
   const { init, toJson } = formParts(e)
+  // "New Contact" in the app's language: the framework's 'New {thing}' with the record's own name, which pages translate anyway.
+  const NEW = `t('New {thing}', { thing: ${tr(e.singularTitle)} })`
   const labelCell = e.labelField ? `r.${e.labelField.key} || '#' + r.id` : "'#' + r.id"
   const cols = [`{ key: 'name', title: ${tr(e.labelField ? labelOf(e.labelField) : e.singularTitle)}, render: (r) => <a href={link('/${e.url}/:id', { id: r.id })}>{${labelCell}}</a> }`]
   for (const f of e.fields.filter((f) => f !== e.labelField)) cols.push(`{ key: '${f.key}', title: ${tr(labelOf(f))}, render: (r) => ${cellOf(f, 'r', e)}${f.type === 'money' || f.type === 'int' ? ', numeric: true' : ''} }`)
@@ -1151,6 +1173,10 @@ function listPage(e) {
   // The owner filter (and --assign's picker) lists the team; a link to users already loads it.
   if ((!e.shared || e.assign) && !e.links.some((l) => l.table === 'users')) L.push(`  const usersList = useQuery(() => call(client.api.users.names.$get()))`)
   L.push(`  const [form, setForm] = useState(empty)`)
+  L.push(`  /** The form shows at the top after the "New" button; the row just added is marked in the list. */`)
+  L.push(`  const [adding, setAdding] = useState(false)`)
+  L.push(`  const [added, setAdded] = useState<number | null>(null)`)
+  L.push(`  const [bad, setBad] = useState<Record<string, string>>({})`)
   if (e.kanban) {
     L.push(`  const [over, setOver] = useState<string | null>(null)`)
     L.push(`  const move = useAction(async (id: number, to: (typeof ${e.status.constName})[number]) => {`)
@@ -1158,15 +1184,22 @@ function listPage(e) {
     L.push(`    rows.reload()`)
     L.push(`  })`)
   }
+  const shownName = e.labelField ? `String(row.${e.labelField.key} || '#' + row.id)` : `'#' + row.id`
   L.push(`  const add = useAction(async () => {`)
   L.push(`    const f = form`)
-  L.push(`    await call(client.api.${e.url}.$post({ json: { ${toJson.join(', ')} } }))`)
+  L.push(`    const row = await call(client.api.${e.url}.$post({ json: { ${toJson.join(', ')} } }))`)
   L.push(`    setForm(empty)`)
+  L.push(`    setAdding(false)`)
+  L.push(`    setAdded(row.id)`)
+  L.push(`    toast(t('Added: {name}', { name: ${shownName} }), { action: { label: t('Open'), run: () => (window.location.hash = link('/${e.url}/:id', { id: row.id })) } })`)
   L.push(`    rows.reload()`)
   L.push(`  })`)
-  L.push(`  const submit = (e: FormEvent) => {`)
+  L.push(`  const submit = (e: FormEvent<HTMLFormElement>) => {`)
   L.push(`    e.preventDefault()`)
-  L.push(`    add.run()`)
+  L.push(`    // Missing and wrong values are said under their fields, in the app's language (not the browser's bubbles).`)
+  L.push(`    const found = invalidFields(e.currentTarget)`)
+  L.push(`    setBad(found)`)
+  L.push(`    if (!Object.keys(found).length) add.run()`)
   L.push(`  }`)
   L.push(`  const set = (k: keyof typeof empty) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })`)
   if (filtered) {
@@ -1177,7 +1210,12 @@ function listPage(e) {
     L.push(`  }`)
   }
   L.push('')
-  if (filtered) L.push(`  const filterSet = Object.entries(filter).some(([k, v]) => v !== noFilter[k as keyof typeof noFilter])`)
+  if (filtered) {
+    L.push(`  /** The filters that are on, by name: shown over the list with Reset, so rows never seem to vanish. */`)
+    L.push(`  const FILTER_NAMES: Record<keyof typeof noFilter, string> = { ${filters.names.join(', ')} }`)
+    L.push(`  const filtersOn = (Object.keys(noFilter) as (keyof typeof noFilter)[]).filter((k) => filter[k] !== noFilter[k]).map((k) => FILTER_NAMES[k])`)
+    L.push(`  const filterSet = filtersOn.length > 0`)
+  }
   L.push(`  return (`)
   L.push(`    <div className="cr-stack">`)
   L.push(`      <PageHeader`)
@@ -1191,42 +1229,48 @@ function listPage(e) {
     L.push(`              {t('${text}')}`)
     L.push(`            </a>`)
   }
-  L.push(`            <Button icon="plus" onClick={() => document.querySelector<HTMLElement>('#new input, #new select')?.focus()}>`)
-  L.push(`              {t('New record')}`)
+  L.push(`            <Button icon="plus" onClick={() => setAdding(true)}>`)
+  L.push(`              {${NEW}}`)
   L.push(`            </Button>`)
   L.push(`          </>`)
   L.push(`        }`)
   L.push(`      />`)
+  L.push(`      {adding && (`)
+  L.push(`        <FormCard title={${NEW}} onClose={() => setAdding(false)}>`)
+  L.push(`          <form onSubmit={submit} noValidate className="cr-form-grid">`)
+  L.push(formFields(e, 12, { checked: true }))
+  L.push(`            <ErrorText error={add.error} />`)
+  L.push(`            <div className="cr-actions">`)
+  L.push(`              <Button icon="plus" busy={add.busy}>{t('Add')}</Button>`)
+  L.push(`              <Button type="button" variant="secondary" onClick={() => setAdding(false)}>`)
+  L.push(`                {t('Cancel')}`)
+  L.push(`              </Button>`)
+  L.push(`            </div>`)
+  L.push(`          </form>`)
+  L.push(`        </FormCard>`)
+  L.push(`      )}`)
   if (filters.bar.length) {
     L.push(`      <div className="cr-toolbar">`)
     for (const b of filters.bar) L.push(`        ${b}`)
     L.push(`      </div>`)
   }
+  if (filtered) L.push(`      <FiltersOn names={filtersOn} onReset={() => setFilter(noFilter)} />`)
   if (e.kanban) kanban(e, L)
   else {
     L.push(`      <ErrorText error={rows.error} />`)
     L.push(`      <Table`)
     L.push(`        rows={rows.data?.rows}`)
+    L.push(`        highlight={added}`)
     if (filtered) {
       L.push(`        empty={filterSet ? t('Nothing matches these filters') : t('Nothing here yet')}`)
-      L.push(`        emptyText={filterSet ? undefined : t('Add the first one with the form below.')}`)
-      L.push(`        emptyActions={filterSet && <Button variant="secondary" onClick={() => setFilter(noFilter)}>{t('Clear filters')}</Button>}`)
-    }
+      L.push(`        emptyActions={filterSet ? <Button variant="secondary" onClick={() => setFilter(noFilter)}>{t('Clear filters')}</Button> : <Button icon="plus" onClick={() => setAdding(true)}>{${NEW}}</Button>}`)
+    } else L.push(`        emptyActions={<Button icon="plus" onClick={() => setAdding(true)}>{${NEW}}</Button>}`)
     L.push(`        columns={[`)
     for (const c of cols) L.push(`          ${c},`)
     L.push(`        ]}`)
     L.push(`      />`)
   }
   L.push(`      <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />`)
-  L.push(`      <section id="new">`)
-  L.push(`        <Card title={t('New record')}>`)
-  L.push(`          <form onSubmit={submit} className="cr-form-grid">`)
-  L.push(formFields(e, 12))
-  L.push(`            <ErrorText error={add.error} />`)
-  L.push(`            <Button icon="plus" busy={add.busy}>{t('Add')}</Button>`)
-  L.push(`          </form>`)
-  L.push(`        </Card>`)
-  L.push(`      </section>`)
   L.push(`    </div>`)
   L.push(`  )`)
   L.push(`}`)
@@ -1332,9 +1376,12 @@ function cardPage(e) {
       L.push(`    history.reload()`)
       L.push(`  })`)
     }
-    L.push(`  const submit = (e: FormEvent) => {`)
+    L.push(`  const [bad, setBad] = useState<Record<string, string>>({})`)
+    L.push(`  const submit = (e: FormEvent<HTMLFormElement>) => {`)
     L.push(`    e.preventDefault()`)
-    L.push(`    save.run()`)
+    L.push(`    const found = invalidFields(e.currentTarget)`)
+    L.push(`    setBad(found)`)
+    L.push(`    if (!Object.keys(found).length) save.run()`)
     L.push(`  }`)
   }
   L.push('')
@@ -1348,7 +1395,7 @@ function cardPage(e) {
   L.push(`      <PageHeader`)
   L.push(`        back={{ href: link('/${e.url}'), label: ${tr(e.title)} }}`)
   L.push(`        title={${title}}`)
-  if (e.status) L.push(`        badge={<Badge tone={stageTone(r.${e.status.key}, ${e.status.constName})}>{t(r.${e.status.key})}</Badge>}`)
+  if (e.status) L.push(`        badge={<Badge tone={stageTone(r.${e.status.key}, ${e.status.constName})}>{valueLabel(r.${e.status.key})}</Badge>}`)
   if (edit) {
     L.push(`        actions={`)
     L.push(`          !form && (`)
@@ -1368,8 +1415,8 @@ function cardPage(e) {
     L.push(`      <ErrorText error={remove.error} />`)
     L.push(`      <Card title={form ? t('Edit') : t('Details')}>`)
     L.push(`        {form ? (`)
-    L.push(`          <form onSubmit={submit} className="cr-form-grid">`)
-    L.push(formFields(e, 12, { withStatus: true, statusFrom: e.status ? `r.${e.status.key}` : null }))
+    L.push(`          <form onSubmit={submit} noValidate className="cr-form-grid">`)
+    L.push(formFields(e, 12, { withStatus: true, statusFrom: e.status ? `r.${e.status.key}` : null, checked: true }))
     L.push(`            <ErrorText error={save.error} />`)
     L.push(`            <div className="cr-actions">`)
     L.push(`              <Button busy={save.busy}>{t('Save')}</Button>`)
@@ -2147,7 +2194,7 @@ function entitySummary(e, written, tabs, activityAdded, kinds = null) {
 /** Texts of the list pages (search, filters, pages) and of the empty-PATCH answer, in template/base/app/locales/ru.ts. */
 /** The choices of whenOptions (app/ui/kit.tsx). */
 export const DATE_FILTER_TEXTS = ['All', 'Before today', 'Today', 'Next 7 days', 'Next 30 days', 'Last 30 days']
-const LIST_TEXTS = ['ID', 'CSV', 'Excel', 'Search', 'All', '{field} from', '{field} to', '{from}–{to} of {total}', 'Previous', 'Next', 'nothing to change: send at least one field']
+const LIST_TEXTS = ['ID', 'CSV', 'Excel', 'Search', 'All', '{field} from', '{field} to', '{from}–{to} of {total}', 'Previous', 'Next', 'nothing to change: send at least one field', ...FIRST_LOOK_TEXTS]
 /** Texts of file fields (kit FileField, the upload routes), in template/base/app/locales/ru.ts. */
 const FILE_TEXTS = ['Remove', 'file', 'file not found', 'send one file in the form field "file"', 'no more than 20 files here']
 

@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import { client, call } from '../api'
 import { Badge, Card, ErrorText, Pager, Select, Table, date, link, money, useQuery } from '../kit'
-import { statusTone } from '../PaymentsTab'
+import { providerName, statusTone } from '../PaymentsTab'
 import { t } from '../../i18n'
 
 const PAGE = 50
@@ -35,11 +35,11 @@ export function Payments() {
             key: 'what',
             title: t('For'),
             // rowGone: the row was deleted or its table is no longer payable (only admins see these, to refund them).
-            render: (p) => (p.rowGone ? `${p.paidTable} #${p.paidId} · ${t('row deleted')}` : <a href={link(`/${p.paidTable}/:id`, { id: p.paidId })}>{`${p.paidTable} #${p.paidId}${p.period ? ` · ${p.period}` : ''}`}</a>),
+            render: (p) => (p.rowGone ? `${p.paidTable} #${p.paidId} · ${t('row deleted')}` : <a href={link(`/${p.paidTable}/:id`, { id: p.paidId })}>{`${t(p.paidTable)} #${p.paidId}${p.period ? ` · ${p.period}` : ''}`}</a>),
           },
           { key: 'amount', title: t('Amount'), render: (p) => money(p.amountCents, p.currency) },
           { key: 'status', title: t('Status'), render: (p) => <Badge tone={statusTone(p.status)}>{t(p.status)}</Badge> },
-          { key: 'provider', title: t('Provider'), render: (p) => p.provider },
+          { key: 'provider', title: t('How paid'), render: (p) => (p.status === 'paid' || p.status === 'refunded' ? providerName(p.provider) : '') },
           { key: 'createdAt', title: t('Added'), render: (p) => date(p.createdAt) },
           { key: 'paidAt', title: t('Paid'), render: (p) => (p.paidAt ? date(p.paidAt) : '') },
         ]}

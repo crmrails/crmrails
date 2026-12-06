@@ -34,7 +34,7 @@ Each `add` prints what it wrote. `check`: one line of JSON; fix each item in `er
 
 Bookings: `add booking <plural> --resource <table>` (free slots, a public page); group classes with places: `add classes`; `crmrails help booking|classes`.
 
-Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk), `totals` (stock, debts), `files|jobs` (uploads, reminders, recurring jobs), `roles` (a technician sees assigned rows), `accounts` (residents see their rows), `public` (a catalog for visitors), `reports` (charts, export, print), `signin` (reset, 2FA), `payments`, `invoices`, `notifications` (Telegram, SMS), `theme`, `visual` (screenshots, what was pointed at).
+Recipes, `crmrails help <topic>`: `crm` (tasks, calendar, views, bulk), `totals` (stock, debts), `files|jobs` (uploads, reminders, recurring jobs), `roles` (technicians see their rows), `accounts` (residents see their rows), `public` (a visitor catalog), `reports` (charts, export, print), `signin` (reset, 2FA), `payments`, `invoices`, `notifications` (Telegram, SMS), `theme` (home cards), `visual` (screenshots, Point button).
 
 ## Where things go
 

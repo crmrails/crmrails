@@ -613,5 +613,22 @@
  "undo failed": "não foi possível desfazer",
  "this is no longer the latest change; reload the page": "esta já não é a última mudança; recarregue a página",
  "the changes open only on the computer where the app is built": "as mudanças só abrem no computador onde a aplicação é construída",
- "only the first admin of the app sees its changes": "só o primeiro administrador da aplicação vê as suas mudanças"
+ "only the first admin of the app sees its changes": "só o primeiro administrador da aplicação vê as suas mudanças",
+ "What needs you today, and your sections.": "O que precisa de você hoje e suas seções.",
+ "Menu": "Menu",
+ "Filtered by: {names}": "Filtrado por: {names}",
+ "Reset filters": "Limpar filtros",
+ "Filter: {field}": "Filtro: {field}",
+ "Fill this in": "Preencha este campo",
+ "Enter an e-mail address, like name@example.com": "Digite um endereço de e-mail, como nome@exemplo.com",
+ "Enter a number": "Digite um número",
+ "Check this value": "Verifique este valor",
+ "{what} not found or not yours": "Não encontrado ou não é seu: {what}",
+ "Added: {name}": "Adicionado: {name}",
+ "Open": "Abrir",
+ "Phone code at sign-in": "Código do celular ao entrar",
+ "Even with your password, nobody can sign in without the code from your phone.": "Mesmo com sua senha, ninguém entra sem o código do seu celular.",
+ "How paid": "Forma de pagamento",
+ "by hand": "manualmente",
+ "New {thing}": "Adicionar: {thing}"
 }

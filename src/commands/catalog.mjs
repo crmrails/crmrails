@@ -205,7 +205,7 @@ export async function addCatalog(argv, { root = findRoot(), snapshot = true, qui
   PH.push(`import { useState } from 'react'`)
   PH.push(`import { client, call } from '../api'`)
   PH.push(`import { useParams } from '../App'`)
-  PH.push(`import { ${used(pageCode, ['Badge', 'Card', 'DetailList', 'ErrorText', 'Field', 'Icon', 'Input', 'Pager', 'SearchInput', 'Skeleton', 'Table', 'date', 'dateTime', 'link', 'money', 'stageTone', 'useQuery']).join(', ')} } from '../kit'`)
+  PH.push(`import { ${used(pageCode, ['Badge', 'Card', 'DetailList', 'ErrorText', 'Field', 'Icon', 'Input', 'Pager', 'SearchInput', 'Skeleton', 'Table', 'date', 'dateTime', 'link', 'money', 'stageTone', 'useQuery', 'valueLabel']).join(', ')} } from '../kit'`)
   PH.push(`import { t } from '../../i18n'`)
   const page = PH.join('\n') + '\n\n' + pageCode + '\n'
 

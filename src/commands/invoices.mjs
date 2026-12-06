@@ -13,6 +13,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { findRoot, loadConfig, saveConfig, listFiles } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
+import { addHomeCard } from '../lib/home.mjs'
 import { addTableRight, addGlobalUnique, RIGHTS_FILE } from '../lib/rights.mjs'
 import { addTexts, todoLine } from '../lib/i18n.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
@@ -549,6 +550,9 @@ export async function addInvoices(argv, { root = findRoot() } = {}) {
       insertAtMarker(root, { file: card, marker: `${s}-imports`, line: `import { InvoicesOfCustomer } from './Invoices'` })
       insertAtMarker(root, { file: card, marker: `${s}-tabs`, line: `{ key: 'invoices', title: t('Invoices'), content: <InvoicesOfCustomer customerId={r.id} /> },` })
     } else out.push(`  by hand: put <InvoicesOfCustomer customerId={…} /> from './Invoices' on the page of a ${N.cWord}`)
+    // The home page: what is owed and overdue, for roles that read invoices.
+    const home = addHomeCard(root, { component: 'InvoicesHome', from: './Invoices', table: 'invoices' })
+    if (home) out.push(`  by hand: ${home}`)
     // Who may do what: managers their own documents and lines, everyone reads the tax rates; one sequence of numbers.
     addTableRight(root, 'invoices', { rows: 'own', can: 'WORK' })
     addTableRight(root, 'invoiceLines', { rows: 'own', can: 'WORK' })

@@ -3,7 +3,7 @@ title: Theming a crmrails app: logo, colours, dark mode
 description: The default look of a crmrails app from 0.5.0: light and dark modes, crmrails theme options, UI blocks, contrast warnings, upgrading older apps.
 h1: Theming
 order: 10.5
-llms: the default look from 0.5.0, dark mode, `crmrails theme` options, UI blocks, contrast warnings in check, upgrading older apps, `--font system`
+llms: the default look from 0.5.0, the home page cards, forms and tables on phones (0.10.0), dark mode, `crmrails theme` options, UI blocks, contrast warnings in check, upgrading older apps, `--font system`
 ---
 
 This page describes how a crmrails app looks and how to change it, for the person who owns the app and the agent who builds it. The default theme and `crmrails theme` are {{since: 0.5.0}}. An app made with 0.4.0 has a plain stylesheet (`app/ui/styles.css`) that you edit by hand; check your version with `npx crmrails --version`.
@@ -15,6 +15,16 @@ Every page of a new app uses one theme: a sidebar that collapses (a drawer on ph
 ![Contacts list in the default light theme: sidebar, search and filters, saved views, rows with e-mail, phone and company links](https://crmrails.com/screens/contacts.webp)
 
 Generated pages already use it: lists (a title with the count, export and New, filters, saved views, a bulk bar), record pages (back link, status pill, Edit, Delete behind a dialog, tabs), kanban boards, calendars, booking schedules and the public slot picker, class schedules, reports, catalogs, sign-in and password pages. More screenshots are on the [home page](https://crmrails.com/#screens); every component, rendered live with light and dark and a few accents, is on the [UI kit](https://crmrails.com/ui-kit) page.
+
+## The home page, forms and phones
+
+{{since: 0.10.0}} (not released yet). The home page shows each person what needs them today, then links to the sections they may open. Generators add the cards: `add invoices` (what is owed, what is overdue), `add booking` (bookings today and in the next 7 days), `add tasks` (my overdue tasks and today's) and `add report` (this month's total). A card shows only to a role that may read its table in `app/rights.ts`, and a report's card only when the summed column is not hidden from the role; its numbers come from the same routes as the pages, which `crmrails check` calls as every role.
+
+The lists that `add entity` writes say "New Contact" in the app's language and open the form at the top of the page with the first field focused. Required fields are marked, and a missing or wrong value is said under its field in the app's language rather than in the browser's bubble. After saving, a message says "Added: <name>" with a link, and the new row is marked. Filters are labelled "Filter: Company" so they are not mistaken for the form's fields, and a line over the list names the filters that are on, with Reset filters.
+
+On a phone the button of the menu says Menu, and each table row becomes a card with every value under its column's title, so a row's buttons stay next to its name; on a wider screen the first column stays in view while the table scrolls. The month calendar keeps all seven days on the screen. `crmrails try --visual` fails when a table row's link or button sits past a phone's edge.
+
+Apps made before get these parts from `bunx crmrails upgrade` where the files are as crmrails wrote them.
 
 ## Dark mode
 
@@ -51,7 +61,7 @@ What it writes: `app/ui/theme.css` (the font and the accent family for both mode
 
 ## Ready-made UI blocks
 
-Pages are built from the blocks in `app/ui/kit.tsx` (more in `app/ui/blocks.tsx`, re-exported by the kit), so a hand-written page looks like a generated one: `PageHeader`, `Card`, `Table` (numeric columns, empty state), `Button` (primary, secondary, ghost, danger; `size`, `icon`, `busy`), `Field` (help, error, required), `Badge` and `stageTone` for status values, `EmptyState`, `Alert`, `toast`, `Dialog`, `ConfirmButton`, `Menu`, `Avatar`, `SearchInput`, `SlotPicker`, `Stat` and `Icon`. Layout classes: `cr-stack`, `cr-row`, `cr-toolbar`, `cr-form-grid`, `cr-form`, `cr-muted`, `cr-display`. The full list: `bunx crmrails help theme`, or the [theme recipe](https://crmrails.com/docs/recipes/theme). Each block and class, rendered with the shipped CSS next to the code that writes it: [UI kit](https://crmrails.com/ui-kit).
+Pages are built from the blocks in `app/ui/kit.tsx` (more in `app/ui/blocks.tsx`, re-exported by the kit), so a hand-written page looks like a generated one: `PageHeader`, `Card`, `Table` (numeric columns, empty state), `Button` (primary, secondary, ghost, danger; `size`, `icon`, `busy`), `Field` (help, error, required), `Badge` and `stageTone` for status values, `valueLabel` (a status or role in words), `EmptyState`, `Alert`, `toast`, `Dialog`, `ConfirmButton`, `Menu`, `Avatar`, `SearchInput`, `SlotPicker`, `Stat`, `SummaryCard` (a home page card), `FormCard` (a form at the top), `FiltersOn`, `invalidFields` and `Icon`. Layout classes: `cr-stack`, `cr-row`, `cr-toolbar`, `cr-form-grid`, `cr-form`, `cr-muted`, `cr-display`. The full list: `bunx crmrails help theme`, or the [theme recipe](https://crmrails.com/docs/recipes/theme). Each block and class, rendered with the shipped CSS next to the code that writes it: [UI kit](https://crmrails.com/ui-kit).
 
 ## Contrast warnings in `check`
 

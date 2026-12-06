@@ -16,7 +16,7 @@ Every role (`ROLES` in `app/db/auth.ts`) and every kind of outside account has i
 
 - `rows`: `own` (ownerId is the person), `all`, `none`, a column that links to users (`assigneeId`), or a rule you write in `ROW_RULES` (`app/api/_rights.ts`) for a team or a region: `myTeam: (user, table) => inArray(deals.ownerId, teamOf(user))`.
 - `can`: `read`, `create`, `update`, `delete`, `export` (the list as a file), `reassign` (hand rows to another person). Lists: `EVERYTHING`, `WORK`, `ADD`, `LOOK`.
-- `hide`: columns the role never gets. `allow('<table>')` drops them from the router's JSON and exports; a route elsewhere that shows the table leaves them out itself.
+- `hide`: columns the role never gets. `allow('<table>')` drops them from the router's JSON and exports; a route elsewhere that shows the table leaves them out itself. A sum or a total of a hidden column is hidden too: `crmrails check` changes the column on the role's rows and fails when a GET answer moves with it; answer `null` for that number (`hiddenFields(c.req.raw)` from `./_rights`) or 403.
 - `shows`: columns of linked tables the role sees through these rows by design (a ticket's assignee sees the customer's name); check does not flag them.
 - Default deny: a role, an account kind or a table that is not listed gets nothing: 403 on its routes, no rows from `visibleTo`. A new table: managers get a line from `add entity`; other roles get nothing until you add one.
 - `ACCOUNT_RIGHTS`: what each account kind (`add accounts`) sees: its record (`rows: 'id'`) and rows linked to it (`rows: '<link>'`), with `can` and `hide` as for roles; the account routes read it through `allowAccount('<table>')`.

@@ -613,5 +613,22 @@
  "undo failed": "Rückgängig machen ist fehlgeschlagen",
  "this is no longer the latest change; reload the page": "das ist nicht mehr die letzte Änderung; laden Sie die Seite neu",
  "the changes open only on the computer where the app is built": "die Änderungen öffnen sich nur auf dem Computer, auf dem die App gebaut wird",
- "only the first admin of the app sees its changes": "nur der erste Administrator der App sieht ihre Änderungen"
+ "only the first admin of the app sees its changes": "nur der erste Administrator der App sieht ihre Änderungen",
+ "What needs you today, and your sections.": "Was heute ansteht, und Ihre Bereiche.",
+ "Menu": "Menü",
+ "Filtered by: {names}": "Gefiltert nach: {names}",
+ "Reset filters": "Filter zurücksetzen",
+ "Filter: {field}": "Filter: {field}",
+ "Fill this in": "Bitte ausfüllen",
+ "Enter an e-mail address, like name@example.com": "Geben Sie eine E-Mail-Adresse ein, z. B. name@beispiel.de",
+ "Enter a number": "Geben Sie eine Zahl ein",
+ "Check this value": "Bitte prüfen Sie diesen Wert",
+ "{what} not found or not yours": "{what} nicht gefunden oder nicht Ihres",
+ "Added: {name}": "Hinzugefügt: {name}",
+ "Open": "Öffnen",
+ "Phone code at sign-in": "Code vom Telefon bei der Anmeldung",
+ "Even with your password, nobody can sign in without the code from your phone.": "Selbst mit Ihrem Passwort kann sich niemand ohne den Code von Ihrem Telefon anmelden.",
+ "How paid": "Bezahlt per",
+ "by hand": "von Hand",
+ "New {thing}": "Neu: {thing}"
 }

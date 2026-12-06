@@ -48,6 +48,8 @@ export const RU = {
   Status: 'Статус',
   Paid: 'Оплачено',
   Provider: 'Способ',
+  'How paid': 'Как оплачено',
+  'by hand': 'отмечено вручную',
   All: 'Все',
   due: 'к оплате',
   pending: 'ждёт подтверждения',

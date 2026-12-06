@@ -4,7 +4,7 @@
 //        node scripts/smoke.mjs --jobs [N]   (or SMOKE_JOBS=N): the sections in N worker processes, each with its own temp
 // folder, port range, Postgres cluster; N defaults to min(4, cpus - 2). Output: one block per section, then the same last
 // line as a sequential run. SMOKE_TIMES=1 prints each section's seconds to stderr (the table SECTION_SECONDS below).
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual|changes runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual|changes|firstlook runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -23,9 +23,9 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes', 'firstlook']
 // Every section in the order a sequential run takes them.
-const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes', 'firstlook']
 // Set by --jobs for its worker processes: the comma-separated sections this worker runs (SMOKE_ONLY is applied by the coordinator).
 const WORKER = process.env.SMOKE_WORKER_SECTIONS
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (WORKER !== undefined ? WORKER.split(',').includes(section) : !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
@@ -75,6 +75,7 @@ const SECTION_SECONDS = {
   langs: [22, 34],
   visual: [65, 68],
   changes: [60, 90],
+  firstlook: [70, 100],
 }
 
 /**
@@ -318,6 +319,7 @@ const SECTION_RUN = {
   langs: langsSection,
   visual: visualSection,
   changes: changesSection,
+  firstlook: firstlookSection,
 }
 try {
   if (PG) await startPostgres()
@@ -1425,7 +1427,7 @@ async function i18nSection() {
   ok(ruCheck.ok && ruCheck.tests.failed === 0 && !ruCheck.warnings.some((w) => w.check === 'i18n'), `the Russian CRM passes check with every text translated (${JSON.stringify({ errors: ruCheck.errors, warnings: ruCheck.warnings.slice(0, 5) })})`)
   const fmt = spawnSync('bun', ['-e', "const { money, dateTime } = await import('./app/ui/kit.tsx'); const { t, translateError } = await import('./app/i18n.ts'); console.log(JSON.stringify([money(12345).replace(/\\s/g, ' '), t('too many requests, try again in {retry} s', { retry: 5 }), translateError('contact not found'), dateTime(0)]))"], { cwd: ru, encoding: 'utf8' })
   const [rub, retry, notFound] = fmt.status === 0 ? JSON.parse(fmt.stdout.trim().split('\n').pop()) : []
-  ok(rub === '123,45 ₽' && /[а-я]/.test(retry ?? '') && retry.includes('5') && notFound === 'Не найдено: контакт', `money() in rubles, server messages in Russian (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
+  ok(rub === '123,45 ₽' && /[а-я]/.test(retry ?? '') && retry.includes('5') && notFound === 'Не найдено или не ваше: контакт', `money() in rubles, server messages in Russian (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
 
   // add entity: labels in Russian go straight into t(); an English one becomes a TODO and one warning.
   ok(rcli('add', 'entity', 'cars', 'make:text!=Марка', 'vin:text', '--title', 'Автомобили').status === 0, 'add entity with Russian labels')
@@ -1436,7 +1438,7 @@ async function i18nSection() {
   ok(carsCheck.ok && i18nWarnings.length === 1 && i18nWarnings[0].file === 'app/locales/ru.ts' && i18nWarnings[0].message.includes("'Vin'"), `vin without a label is the one warning, at app/locales/ru.ts (${JSON.stringify(i18nWarnings)})`)
   const homePath = join(ru, 'app', 'ui', 'pages', 'Home.tsx')
   const home = readFileSync(homePath, 'utf8')
-  writeFileSync(homePath, home.replace("{t('Pick a section on the left.')}", "{t('Pick a section on the left.')} {t('Brand new text')}"))
+  writeFileSync(homePath, home.replace("description={t('What needs you today, and your sections.')}", "description={t('What needs you today, and your sections.') + t('Brand new text')}"))
   const newText = JSON.parse(rcli('check').stdout).warnings.filter((w) => w.check === 'i18n' && w.message.includes('Brand new text'))
   ok(newText.length === 1 && newText[0].file === 'app/ui/pages/Home.tsx' && newText[0].line > 1 && newText[0].fix.includes('app/locales/ru.ts'), `a new t() text without a translation is a warning with file and line (${JSON.stringify(newText)})`)
   writeFileSync(homePath, home)
@@ -6379,9 +6381,9 @@ async function langsSection() {
   // Words that are the same in English (brands, abbreviations, cognates); anything else equal to its key is an English leak.
   const SAME = {
     es: ['CRM', 'no', 'ID', 'CSV', 'Excel', 'Total', '{n} min', 'Telegram', 'SMS', 'Error'],
-    de: ['CRM', 'Name', 'Team', 'Status', 'Details', 'ID', 'CSV', 'Excel', 'Navigation', 'Telegram', 'SMS', 'Website'],
-    pt: ['CRM', 'ID', 'CSV', 'Excel', 'Total', '{n} min', 'E-mail', 'Telegram', 'SMS'],
-    fr: ['CRM', 'Contact', 'image', 'Contacts', 'ID', 'CSV', 'Excel', 'Total', 'Notes', 'Navigation', 'Pages', 'Client', 'E-mail', 'Places', 'Minutes', 'Dates', 'absent', 'place', 'Source', 'Page', 'Telegram', 'SMS', 'Notifications', 'contact', 'Date'],
+    de: ['CRM', 'Name', 'Team', 'Status', 'Details', 'ID', 'CSV', 'Excel', 'Navigation', 'Telegram', 'SMS', 'Website', 'Filter: {field}'],
+    pt: ['CRM', 'ID', 'CSV', 'Excel', 'Total', '{n} min', 'E-mail', 'Telegram', 'SMS', 'Menu'],
+    fr: ['CRM', 'Contact', 'image', 'Contacts', 'ID', 'CSV', 'Excel', 'Total', 'Notes', 'Navigation', 'Pages', 'Client', 'E-mail', 'Places', 'Minutes', 'Dates', 'absent', 'place', 'Source', 'Page', 'Telegram', 'SMS', 'Notifications', 'contact', 'Date', 'Menu'],
   }
   const vars = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join()
   for (const lang of LANGS) {
@@ -6474,7 +6476,7 @@ async function langsSection() {
   ok(es.created && green.ok && green.tests.failed === 0 && !green.warnings.some((w) => w.check === 'i18n'), `the Spanish CRM passes check with every text translated (${es.brief(green)} ${JSON.stringify(green.warnings?.slice(0, 3))})`)
   const fmt = spawnSync('bun', ['-e', "const { money, date } = await import('./app/ui/kit.tsx'); const { t, translateError, WEEK_START } = await import('./app/i18n.ts'); console.log(JSON.stringify([money(1234567).replace(/\\s/g, ' '), date('2026-03-05T12:00:00Z'), t('{n} selected', { n: 1 }), t('{n} selected', { n: 3 }), t('Delete {n} rows?', { n: 2 }), translateError('contact not found'), translateError('too many requests, try again in 5 s'), WEEK_START]))"], { cwd: es.dir, encoding: 'utf8' })
   const shown = fmt.status === 0 ? JSON.parse(fmt.stdout.trim().split('\n').pop()) : []
-  ok(shown[0] === '$12,345.67' && shown[1] === '5/3/2026' && shown[2] === '1 seleccionado' && shown[3] === '3 seleccionados' && shown[4] === '¿Eliminar 2 registros?' && shown[5] === 'No encontrado: contacto' && /^Demasiadas solicitudes.*5 s$/.test(shown[6] ?? '') && shown[7] === 7, `es-MX: money in MXN as Mexico writes it, day first, plural forms by n, server messages translated, weeks from Sunday (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
+  ok(shown[0] === '$12,345.67' && shown[1] === '5/3/2026' && shown[2] === '1 seleccionado' && shown[3] === '3 seleccionados' && shown[4] === '¿Eliminar 2 registros?' && shown[5] === 'No encontrado o no es suyo: contacto' && /^Demasiadas solicitudes.*5 s$/.test(shown[6] ?? '') && shown[7] === 7, `es-MX: money in MXN as Mexico writes it, day first, plural forms by n, server messages translated, weeks from Sunday (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
   const EPORT = await freePort()
   await startServer({}, { cwd: es.dir, port: EPORT })
   try {
@@ -6677,6 +6679,171 @@ export function Broken() {
   ok(up.status === 0 && up.stdout.includes('Point button') && ['app/dev/plugin.ts', 'app/dev/inspector.ts', 'app/dev/selection.ts'].every((f) => existsSync(join(vapp, f))) && readFileSync(join(vapp, 'bunfig.toml'), 'utf8').includes('./app/dev/plugin.ts') && readFileSync(join(vapp, 'server.ts'), 'utf8').includes("'/__crmrails/selection'"), `crmrails upgrade adds the Point button to an older app (${up.stdout.trim().slice(0, 200)})`)
   rmSync(vapp, { recursive: true, force: true })
   rmSync(out, { recursive: true, force: true })
+}
+
+// ---- first look (0.10): the home summary per role, "New <thing>" forms that open at the top, checks in the app's
+// language, a confirmation after saving, tables as cards on a phone, values in plain words ----
+async function firstlookSection() {
+  const x = scratchApp('firstlook')
+  ok(x.created, 'create an app for the first look')
+  const steps = [
+    x.run('add', 'entity', 'companies', 'name:text:required'),
+    x.run('add', 'entity', 'contacts', 'name:text:required', 'email:email', 'stage:status:lead,won,no_show', 'company:ref:companies', 'amount:money', 'phone:text', 'city:text'),
+    x.run('add', 'tasks', '--on', 'contacts'),
+    x.run('add', 'report', 'sales', '--from', 'contacts', '--group', 'createdAt:month', '--sum', 'amount', '--title', 'Sales'),
+    x.run('add', 'invoices', '--customer', 'companies'),
+    x.run('add', 'entity', 'masters', 'name:text:required', '--shared'),
+    x.run('add', 'booking', 'appointments', '--resource', 'masters'),
+    x.run('add', 'role', 'intern', '--can', 'contacts:read'),
+  ]
+  ok(steps.every((s) => s.status === 0), `entities, tasks, a report, invoices, a booking and a role (${steps.map((s) => s.stderr.trim()).filter(Boolean).join(' | ').slice(0, 400)})`)
+  edit(x.file('app/rights.ts'), "    contacts: { rows: 'own', can: LOOK },", "    contacts: { rows: 'own', can: LOOK, hide: ['amountCents'] },")
+  const home = readFileSync(x.file('app/ui/pages/Home.tsx'), 'utf8')
+  ok(
+    ["reads(user.role, 'invoices') && <InvoicesHome", "reads(user.role, 'tasks') && <TasksHome", "reads(user.role, 'contacts', 'amountCents') && <SalesReportHome", "reads(user.role, 'appointments') && <AppointmentsHome"].every((s) => home.includes(s)) && !/on the left/i.test(home),
+    `the home page has a card from each generator, each behind reads() of app/rights.ts, and no "on the left" (${home.split('\n').filter((l) => l.includes('reads(user.role')).join(' | ')})`,
+  )
+  const list = readFileSync(x.file('app/ui/pages/Contacts.tsx'), 'utf8')
+  ok(
+    list.includes("{t('New {thing}', { thing: t('Contact') })}") && !list.includes('New record') && list.includes("<FormCard title={t('New {thing}', { thing: t('Contact') })}") && list.includes('noValidate') && list.includes('invalidFields(e.currentTarget)') && list.includes("<Field label={t('Name')} required error={bad.name}>") && list.includes("toast(t('Added: {name}'") && list.includes('highlight={added}'),
+    'the list says "New Contact", opens the form at the top, checks it in the app\'s language, marks required fields, confirms what was added and marks its row',
+  )
+  const toolbar = list.slice(list.indexOf('<div className="cr-toolbar">'), list.indexOf('<FiltersOn'))
+  ok(toolbar.includes("t('Filter: {field}', { field: t('Company') })") && !toolbar.includes("<Field label={t('Company')}>") && list.includes('<FiltersOn names={filtersOn} onReset={() => setFilter(noFilter)} />'), 'a list filter is never labelled like a field of the form, and the filters that are on show with Reset')
+  ok(list.includes('valueLabel(r.stage)') && readFileSync(x.file('app/ui/pages/Invoices.tsx'), 'utf8').includes("t('Filter: {field}', { field: t('Company') })"), 'statuses show in plain words; the invoices filter is labelled apart from the form too')
+  const c1 = x.checkOf()
+  ok(c1.ok, `check passes with the home cards and a role that may not see the amounts (${x.brief(c1)})`)
+  // On purpose: the report sums a column hidden from the intern role. check must catch it.
+  const reportApi = x.file('app/api/salesReport.ts')
+  const reportText = readFileSync(reportApi, 'utf8')
+  writeFileSync(reportApi, reportText.replace(/ *if \(hiddenFields\(c\.req\.raw\)\.includes\('amountCents'\)\)[^\n]*\n/, ''))
+  const leak = x.checkOf()
+  writeFileSync(reportApi, reportText)
+  ok(!leak.ok && leak.errors.some((e) => e.check === 'rights' && e.file === 'app/api/salesReport.ts' && e.message.includes('contacts.amountCents') && e.message.includes('hides from that role') && e.fix.includes("reads(user.role, 'contacts', 'amountCents')")), `check fails when a sum reaches a role that has its column hidden (${x.brief(leak)})`)
+  const labels = spawnSync('bun', ['-e', "const { valueLabel } = await import('./app/ui/kit.tsx'); const { translateError } = await import('./app/i18n.ts'); const { reads } = await import('./app/ui/pages/Home.tsx'); console.log(JSON.stringify([valueLabel('no_show'), valueLabel('manager'), translateError('company not found'), reads('intern', 'contacts'), reads('intern', 'contacts', 'amountCents'), reads('intern', 'invoices'), reads('admin', 'invoices')]))"], { cwd: x.dir, encoding: 'utf8' })
+  const [noShow, role, notYours, internReads, internSum, internInvoices, adminInvoices] = labels.status === 0 ? JSON.parse(labels.stdout.trim().split('\n').pop()) : []
+  ok(noShow === 'No show' && role === 'Manager' && notYours === 'Company not found or not yours' && internReads === 'some' && internSum === null && internInvoices === null && adminInvoices === 'all', `codes in plain words, "not found or not yours", and reads() per role (${labels.stdout.trim()}${labels.stderr.slice(0, 300)})`)
+
+  // A Spanish app: "New <thing>" and the checks in Spanish.
+  const es = scratchApp('firstlook-es', '--lang', 'es')
+  es.run('add', 'entity', 'clientes', 'nombre:text:required:label=Nombre', '--title', 'Clientes', '--singular-title', 'Cliente')
+  const esDict = existsSync(es.file('app/locales/es.ts')) ? readFileSync(es.file('app/locales/es.ts'), 'utf8') : ''
+  const catalogEs = JSON.parse(readFileSync(join(ROOT, 'src', 'locales', 'es.json'), 'utf8'))
+  const esCheck = es.checkOf()
+  ok(esDict.includes(`'New {thing}': '${catalogEs['New {thing}']}'`) && esDict.includes(`'Fill this in': '${catalogEs['Fill this in']}'`) && esDict.includes(`'Filter: {field}': '${catalogEs['Filter: {field}']}'`) && readFileSync(es.file('app/ui/pages/Clientes.tsx'), 'utf8').includes("{t('New {thing}', { thing: t('Cliente') })}") && !esCheck.warnings.some((w) => w.check === 'i18n'), `in a Spanish app the button reads "Añadir: Cliente", the checks are Spanish, nothing left to translate (${esDict.split('\n').filter((l) => /New |Fill this/.test(l)).join(' | ')} ${JSON.stringify(esCheck.warnings).slice(0, 300)})`)
+  rmSync(join(es.dir, '..'), { recursive: true, force: true })
+
+  // An app made by 0.9: crmrails upgrade gives it the home page, the shell, the Table and the texts.
+  const old = scratchApp('firstlook-old')
+  const before = (rel) => readFileSync(join(ROOT, 'src', 'theme', 'before-0.10', rel), 'utf8')
+  for (const rel of ['app/ui/pages/Home.tsx', 'app/ui/pages/Account.tsx', 'app/ui/pages/Team.tsx', 'app/ui/kit.tsx', 'app/ui/blocks.tsx']) writeFileSync(old.file(rel), before(rel))
+  writeFileSync(old.file('app/ui/crmrails.css'), readFileSync(old.file('app/ui/crmrails.css'), 'utf8').replace(/cr-table--cards/g, 'cr-table--x'))
+  edit(old.file('app/i18n.ts'), readFileSync(old.file('app/i18n.ts'), 'utf8').match(/  \/\/ A row of someone else[\s\S]*?\n  }\n/)[0], "  if (missing) return t('{what} not found', { what: t(missing[1]) })\n")
+  const up = old.run('upgrade')
+  const same = (rel) => readFileSync(old.file(rel), 'utf8') === readFileSync(join(ROOT, 'template', 'base', rel), 'utf8')
+  ok(up.status === 0 && up.stdout.includes('home summary') && ['app/ui/pages/Home.tsx', 'app/ui/pages/Account.tsx', 'app/ui/pages/Team.tsx', 'app/i18n.ts'].every(same) && readFileSync(old.file('app/ui/kit.tsx'), 'utf8').includes('highlight') && readFileSync(old.file('app/ui/blocks.tsx'), 'utf8').includes('export function SummaryCard') && readFileSync(old.file('app/ui/blocks.tsx'), 'utf8').includes("t('Menu')") && readFileSync(old.file('app/ui/crmrails.css'), 'utf8').includes('cr-table--cards'), `crmrails upgrade brings an untouched 0.9 app the home page, the Menu button, the Table and the stylesheet (${up.stdout.split('\n').filter((l) => l.includes('home summary')).join(' ').slice(0, 300)}${up.stderr.slice(0, 200)})`)
+  const oldAdd = old.run('add', 'entity', 'notes', 'title:text:required')
+  const oldCheck = old.checkOf()
+  ok(oldAdd.status === 0 && oldCheck.ok, `after the upgrade a new list page compiles and check passes (${old.brief(oldCheck)})`)
+  rmSync(join(old.dir, '..'), { recursive: true, force: true })
+
+  // Over HTTP and in the browser: every card shows each person only their own numbers.
+  const port = await freePort()
+  await startServer({}, { cwd: x.dir, port })
+  const { findBrowser, launch } = await import(pathToFileURL(join(ROOT, 'src', 'try', 'visual.mjs')).href)
+  try {
+    const boss = session(port)
+    await boss('POST', '/auth/setup', { email: 'boss@first.test', password: 'secret123', name: 'Boss' })
+    for (const [email, role] of [['ann@first.test', 'manager'], ['bob@first.test', 'manager'], ['ida@first.test', 'intern']]) await addPerson(boss, { email, name: email.split('@')[0], role, port })
+    const signIn = async (email) => {
+      const s = session(port)
+      await s('POST', '/auth/login', { email, password: 'secret123' })
+      return s
+    }
+    const [ann, bob, ida] = [await signIn('ann@first.test'), await signIn('bob@first.test'), await signIn('ida@first.test')]
+    const yesterday = new Date(Date.now() - 86400000).toISOString()
+    const company = (await ann('POST', '/companies', { name: 'Acme' })).body
+    await ann('POST', '/contacts', { name: 'Zoe Ash', amountCents: 5000, companyId: company.id })
+    await ann('POST', '/tasks', { title: 'Call Zoe', due: yesterday })
+    const inv = (await ann('POST', '/invoices', { kind: 'invoice', customerId: company.id })).body
+    await ann('POST', `/invoices/${inv.id}/lines`, { description: 'Work', quantity: 1, unitCents: 10000 })
+    const sent = await ann('POST', `/invoices/${inv.id}/send`)
+    const sums = async (s) => (await s('GET', '/invoices/summary')).body
+    const [annSum, bobSum] = [await sums(ann), await sums(bob)]
+    ok(sent.status === 200 && annSum.open === 1 && annSum.owedCents > 0 && bobSum.open === 0 && bobSum.owedCents === 0 && (await ida('GET', '/invoices/summary')).status === 403 && (await ida('GET', '/reports/sales')).status === 403, `the routes behind the cards: Ann's invoice is owed to her only; the intern gets none (${JSON.stringify({ annSum, bobSum })})`)
+    const browser = findBrowser()
+    if (browser.none) console.log(`- no Chrome on this machine (${browser.none}): the home cards, the form and the phone layout not checked in a browser`)
+    else {
+      const cdp = launch(browser.path, { lang: 'en', locale: 'en-US' })
+      try {
+        const open = async (who, path, { phone = false } = {}) => {
+          const { browserContextId } = await cdp.send('Target.createBrowserContext', { disposeOnDetach: true })
+          const cookie = who.cookie()
+          const at = cookie.indexOf('=')
+          await cdp.send('Storage.setCookies', { browserContextId, cookies: [{ name: cookie.slice(0, at), value: cookie.slice(at + 1), url: `http://127.0.0.1:${port}`, httpOnly: true, sameSite: 'Lax' }] })
+          const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId })
+          const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+          const s = (m, p) => cdp.send(m, p, sessionId)
+          await s('Emulation.setDeviceMetricsOverride', phone ? { width: 390, height: 844, deviceScaleFactor: 2, mobile: true } : { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
+          await s('Page.navigate', { url: `http://127.0.0.1:${port}/#${path}` })
+          const evaluate = async (expression) => (await s('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value
+          const until = async (expression, ms = 10000) => {
+            let v = null
+            for (let end = Date.now() + ms; Date.now() < end && !v; ) {
+              v = await evaluate(expression)
+              if (!v) await new Promise((r) => setTimeout(r, 100))
+            }
+            return v
+          }
+          return { evaluate, until }
+        }
+        // The cards as each person sees them: title → { label: value }, once every number has loaded.
+        const cardsOf = async (who) => {
+          const page = await open(who, '/')
+          await page.until("document.querySelector('.cr-pagehead') && !document.querySelector('.cr-summary .cr-skel') && document.querySelectorAll('.cr-summary').length > 0 || document.querySelector('.cr-home__links') && !document.querySelector('.cr-summary')")
+          await new Promise((r) => setTimeout(r, 300))
+          return page.evaluate("JSON.stringify({ text: document.body.innerText, cards: Object.fromEntries([...document.querySelectorAll('.cr-summary')].map((c) => [c.getAttribute('aria-label'), Object.fromEntries([...c.querySelectorAll('.cr-summary__item')].map((i) => [i.querySelector('.cr-caption').textContent, i.querySelector('.cr-stat__value').textContent]))])) })").then(JSON.parse)
+        }
+        const [bossHome, annHome, bobHome, idaHome] = [await cardsOf(boss), await cardsOf(ann), await cardsOf(bob), await cardsOf(ida)]
+        ok(['Invoices', 'My tasks', 'Sales', 'Appointments'].every((c) => bossHome.cards[c]) && !/on the left/i.test(bossHome.text) && bossHome.text.includes('Contacts'), `the admin's home: invoices, tasks, this month's sales, appointments, and the sections (${JSON.stringify(Object.keys(bossHome.cards))})`)
+        ok(annHome.cards['My tasks']?.Overdue === '1' && annHome.cards.Sales?.['This month'] === '$50.00' && annHome.cards.Invoices?.Owed !== '$0.00', `Ann's cards count her overdue task, her sales and what she is owed (${JSON.stringify(annHome.cards)})`)
+        ok(bobHome.cards['My tasks']?.Overdue === '0' && bobHome.cards.Sales?.['This month'] === '$0.00' && bobHome.cards.Invoices?.Owed === '$0.00', `another manager's cards hold none of Ann's numbers (${JSON.stringify(bobHome.cards)})`)
+        ok(!idaHome.cards.Sales && !idaHome.cards.Invoices && !idaHome.cards['My tasks'] && idaHome.text.includes('Contacts'), `the intern sees no card of what is hidden from her or not hers to read, only her sections (${JSON.stringify(idaHome.cards)})`)
+        // The form: opens at the top with focus, says what is missing in English (not the browser's bubble), confirms, marks the row.
+        const page = await open(boss, '/contacts')
+        await page.until("[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'New Contact')")
+        const opened = await page.evaluate("(async () => { [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'New Contact').click(); await new Promise((r) => setTimeout(r, 300)); const f = document.getElementById('new'); const r = f && f.getBoundingClientRect(); return { name: document.activeElement && document.activeElement.getAttribute('name'), top: r ? Math.round(r.top) : null, inView: !!r && r.top >= 0 && r.top < innerHeight, required: [...document.querySelectorAll('#new .cr-req')].length, novalidate: !!document.querySelector('#new form[novalidate]') } })()")
+        const missing = await page.evaluate("(async () => { document.querySelector('#new form').requestSubmit(); await new Promise((r) => setTimeout(r, 300)); return [...document.querySelectorAll('#new .cr-error')].map((e) => e.textContent.trim()) })()")
+        const saved = await page.evaluate("(async () => { const i = document.querySelector('#new input[name=name]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Yan Fox'); i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 100)); document.querySelector('#new form').requestSubmit(); for (let n = 0; n < 50 && !document.querySelector('tr.cr-row-new'); n++) await new Promise((r) => setTimeout(r, 100)); return { toast: [...document.querySelectorAll('.cr-toast')].map((t) => t.textContent).join(' '), row: document.querySelector('tr.cr-row-new')?.textContent ?? null, formGone: !document.getElementById('new') } })()")
+        ok(opened?.name === 'name' && opened.inView && opened.required >= 1 && opened.novalidate, `"New Contact" opens the form in view with the first field focused and required fields marked (${JSON.stringify(opened)})`)
+        ok(missing?.includes('Fill this in'), `an empty required field is said under it in the app's language (${JSON.stringify(missing)})`)
+        ok(saved?.toast.includes('Added: Yan Fox') && saved.toast.includes('Open') && saved.row?.includes('Yan Fox') && saved.formGone, `after saving: "Added: Yan Fox" with Open, and the new row is marked (${JSON.stringify(saved)})`)
+        // A phone: the Menu button has its word, and no link or button of a table row sits past the edge.
+        const phone = await open(boss, '/contacts', { phone: true })
+        await phone.until("document.querySelectorAll('tbody tr td').length > 3")
+        const fit = await phone.evaluate("JSON.stringify({ menu: [...document.querySelectorAll('.cr-top__menu-label')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.textContent), past: [...document.querySelectorAll('table a, table button')].filter((e) => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1).map((e) => e.textContent), wide: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1 })").then(JSON.parse)
+        ok(fit.menu.join() === 'Menu' && !fit.past.length && !fit.wide, `at 390x844 the menu button says Menu and every row's links fit on the screen (${JSON.stringify(fit)})`)
+      } finally {
+        await cdp.close()
+      }
+    }
+  } finally {
+    await stopServer()
+  }
+
+  // try --visual at 390x844: the list as cards has no action off the screen; a raw wide table with a row button does.
+  writeFileSync(x.file('app/ui/pages/WideRows.tsx'), `import { Button, Card } from '../kit'\n\nexport function WideRows() {\n  return (\n    <Card title="Wide rows">\n      <div style={{ overflowX: 'auto' }}>\n        <table style={{ minWidth: 900 }}>\n          <tbody>\n            <tr>\n              <td style={{ width: 800 }}>A row with its action far to the right</td>\n              <td>\n                <Button size="sm">Done</Button>\n              </td>\n            </tr>\n          </tbody>\n        </table>\n      </div>\n    </Card>\n  )\n}\n`)
+  edit(x.file('app/ui/pages.ts'), '// crmrails:page-imports', "import { WideRows } from './pages/WideRows'\n// crmrails:page-imports")
+  edit(x.file('app/ui/pages.ts'), '  // crmrails:pages-end', "  { path: '/wide-rows', title: 'Wide rows', component: WideRows, role: 'admin' },\n  // crmrails:pages-end")
+  const browserHere = (await import(pathToFileURL(join(ROOT, 'src', 'try', 'visual.mjs')).href)).findBrowser()
+  if (!browserHere.none) {
+    const tried = x.run('try', '--pages', '/contacts,/my-tasks,/wide-rows')
+    const found = tried.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l))
+    const off = found.filter((f) => f.what === 'action-off-screen')
+    ok(off.length > 0 && off.every((f) => f.page === '/wide-rows' && f.viewport === 'phone' && f.severity === 'error' && f.text === 'Done' && f.fix.includes('Table')) && tried.status === 1, `try --visual: a row button past a phone's edge is an error, found only on the raw wide table (${JSON.stringify(off.map((f) => `${f.page} ${f.viewport} ${f.text}`))})`)
+    ok(!found.some((f) => ['/contacts', '/my-tasks'].includes(f.page) && ['action-off-screen', 'sideways-scroll'].includes(f.what)), `the generated lists keep every action on a phone screen (${found.filter((f) => f.page !== '/wide-rows' && f.severity === 'error').map((f) => `${f.page} ${f.what} ${f.detail}`).join('; ').slice(0, 300)})`)
+  }
+  rmSync(join(x.dir, '..'), { recursive: true, force: true })
 }
 
 // ---- what changed, in plain words, and undo (crmrails status, changes, undo; the Changes page) ----

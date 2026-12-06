@@ -2,7 +2,7 @@
 // Each row opens /#/invoices/<id>, where its lines are written and it is sent, paid, credited or turned into an invoice.
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
-import { Badge, Button, Card, ErrorText, Field, Input, PageHeader, Pager, SearchInput, Select, Table, date, link, money, useAction, useQuery, type Tone } from '../kit'
+import { Badge, Button, Card, ErrorText, Field, FiltersOn, Input, PageHeader, Pager, SearchInput, Select, SummaryCard, Table, date, link, money, useAction, useQuery, type Tone } from '../kit'
 import { t } from '../../i18n'
 
 const PAGE = 50
@@ -18,8 +18,27 @@ const SOURCES: { source: string; what: string }[] = [
   // crmrails:invoice-sources-ui
 ]
 
+/** The home page's card (app/ui/pages/Home.tsx): what is owed on open invoices and how much is overdue, each a link to the list. */
+export function InvoicesHome() {
+  const summary = useQuery(() => call(client.api.invoices.summary.$get()))
+  const s = summary.data
+  // A role with the amounts hidden (app/rights.ts) gets null sums: it sees how many, not how much.
+  return (
+    <SummaryCard
+      title={t('Invoices')}
+      icon="receipt"
+      error={summary.error}
+      items={[
+        { label: t('Owed'), value: s && (s.owedCents == null ? s.open : money(s.owedCents)), href: link('/invoices') },
+        { label: t('Overdue'), value: s && (s.overdueCents == null ? s.overdue : money(s.overdueCents)), href: '#/invoices?overdue=1', bad: !!s?.overdue },
+      ]}
+    />
+  )
+}
+
 export function Invoices() {
-  const [filter, setFilter] = useState(noFilter)
+  // #/invoices?overdue=1 (the home page's link) opens the list with that filter on.
+  const [filter, setFilter] = useState(() => ({ ...noFilter, overdue: new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('overdue') === '1' ? '1' : '' }))
   const [offset, setOffset] = useState(0)
   const rows = useQuery(
     () =>
@@ -68,19 +87,23 @@ export function Invoices() {
       />
       <div className="cr-toolbar">
         <SearchInput value={filter.q} onChange={narrow('q')} placeholder={t('Number')} />
-        <Field label={t('Kind')}>
+        <Field label={t('Filter: {field}', { field: t('Kind') })}>
           <Select value={filter.kind} onChange={narrow('kind')} options={[{ value: '', label: t('All') }, ...Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label: t(label) }))]} />
         </Field>
         <Field label={t('Status')}>
           <Select value={filter.status} onChange={narrow('status')} options={[{ value: '', label: t('All') }, ...Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label: t(label) }))]} />
         </Field>
-        <Field label={t('__CUSTOMER_TITLE__')}>
+        <Field label={t('Filter: {field}', { field: t('__CUSTOMER_TITLE__') })}>
           <Select value={filter.customerId} onChange={narrow('customerId')} options={[{ value: '', label: t('All') }, ...(customers.data?.rows ?? []).map((c) => ({ value: c.id, label: String(c.__NAME__) }))]} />
         </Field>
         <Field label={t('Overdue')}>
           <Select value={filter.overdue} onChange={narrow('overdue')} options={[{ value: '', label: t('All') }, { value: '1', label: t('Overdue') }]} />
         </Field>
       </div>
+      <FiltersOn
+        names={(Object.keys(noFilter) as (keyof typeof noFilter)[]).filter((k) => filter[k] !== noFilter[k]).map((k) => ({ q: t('Number'), kind: t('Kind'), status: t('Status'), customerId: t('__CUSTOMER_TITLE__'), overdue: t('Overdue') })[k])}
+        onReset={() => setFilter(noFilter)}
+      />
       <ErrorText error={rows.error} />
       <InvoiceTable rows={rows.data?.rows} />
       <Pager offset={offset} limit={PAGE} total={rows.data?.total} onMove={setOffset} />

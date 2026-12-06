@@ -28,6 +28,17 @@ export function stageTone(value: string | null | undefined, values: readonly str
   return STAGES[(at - 1) % STAGES.length]
 }
 
+/**
+ * A stored value (a status, an enum value, a role) as people read it: its translation in app/locales, else the code in
+ * plain words ('no_show' → 'No show'), with a capital first letter. <Badge>{valueLabel(r.status)}</Badge>
+ */
+export function valueLabel(value: string | null | undefined): string {
+  if (!value) return ''
+  const text = t(value)
+  const plain = text === value ? value.replace(/[_-]+/g, ' ').trim() : text
+  return plain.charAt(0).toLocaleUpperCase() + plain.slice(1)
+}
+
 const PATH_ICONS: [RegExp, IconName][] = [
   [/^\/$/, 'house'],
   [/team|staff|user|employee/, 'users'],
@@ -260,6 +271,50 @@ export function Dialog({ open, title, children, actions, onClose, danger = false
 }
 
 /**
+ * A form that opens where the person is: right under the page header, scrolled into view, its first field focused; Esc or
+ * the close button closes it. {adding && <FormCard title={newTitle} onClose={() => setAdding(false)}><form …/></FormCard>}
+ */
+export function FormCard({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.scrollIntoView?.({ block: 'nearest' })
+    el.querySelector<HTMLElement>('input:not([type="hidden"]):not([type="checkbox"]), select, textarea')?.focus({ preventScroll: true })
+  }, [])
+  return (
+    <section ref={ref} id="new" className="cr-card cr-formcard" aria-label={title} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <header className="cr-card__head">
+        <h2 className="cr-h2">{title}</h2>
+        <div className="cr-actions">
+          <button type="button" className="cr-btn cr-btn--ghost cr-btn--icon cr-btn--sm" aria-label={t('Close')} onClick={onClose}>
+            <Icon name="x" />
+          </button>
+        </div>
+      </header>
+      <div className="cr-card__body">{children}</div>
+    </section>
+  )
+}
+
+/**
+ * The line over a filtered list: which filters are on and a button that clears them, so rows never seem to vanish.
+ *   <FiltersOn names={filtersOn} onReset={() => setFilter(noFilter)} />   (filtersOn: the labels of the filters that are set)
+ */
+export function FiltersOn({ names, onReset }: { names: string[]; onReset: () => void }) {
+  if (!names.length) return null
+  return (
+    <div className="cr-filters-on" role="status">
+      <Icon name="list-filter" />
+      <span>{t('Filtered by: {names}', { names: names.join(', ') })}</span>
+      <button type="button" className="cr-btn cr-btn--ghost cr-btn--sm" onClick={onReset}>
+        {t('Reset filters')}
+      </button>
+    </div>
+  )
+}
+
+/**
  * A button that asks first, for what cannot be undone: the question names the object, the confirm button repeats the verb.
  *   <ConfirmButton title={t('Delete this record?')} confirm={t('Delete')} onConfirm={() => remove.run()}>{t('Delete')}</ConfirmButton>
  */
@@ -430,6 +485,47 @@ export function Stat({ label, value, children }: { label: string; value: ReactNo
   )
 }
 
+/**
+ * A card of the home page: a title and a few numbers, each a link to the list behind it (bad: in red, like overdue ones).
+ *   <SummaryCard title={title} icon="receipt" items={[{ label, value: money(cents), href: '#/invoices' }]} />
+ * A value of undefined is still loading (a grey bar); null is not shown to this person (a dash).
+ */
+export function SummaryCard({ title, icon, items, error }: { title: string; icon?: IconName; items: { label: string; value: ReactNode; href?: string; bad?: boolean }[]; error?: string | null }) {
+  return (
+    <section className="cr-card cr-summary" aria-label={title}>
+      <header className="cr-card__head">
+        <h2 className="cr-h2">
+          {icon && <Icon name={icon} />}
+          {title}
+        </h2>
+      </header>
+      <div className="cr-card__body cr-summary__items">
+        {error ? (
+          <p className="cr-error">{error}</p>
+        ) : (
+          items.map((i) => {
+            const inner = (
+              <>
+                <span className="cr-caption">{i.label}</span>
+                <span className={i.bad ? 'cr-stat__value cr-summary__bad' : 'cr-stat__value'}>{i.value === undefined ? <Skeleton width="3em" /> : i.value === null ? '—' : i.value}</span>
+              </>
+            )
+            return i.href ? (
+              <a key={i.label} className="cr-summary__item" href={i.href}>
+                {inner}
+              </a>
+            ) : (
+              <div key={i.label} className="cr-summary__item">
+                {inner}
+              </div>
+            )
+          })
+        )}
+      </div>
+    </section>
+  )
+}
+
 /** "Loading…" in the middle of the screen, or the error that stopped it. */
 export function Loading({ error }: { error?: string | null }) {
   return <div className="cr-loading">{error ? <p className="cr-error">{error}</p> : <span className="cr-row"><Spinner /> {t('Loading…')}</span>}</div>
@@ -496,8 +592,9 @@ export function AppShell({ nav, user, title, sideFoot, menuExtra, banner, onSign
       <button type="button" className="cr-drawer-scrim" aria-label={t('Close the menu')} onClick={() => setOpen(false)} />
       <div className="cr-shell__main">
         <header className="cr-top">
-          <button type="button" className="cr-btn cr-btn--ghost cr-btn--icon" aria-label={t('Show or hide the menu')} aria-expanded={open || !collapsed} onClick={toggle}>
+          <button type="button" className="cr-btn cr-btn--ghost cr-top__menu" aria-label={t('Menu')} aria-expanded={open || !collapsed} onClick={toggle}>
             <Icon name="panel-left" />
+            <span className="cr-top__menu-label">{t('Menu')}</span>
           </button>
           <div className="cr-top__spacer" />
           <Menu
@@ -512,7 +609,7 @@ export function AppShell({ nav, user, title, sideFoot, menuExtra, banner, onSign
           >
             <div className="cr-menu__head">
               <div style={{ fontWeight: 500 }}>{user.name}</div>
-              {(user.email || user.role) && <div className="cr-muted">{[user.email, user.role].filter(Boolean).join(' · ')}</div>}
+              {(user.email || user.role) && <div className="cr-muted">{[user.email, user.role && valueLabel(user.role)].filter(Boolean).join(' · ')}</div>}
             </div>
             <a className="cr-menu-item" href="#/account" role="menuitem">
               <Icon name="user" />

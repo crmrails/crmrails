@@ -390,3 +390,101 @@ export function ensureChanges(root) {
   ensureTexts(root, CHANGES_TEXTS)
   return out
 }
+
+// ---- first look (crmrails 0.10): the home summary, forms that open where the person is, tables on a phone ----
+const BEFORE_010 = join(FRAMEWORK_ROOT, 'src', 'theme', 'before-0.10')
+
+/** `/** … *\/ export function Name…` up to its closing brace at the start of a line, with the comment above it. */
+function blockOf(text, name) {
+  const at = text.search(new RegExp(`\\nexport function ${name}[(<]`))
+  if (at < 0) return null
+  const end = text.indexOf('\n}\n', at)
+  if (end < 0) return null
+  const comment = text.lastIndexOf('\n/**', at)
+  const start = comment >= 0 && !text.slice(comment, at).includes('\n}\n') && text.slice(comment, at).trimEnd().endsWith('*/') ? comment : at
+  return text.slice(start + 1, end + 3)
+}
+
+/** Texts of the 0.10 pages and blocks (their Russian is in template/base/app/locales/ru.ts). */
+export const FIRST_LOOK_RU = ['New {thing}', 'What needs you today, and your sections.', 'Sections', 'Menu', 'Filter: {field}', 'Filtered by: {names}', 'Reset filters', 'Fill this in', 'Enter an e-mail address, like name@example.com', 'Enter a number', 'Check this value', '{what} not found or not yours', 'Added: {name}', 'Open', 'Phone code at sign-in', 'Even with your password, nobody can sign in without the code from your phone.', 'Close']
+
+/**
+ * An app made before 0.10: the home page with its card markers, the account and team pages, the kit's Table (cards on a
+ * phone, the row just added) and the shell (a Menu button with its word) where the app's copies are as crmrails 0.9 wrote
+ * them; the blocks pages of 0.10 use (valueLabel, FormCard, FiltersOn, SummaryCard, invalidFields) where missing; the
+ * stylesheet; "not found or not yours" in app/i18n.ts. Returns { changed, byHand }.
+ */
+export function ensureFirstLook(root) {
+  const out = { changed: [], byHand: [] }
+  const ui = join(root, 'app', 'ui')
+  if (!existsSync(join(ui, 'kit.tsx')) || !existsSync(join(ui, 'blocks.tsx'))) return out
+  const now = (rel) => readFileSync(join(TEMPLATE_DIR, rel), 'utf8')
+  const was = (rel) => readFileSync(join(BEFORE_010, rel), 'utf8')
+  const read = (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null)
+
+  // Whole pages, untouched since 0.9. The home page needs pageOpens and the Rights type of app/rights.ts.
+  const rights = read('app/rights.ts') ?? ''
+  for (const rel of ['app/ui/pages/Home.tsx', 'app/ui/pages/Account.tsx', 'app/ui/pages/Team.tsx']) {
+    const mine = read(rel)
+    if (mine === null || mine !== was(rel) || mine === now(rel)) continue
+    if (rel.endsWith('Home.tsx') && !(/export function pageOpens\b/.test(rights) && /export type Rights\b/.test(rights))) continue
+    writeFileSync(join(root, rel), now(rel))
+    out.changed.push(rel)
+  }
+
+  // blocks.tsx: the new blocks where missing; the shell, if untouched.
+  let blocks = read('app/ui/blocks.tsx')
+  const added = []
+  for (const name of ['valueLabel', 'FormCard', 'FiltersOn', 'SummaryCard']) {
+    if (new RegExp(`export function ${name}\\b`).test(blocks)) continue
+    blocks = `${blocks.trimEnd()}\n\n${blockOf(now('app/ui/blocks.tsx'), name)}`
+    added.push(name)
+  }
+  const shell = blockOf(blocks, 'AppShell')
+  if (shell && shell === blockOf(was('app/ui/blocks.tsx'), 'AppShell')) {
+    blocks = blocks.replace(shell, blockOf(now('app/ui/blocks.tsx'), 'AppShell'))
+    added.push('AppShell (a Menu button with its word)')
+  }
+  if (added.length) {
+    writeFileSync(join(ui, 'blocks.tsx'), blocks)
+    out.changed.push(`app/ui/blocks.tsx (${added.join(', ')})`)
+  }
+
+  // kit.tsx: invalidFields where missing; the Table, if untouched.
+  let kit = read('app/ui/kit.tsx')
+  const kitAdded = []
+  const table = blockOf(kit, 'Table')
+  if (table && table === blockOf(was('app/ui/kit.tsx'), 'Table')) {
+    kit = kit.replace(table, blockOf(now('app/ui/kit.tsx'), 'Table'))
+    kitAdded.push('Table: cards on a phone, highlight')
+  } else if (table && !table.includes('highlight')) out.byHand.push("app/ui/kit.tsx: the Table was changed by the app; give it highlight and data-label on each cell as a new app's Table has, or pages of 0.10 do not compile")
+  if (!/export function invalidFields\b/.test(kit)) {
+    kit = `${kit.trimEnd()}\n\n${blockOf(now('app/ui/kit.tsx'), 'invalidFields')}`
+    kitAdded.push('invalidFields')
+  }
+  if (kitAdded.length) {
+    writeFileSync(join(ui, 'kit.tsx'), kit)
+    out.changed.push(`app/ui/kit.tsx (${kitAdded.join(', ')})`)
+  }
+
+  // The stylesheet is crmrails's own (the app's rules are in styles.css): written again with the 0.10 rules.
+  const css = read('app/ui/crmrails.css')
+  if (css !== null && !css.includes('cr-table--cards')) {
+    writeFileSync(join(ui, 'crmrails.css'), frameworkCss())
+    out.changed.push('app/ui/crmrails.css')
+  }
+
+  // app/i18n.ts: a 404 says the row may be someone else's.
+  const i18n = read('app/i18n.ts')
+  const oldMissing = "  if (missing) return t('{what} not found', { what: t(missing[1]) })\n"
+  if (i18n?.includes(oldMissing)) {
+    const tpl = now('app/i18n.ts')
+    const from = tpl.indexOf('  // A row of someone else is "not found" too')
+    const to = tpl.indexOf('  const exists = ', from)
+    writeFileSync(join(root, 'app', 'i18n.ts'), i18n.replace(oldMissing, tpl.slice(from, to)))
+    out.changed.push('app/i18n.ts (not found or not yours)')
+  }
+  const texts = ensureTexts(root, FIRST_LOOK_RU)
+  if (texts.length) out.changed.push(`${localeFile(appLang(root))} (${texts.length} texts)`)
+  return out
+}

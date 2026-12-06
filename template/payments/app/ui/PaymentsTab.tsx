@@ -7,6 +7,9 @@ import { t } from '../i18n'
 
 export const statusTone = (s: string) => (s === 'paid' ? 'good' : s === 'failed' ? 'bad' : s === 'pending' ? 'info' : 'neutral')
 export const isOpen = (s: string) => s === 'due' || s === 'pending' || s === 'failed'
+/** How a payment came, in words: 'manual' (marked paid by staff) → "by hand", 'stripe' → "Stripe". */
+export const providerName = (provider: string) => (provider === 'manual' ? t('by hand') : provider.charAt(0).toUpperCase() + provider.slice(1))
+
 /** Send the browser to the provider's page, or stay (manual payments have none). */
 export const goPay = (r: { redirectUrl: string | null }) => {
   if (r.redirectUrl) window.location.href = r.redirectUrl
@@ -50,7 +53,7 @@ export function PaymentsTab({ table, id, subscription = false }: { table: string
               </>
             ),
           },
-          { key: 'paidAt', title: t('Paid'), render: (p) => (p.paidAt ? `${date(p.paidAt)} · ${p.provider}` : '') },
+          { key: 'paidAt', title: t('Paid'), render: (p) => (p.paidAt ? `${date(p.paidAt)} · ${providerName(p.provider)}` : '') },
           {
             key: 'x',
             title: '',

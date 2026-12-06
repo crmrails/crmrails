@@ -613,5 +613,22 @@
  "undo failed": "l’annulation a échoué",
  "this is no longer the latest change; reload the page": "ce n’est plus le dernier changement ; rechargez la page",
  "the changes open only on the computer where the app is built": "les changements ne s’ouvrent que sur l’ordinateur où l’application est construite",
- "only the first admin of the app sees its changes": "seul le premier administrateur de l’application voit ses changements"
+ "only the first admin of the app sees its changes": "seul le premier administrateur de l’application voit ses changements",
+ "What needs you today, and your sections.": "Ce qui vous attend aujourd’hui, et vos rubriques.",
+ "Menu": "Menu",
+ "Filtered by: {names}": "Filtré par : {names}",
+ "Reset filters": "Réinitialiser les filtres",
+ "Filter: {field}": "Filtre : {field}",
+ "Fill this in": "Remplissez ce champ",
+ "Enter an e-mail address, like name@example.com": "Saisissez une adresse e-mail, comme nom@exemple.fr",
+ "Enter a number": "Saisissez un nombre",
+ "Check this value": "Vérifiez cette valeur",
+ "{what} not found or not yours": "Introuvable ou pas à vous : {what}",
+ "Added: {name}": "Ajouté : {name}",
+ "Open": "Ouvrir",
+ "Phone code at sign-in": "Code du téléphone à la connexion",
+ "Even with your password, nobody can sign in without the code from your phone.": "Même avec votre mot de passe, personne ne peut se connecter sans le code de votre téléphone.",
+ "How paid": "Mode de paiement",
+ "by hand": "à la main",
+ "New {thing}": "Ajouter : {thing}"
 }
