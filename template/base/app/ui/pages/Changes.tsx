@@ -1,5 +1,5 @@
-// Changes, for admins: what the last changes to the app did, in plain words (who may now see or change what, money,
-// messages, public pages, deleted data), newest first, and Undo for the latest one (code and data together).
+// Changes, for admins: what every change to the app since it was created did, in plain words (who may now see or change
+// what, money, messages, public pages, deleted data), newest first, and Undo for the latest one (code and data together).
 import { client, call } from '../api'
 import { Alert, Badge, Card, ConfirmButton, EmptyState, ErrorText, PageHeader, dateTime, useAction, useQuery } from '../kit'
 import { t } from '../../i18n'
@@ -20,10 +20,10 @@ export function Changes() {
     <div className="cr-stack">
       <PageHeader title={t('Changes')} count={entries.length} description={t('What each change to the app did, newest first. Items marked "Check this" give someone new access or delete data.')} />
       <ErrorText error={list.error ?? undo.error} />
-      {list.data && !entries.length && <EmptyState icon="history" title={t('No changes yet')}>{t('Each change made with crmrails appears here.')}</EmptyState>}
+      {list.data && !entries.length && <EmptyState icon="history" title={t('No changes yet')}>{t('Each change to the app appears here, newest first.')}</EmptyState>}
       {entries.map((e, i) => (
         <Card
-          key={e.snapshot}
+          key={`${e.snapshot}${e.created ? '-created' : ''}`}
           title={dateTime(e.at)}
           actions={
             i === 0 && list.data?.undo === e.snapshot ? (

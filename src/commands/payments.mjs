@@ -78,6 +78,10 @@ export const RU = {
   'row deleted': 'запись удалена',
   'this is paid already; waiting for the provider to confirm it': 'Это уже оплачено; ждём подтверждения от платёжной системы',
   'a payment of this is under way; try again in a few minutes': 'Оплата уже идёт; попробуйте снова через несколько минут',
+  'Payment recorded: {amount} for {what}': 'Оплата записана: {amount} за {what}',
+  'Payment refunded: {amount} for {what}': 'Оплата возвращена: {amount} за {what}',
+  'Payment recorded for {what}': 'Оплата записана: {what}',
+  'Payment refunded for {what}': 'Оплата возвращена: {what}',
 }
 
 function parseArgs(argv) {

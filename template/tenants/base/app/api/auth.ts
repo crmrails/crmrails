@@ -15,6 +15,7 @@ import { sendMail } from './_mail'
 import { RESET_MS, VERIFY_MS, appLink, endSessions, hashToken, issueToken, passwordOk, secondFactorOk, takeToken } from './_signin'
 import { t } from '../i18n'
 import { hashPassword } from './_password'
+import { logEvent } from './_events'
 
 const SESSION_DAYS = 30
 
@@ -159,8 +160,9 @@ export const authRoutes = new Hono()
         .insert(users)
         .values({ email: invite.email, name: invite.name, role: invite.role, orgId: invite.orgId, passwordHash, emailVerifiedAt: now })
         .returning({ id: users.id })
-      return user
+      return { ...user, orgId: invite.orgId, name: invite.name, role: invite.role }
     })
+    await logEvent(user, 'user', user.id, 'created', t('{name} accepted the invitation and joined as {role}', { name: user.name, role: t(user.role) }))
     setCookie(c, SESSION_COOKIE, await startSession(user.id), cookieOptions)
     return c.json({ ok: true })
   })

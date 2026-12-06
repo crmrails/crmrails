@@ -1,6 +1,6 @@
 // A month of rows that have a date (crmrails add calendar): <MonthCalendar month={month} onMonth={setMonth} kind="datetime" items={...} />.
 // The pages that use it read the entity's own list (GET /api/<plural>?<field>From=…&<field>To=…), owner filter included.
-import { Button, Icon } from './kit'
+import { Button, Icon, fromLocalInput, toLocalInput } from './kit'
 import { LOCALE, WEEK_START, t } from '../i18n'
 
 export type CalendarItem = { id: number | string; at: string | number | Date; label: string; href: string; note?: string }
@@ -10,19 +10,20 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d
 
 /**
  * The first and the last moment of the month, as the list's <field>From / <field>To take them. A date field holds a whole
- * day stored at 00:00 UTC, so its month is counted in UTC; a moment (datetime) in the viewer's time zone.
+ * day stored at 00:00 UTC, so its month is counted in UTC; a moment (datetime) in the app's time zone (APP_TZ).
  */
 export function monthRange(month: Date, kind: 'date' | 'datetime') {
   const y = month.getFullYear()
   const m = month.getMonth()
   if (kind === 'date') return { from: new Date(Date.UTC(y, m, 1)).toISOString(), to: new Date(Date.UTC(y, m + 1, 1) - 1).toISOString() }
-  return { from: new Date(y, m, 1).toISOString(), to: new Date(new Date(y, m + 1, 1).getTime() - 1).toISOString() }
+  const first = (yy: number, mm: number) => fromLocalInput(`${yy + Math.floor(mm / 12)}-${pad((mm % 12) + 1)}-01T00:00`)
+  return { from: first(y, m), to: new Date(Date.parse(first(y, m + 1)) - 1).toISOString() }
 }
 
-/** The day an item falls on: a date by its UTC day (see monthRange), a moment by the viewer's day. */
+/** The day an item falls on: a date by its UTC day (see monthRange), a moment by its day in the app's time zone. */
 function dayOfItem(at: string | number | Date, kind: 'date' | 'datetime') {
   const d = new Date(at)
-  return kind === 'date' ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` : dayKey(d)
+  return kind === 'date' ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` : toLocalInput(d).slice(0, 10)
 }
 
 /** Weeks from WEEK_START (app/i18n.ts: Monday unless the locale given at create or lang starts weeks on Sunday, as en-US and pt-BR do), the days of the next and previous month greyed; `more` says the month has more rows than were loaded. */
@@ -37,7 +38,7 @@ export function MonthCalendar({ month, onMonth, items, kind, more = false }: { m
     const key = dayOfItem(item.at, kind)
     byDay.set(key, [...(byDay.get(key) ?? []), item])
   }
-  const today = dayKey(new Date())
+  const today = toLocalInput(new Date()).slice(0, 10)
   const shift = (n: number) => onMonth(new Date(month.getFullYear(), month.getMonth() + n, 1))
   return (
     <div className="cr-stack">

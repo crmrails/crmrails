@@ -30,7 +30,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureCleanLogs, ensureDeployFiles, ensureErrorLog, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureCleanLogs, ensureDates, ensureDeployFiles, ensureErrorLog, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -152,9 +152,10 @@ Usage:
   crmrails snapshot | undo [--code] [--force]
                                      save / restore code and the local database together (every generator takes a
                                      snapshot first); undo refuses when data entered since would be lost, unless --force
-  crmrails changes [--since <snapshot|git ref>] [--lang ru] [--json]
-                                     what changed since the last snapshot, in plain words for the person: who may now see
-                                     or change what, money, messages, public pages, deleted data (crmrails help changes);
+  crmrails changes [--since <snapshot|last|first|git ref>] [--lang ru] [--json]
+                                     every change since the app was created, newest first (--since last: since the last
+                                     snapshot), in plain words for the person: who may now see or change what, money,
+                                     messages, public pages, deleted data (crmrails help changes);
                                      --since a git ref runs that version's app/rights.ts and schema (without .env)
   crmrails status [--json]           the app as crmrails knows it: tables, rights, public pages, jobs, payments,
                                      settings with keys (names only), deploy targets
@@ -352,6 +353,15 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of quiet.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.10: days and times (date fields without a zone shift, times in APP_TZ), lists that reload after an action, app/api/_events.ts.
+  const dates = ensureDates(root)
+  if (dates.changed.length) {
+    const env = existsSync(join(root, '.env')) ? readFileSync(join(root, '.env'), 'utf8') : ''
+    const zone = /^APP_TZ=\S/m.test(env) ? '' : `; set APP_TZ in .env (e.g. APP_TZ=${Intl.DateTimeFormat().resolvedOptions().timeZone}) to show times in the business's time zone, else each viewer sees their own`
+    console.log(`days and times of crmrails ${VERSION}: ${dates.changed.join(', ')}${zone}`)
+    rights.other = true
+  }
+  for (const h of dates.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   return rights
 }
 

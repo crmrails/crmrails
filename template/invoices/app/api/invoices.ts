@@ -12,6 +12,8 @@ import { body, query } from './_validate'
 import { notFound, visibleTo } from './_owned'
 import { allow, can, handsOver, hiddenFields, rightOf, strip } from './_rights'
 import { logActivity } from './_activity'
+import { amount, logEvent } from './_events'
+import { t } from '../i18n'
 import {
   addLine,
   changeLine,
@@ -182,7 +184,15 @@ export const invoiceRoutes = new Hono<Env>()
     lineRight(c.get('user'), 'update')
     const data = c.req.valid('json')
     if (!Object.keys(data).length) return c.json({ error: 'nothing to change: send at least one field' }, 400)
-    return c.json(await changeLine(await docFor(c.get('user'), Number(c.req.param('id'))), Number(c.req.param('lineId')), data))
+    const doc = await docFor(c.get('user'), Number(c.req.param('id')))
+    const before = (await db.select({ unitCents: invoiceLines.unitCents }).from(invoiceLines).where(and(eq(invoiceLines.id, Number(c.req.param('lineId'))), eq(invoiceLines.invoiceId, doc.id))))[0]
+    const line = await changeLine(doc, Number(c.req.param('lineId')), data)
+    if (before && line.unitCents !== before.unitCents) {
+      const what = doc.number || t('draft')
+      const shown = !hiddenOf(c.get('user')).line.includes('unitCents')
+      await logEvent(c.get('user'), 'invoice', doc.id, 'updated', shown ? t('Price changed on {what}: {line}, {from} → {to}', { what, line: line.description, from: amount(before.unitCents), to: amount(line.unitCents) }) : t('Price changed on {what}: {line}', { what, line: line.description }))
+    }
+    return c.json(line)
   })
   .delete('/:id/lines/:lineId', async (c) => {
     lineRight(c.get('user'), 'delete')
@@ -214,7 +224,12 @@ export const invoiceRoutes = new Hono<Env>()
   // Money that came outside the app (bank transfer, cash), maybe part of the invoice.
   .post('/:id/mark-paid', body(payment), async (c) => {
     const user = c.get('user')
-    return c.json(await recordPayment(await docFor(user, Number(c.req.param('id'))), c.req.valid('json').amountCents, user.id))
+    const doc = await docFor(user, Number(c.req.param('id')))
+    const paid = await recordPayment(doc, c.req.valid('json').amountCents, user.id)
+    // The amount only for a role that sees what was paid (app/rights.ts hide).
+    const shown = !hiddenOf(user).doc.includes('paidCents') && !rightOf(user.role, 'payments')?.hide?.includes('amountCents')
+    await logEvent(user, 'invoice', doc.id, 'updated', shown ? t('Payment recorded: {amount} for {what}', { amount: amount(paid.amountCents, paid.currency), what: doc.number }) : t('Payment recorded for {what}', { what: doc.number }))
+    return c.json(paid)
   })
   // A secret link anyone can pay what is owed by (a new one replaces the old).
   .post('/:id/link', async (c) => c.json({ link: await payLinkFor(await docFor(c.get('user'), Number(c.req.param('id')))) }))

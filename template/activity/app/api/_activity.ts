@@ -19,14 +19,19 @@ function hiddenColumns(table?: string): string[] {
 
 /**
  * What an edit changed, for the log: changesOf(before, row, 'deals') → ': stage lead → won, amount 100.00 → 250.00'
- * ('' when nothing did). Cents show as units, links and people as #id, moments in UTC; files are left out, and so are
+ * ('' when nothing did). Cents show as units, links and people as #id, moments in APP_TZ; files are left out, and so are
  * columns app/rights.ts hides from someone (whoever reads the log would see them).
  */
 export function changesOf(before: Record<string, unknown>, after: Record<string, unknown>, table?: string): string {
   const skip = ['id', 'createdAt', 'updatedAt', 'orgId', 'externalSource', 'externalId', ...hiddenColumns(table)]
   const show = (key: string, v: unknown) => {
     if (v === null || v === undefined || v === '') return '—'
-    if (v instanceof Date) return v.toISOString().slice(0, 16).replace('T', ' ').replace(/ 00:00$/, '')
+    if (v instanceof Date) {
+      // A date field is its day (stored at UTC midnight); a moment is written in APP_TZ, as the pages show it.
+      if (v.toISOString().endsWith('T00:00:00.000Z')) return v.toISOString().slice(0, 10)
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: process.env.APP_TZ || 'UTC', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(v).map((x) => [x.type, x.value]))
+      return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`
+    }
     if (typeof v === 'number' && key.endsWith('Cents')) return (v / 100).toFixed(2)
     if (typeof v === 'number' && key.endsWith('Id')) return `#${v}`
     const text = String(v)

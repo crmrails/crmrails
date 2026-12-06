@@ -1,5 +1,6 @@
 // crmrails:public — uptime checks need no sign-in.
-// `crmrails ship` reads release (which build answers) and migrations (how many are applied) after a deploy.
+// `crmrails ship` reads release (which build answers) and migrations (how many are applied) after a deploy; the pages read
+// tz (APP_TZ in .env), the time zone they show times in.
 import { Hono } from 'hono'
 import { sql } from 'drizzle-orm'
 import { db } from '../db/client'
@@ -15,5 +16,5 @@ async function appliedMigrations() {
 
 export const healthRoutes = new Hono().get('/', async (c) => {
   await db.execute(sql`SELECT 1`)
-  return c.json({ ok: true, release: process.env.CRMRAILS_RELEASE ?? 'dev', migrations: await appliedMigrations() })
+  return c.json({ ok: true, release: process.env.CRMRAILS_RELEASE ?? 'dev', migrations: await appliedMigrations(), tz: process.env.APP_TZ || undefined })
 })

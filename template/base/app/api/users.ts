@@ -1,4 +1,5 @@
-// Team management: admins list people, invite them by e-mail and remove them. /names (id and name only) is open to
+// Team management: admins list people, invite them by e-mail, change their role and remove them
+// (each written to the Activity log, app/api/_events.ts). /names (id and name only) is open to
 // every signed-in user. An invited person sets their own password from a one-time link (POST /api/auth/accept-invite).
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
@@ -11,6 +12,7 @@ import { requireRole, requireUser, type Env } from './_guard'
 import { sendMail } from './_mail'
 import { INVITE_MS, appLink, newToken } from './_signin'
 import { t } from '../i18n'
+import { logEvent } from './_events'
 
 const publicFields = { id: users.id, email: users.email, name: users.name, role: users.role, twoFactor: users.totpOn, createdAt: users.createdAt }
 const inviteFields = { id: invites.id, email: invites.email, name: invites.name, role: invites.role, expiresAt: invites.expiresAt, createdAt: invites.createdAt }
@@ -44,6 +46,7 @@ export const teamRoutes = new Hono<Env>()
       subject: t('You are invited to {app}', { app: t('CRM') }),
       text: t('Hello, {name}. {who} invited you to the team. To set your password and sign in, open this link within 7 days: {link}', { name: data.name, who: c.get('user').name, link }),
     })
+    await logEvent(c.get('user'), 'user', invite.id, 'created', t('Invited {name} ({email}) as {role}', { name: data.name, email: data.email, role: t(data.role) }))
     return c.json({ ...invite, link })
   })
   .delete('/invites/:id', async (c) => {
@@ -51,14 +54,30 @@ export const teamRoutes = new Hono<Env>()
     if (!removed) throw new HTTPException(404, { message: 'invite not found' })
     return c.json({ ok: true })
   })
+  // Change a person's role: never one's own (another admin does it), so the app always keeps an admin.
+  .patch('/:id', body(z.object({ role: z.enum(ROLES) })), async (c) => {
+    const me = c.get('user')
+    const id = Number(c.req.param('id'))
+    const { role } = c.req.valid('json')
+    if (id === me.id) throw new HTTPException(400, { message: 'you cannot change your own role' })
+    const [person] = await db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and(eq(users.id, id)))
+    if (!person) throw new HTTPException(404, { message: 'person not found' })
+    if (person.role !== role) {
+      await db.update(users).set({ role }).where(and(eq(users.id, id)))
+      await logEvent(me, 'user', id, 'updated', t('Changed the role of {name}: {from} → {to}', { name: person.name, from: t(person.role), to: t(role) }))
+    }
+    return c.json({ ...person, role })
+  })
   .delete('/:id', async (c) => {
     const id = Number(c.req.param('id'))
     if (id === c.get('user').id) throw new HTTPException(400, { message: 'you cannot remove yourself' })
+    let removed
     try {
-      await db.delete(users).where(eq(users.id, id))
+      ;[removed] = await db.delete(users).where(eq(users.id, id)).returning({ id: users.id, name: users.name, email: users.email })
     } catch (e) {
       if (isForeignKeyError(e)) throw new HTTPException(409, { message: 'this person still owns records; reassign them first' })
       throw e
     }
+    if (removed) await logEvent(c.get('user'), 'user', id, 'deleted', t('Removed {name} ({email}) from the team', { name: removed.name, email: removed.email }))
     return c.json({ ok: true })
   })

@@ -153,6 +153,8 @@ export const INVOICES_RU = {
   'only the person who added it or an admin can change this': 'Изменить это может только тот, кто добавил, или администратор',
   invoice: 'счёт',
   'tax rate': 'ставка налога',
+  'Price changed on {what}: {line}, {from} → {to}': 'Цена изменена в {what}: {line}, {from} → {to}',
+  'Price changed on {what}: {line}': 'Цена изменена в {what}: {line}',
 }
 
 /** The prefixes of quotes and credit notes (PREFIX in template/invoices app/api/_invoices.ts). */

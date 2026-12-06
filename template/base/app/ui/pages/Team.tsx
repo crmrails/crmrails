@@ -2,9 +2,11 @@ import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
 import { Badge, Button, Card, ConfirmButton, ErrorText, Field, Input, PageHeader, Select, Table, date, useAction, useQuery } from '../kit'
 import { ROLES, type Role } from '../../db/auth'
+import { useUser } from '../App'
 import { t } from '../../i18n'
 
 export function Team() {
+  const me = useUser()
   const team = useQuery(() => call(client.api.users.$get()))
   const pending = useQuery(() => call(client.api.users.invites.$get()))
   const [form, setForm] = useState({ name: '', email: '', role: 'manager' as Role })
@@ -19,6 +21,10 @@ export function Team() {
     await call(client.api.users[':id'].$delete({ param: { id: String(id) } }))
     team.reload()
   })
+  // A role is changed by another admin, never one's own; the Activity log records who changed it.
+  const setRole = useAction(async (id: number, role: Role) => {
+    await call(client.api.users[':id'].$patch({ param: { id: String(id) }, json: { role } }))
+  })
   const revoke = useAction(async (id: number) => {
     await call(client.api.users.invites[':id'].$delete({ param: { id: String(id) } }))
     pending.reload()
@@ -30,13 +36,22 @@ export function Team() {
   return (
     <div className="cr-stack">
       <PageHeader title={t('Team')} count={team.data?.length} />
-      <ErrorText error={team.error ?? remove.error} />
+      <ErrorText error={team.error ?? remove.error ?? setRole.error} />
       <Table
           rows={team.data}
           columns={[
             { key: 'name', title: t('Name'), render: (u) => u.name },
             { key: 'email', title: t('Email'), render: (u) => u.email },
-            { key: 'role', title: t('Role'), render: (u) => <Badge tone={u.role === 'admin' ? 'accent' : 'neutral'}>{t(u.role)}</Badge> },
+            {
+              key: 'role',
+              title: t('Role'),
+              render: (u) =>
+                u.id === me.id ? (
+                  <Badge tone={u.role === 'admin' ? 'accent' : 'neutral'}>{t(u.role)}</Badge>
+                ) : (
+                  <Select aria-label={t('Role of {name}', { name: u.name })} value={u.role} disabled={setRole.busy} onChange={(e) => setRole.run(u.id, e.target.value as Role)} options={ROLES.map((r) => ({ value: r, label: t(r) }))} />
+                ),
+            },
             { key: '2fa', title: t('Two-factor sign-in'), render: (u) => (u.twoFactor ? t('on') : t('off')) },
             { key: 'since', title: t('Since'), render: (u) => date(u.createdAt) },
             { key: 'x', title: '', render: (u) => <ConfirmButton small title={t('Remove {name} from the team?', { name: u.name })} text={t('They can no longer sign in. Their rows stay.')} confirm={t('Remove')} onConfirm={() => remove.run(u.id)}>{t('Remove')}</ConfirmButton> },

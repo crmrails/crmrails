@@ -15,7 +15,7 @@ Bun + Hono + Drizzle ({{db}}) + React. The person you work for rarely reads code
 ## Commands
 
 - `bunx crmrails db` after editing `app/db/` (writes the migration, applied on start; `--redo` replaces the newest unapplied one).
-- After every change show the person what `bunx crmrails changes` says; `undo` restores code and data (`snapshot` before edits by hand).
+- After every change show the person `bunx crmrails changes --since last`; `undo` restores code and data (`snapshot` before hand edits).
 - `bun run dev` is for the person.
 - `bunx crmrails ship fly` puts the app online, no server; `logs --target prod`: its errors; `import` loads data from files or services.
 - Details: `crmrails help check|database|deploy|import|lists|owners|problems|public|rights|tests`.

@@ -369,7 +369,7 @@ function adminOnly(root, name, out) {
 }
 
 /** The texts of the Changes page (0.10), for the dictionary of an app not in English. */
-export const CHANGES_TEXTS = ['Changes', 'Check this', 'Worth a look', 'For information', 'What each change to the app did, newest first. Items marked "Check this" give someone new access or delete data.', 'No changes yet', 'Each change made with crmrails appears here.', 'Undo this change?', 'The app goes back to how it was before this change: its code and its data together.', 'Undo', 'Nothing that matters to people changed.', 'Undo works on the computer where the app is built.', 'undo works only where the app is built (bun run dev)', 'undo failed', 'this is no longer the latest change; reload the page', 'the changes open only on the computer where the app is built', 'only the first admin of the app sees its changes']
+export const CHANGES_TEXTS = ['Changes', 'Check this', 'Worth a look', 'For information', 'What each change to the app did, newest first. Items marked "Check this" give someone new access or delete data.', 'No changes yet', 'Each change to the app appears here, newest first.', 'Undo this change?', 'The app goes back to how it was before this change: its code and its data together.', 'Undo', 'Nothing that matters to people changed.', 'Undo works on the computer where the app is built.', 'undo works only where the app is built (bun run dev)', 'undo failed', 'this is no longer the latest change; reload the page', 'the changes open only on the computer where the app is built', 'only the first admin of the app sees its changes']
 
 /**
  * The Changes page of crmrails 0.10 for older apps: app/api/changes.ts and app/ui/pages/Changes.tsx, mounted at /changes,
@@ -560,3 +560,85 @@ export function ensureCleanLogs(root) {
   }
   return { changed, byHand }
 }
+
+// ---- days and times (crmrails 0.10): date fields without a time zone, times in APP_TZ, lists reload after an action ----
+/** The pieces of kit.tsx crmrails 0.9 wrote (src/lib/legacy/kit-0.9.tsx): queries, input, times. */
+function legacyKit() {
+  const text = readFileSync(join(FRAMEWORK_ROOT, 'src', 'lib', 'legacy', 'kit-0.9.tsx'), 'utf8')
+  const part = (name) => text.split(`// ---- ${name} ----\n`)[1].split('// ---- ')[0]
+  return { queries: part('queries'), input: part('input'), times: part('times') }
+}
+/** The same pieces of today's template kit.tsx. */
+function templateKit() {
+  const kit = readFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'kit.tsx'), 'utf8')
+  const between = (from, to) => kit.slice(kit.indexOf(from), kit.indexOf(to, kit.indexOf(from)))
+  return {
+    queries: between('/** What useQuery reloads after an action', '/**\n * primary: the one main action'),
+    input: between('/** A text field; type="date"', 'export function Select('),
+    times: between('// ---- days and times ----', '/** A stored file:'),
+  }
+}
+
+/**
+ * An app made before 0.10: in app/ui/kit.tsx, date fields shown as their own day whatever the viewer's time zone, times
+ * shown and entered in APP_TZ, date inputs in the app's own format (DayInput), every list and record reloaded after an
+ * action (changed()); main.tsx reads APP_TZ from /api/health, which answers it; the crm calendar places moments in APP_TZ;
+ * app/api/_events.ts for the Activity log. Only pieces as crmrails wrote them are replaced. Returns { changed, byHand }.
+ */
+export function ensureDates(root) {
+  const out = { changed: [], byHand: [] }
+  const ui = join(root, 'app', 'ui')
+  const kitPath = join(ui, 'kit.tsx')
+  if (!existsSync(kitPath)) return out
+  if (existsSync(join(root, 'app', 'api', '_guard.ts'))) out.changed.push(...ensureTemplateFiles(root, ['app/api/_events.ts']))
+  let kit = readFileSync(kitPath, 'utf8')
+  if (!kit.includes('export function DayInput(')) {
+    const was = legacyKit()
+    const now = templateKit()
+    const done = []
+    for (const [name, what] of [['times', 'dates and times'], ['input', 'date inputs'], ['queries', 'reload after an action']]) {
+      if (kit.includes(was[name])) {
+        kit = kit.replace(was[name], now[name])
+        done.push(what)
+      } else out.byHand.push(`app/ui/kit.tsx: ${what} were changed by hand; take ${name === 'times' ? 'the "days and times" section (date, dateTime, toLocalInput, fromLocalInput, DayInput)' : name === 'input' ? 'Input (type="date" → DayInput)' : 'useQuery, useAction and changed()'} from a new app's kit.tsx`)
+    }
+    // DayInput lives in the times section: without it, Input stays as it was.
+    if (done.includes('date inputs') && !done.includes('dates and times')) {
+      kit = kit.replace(now.input, was.input)
+      done.splice(done.indexOf('date inputs'), 1)
+    }
+    if (done.length) {
+      if (!/\btype ChangeEvent\b/.test(kit)) kit = kit.replace(/import \{ useCallback, useEffect, useState, /, 'import { useCallback, useEffect, useState, type ChangeEvent, ')
+      kit = kit.replace(/import \{([^}\n]*)\} from '\.\.\/i18n'/, (all, names) => (/\bLANG\b/.test(names) ? all : `import {${names.replace(/^ /, ' LANG, ')}} from '../i18n'`))
+      writeFileSync(kitPath, kit)
+      out.changed.push(`app/ui/kit.tsx (${done.join(', ')})`)
+    }
+  }
+  const mainPath = join(ui, 'main.tsx')
+  if (existsSync(mainPath) && kit.includes('export async function loadTimeZone(')) {
+    const main = readFileSync(mainPath, 'utf8')
+    if (main === readFileSync(join(FRAMEWORK_ROOT, 'src', 'lib', 'legacy', 'main-0.9.tsx'), 'utf8')) {
+      copyFileSync(join(TEMPLATE_DIR, 'app', 'ui', 'main.tsx'), mainPath)
+      out.changed.push('app/ui/main.tsx (reads APP_TZ before the first render)')
+    } else if (!main.includes('loadTimeZone')) out.byHand.push("app/ui/main.tsx: render after loadTimeZone() from './kit' (void loadTimeZone().then(() => createRoot(…).render(<App />)))")
+  }
+  const health = join(root, 'app', 'api', 'health.ts')
+  const line = "migrations: await appliedMigrations() })"
+  if (existsSync(health)) {
+    const text = readFileSync(health, 'utf8')
+    if (text.includes(line)) {
+      writeFileSync(health, text.replace(line, "migrations: await appliedMigrations(), tz: process.env.APP_TZ || undefined })"))
+      out.changed.push('app/api/health.ts (answers APP_TZ)')
+    } else if (!text.includes('APP_TZ')) out.byHand.push('app/api/health.ts: answer tz: process.env.APP_TZ || undefined, the time zone pages show times in')
+  }
+  const cal = join(ui, 'Calendar.tsx')
+  if (existsSync(cal) && readFileSync(cal, 'utf8') === readFileSync(join(FRAMEWORK_ROOT, 'src', 'lib', 'legacy', 'Calendar-0.9.tsx'), 'utf8')) {
+    copyFileSync(join(FRAMEWORK_ROOT, 'template', 'crm', 'app', 'ui', 'Calendar.tsx'), cal)
+    out.changed.push('app/ui/Calendar.tsx (moments on their day in APP_TZ)')
+  }
+  if (out.changed.length) ensureTexts(root, DATE_TEXTS)
+  return out
+}
+
+/** The texts of DayInput, for the dictionary of an app not in English. */
+export const DATE_TEXTS = ['Write a date like {example}', 'Pick a date', 'Time']
