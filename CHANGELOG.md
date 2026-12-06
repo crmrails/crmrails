@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.1 — unreleased
+## 0.10.1 — 2026-12-06
 
 Fixes from the review of 0.10.0 and from the first non-programmer journey run. Upgrade with `bun add -d crmrails@latest` and `bunx crmrails upgrade`.
 
