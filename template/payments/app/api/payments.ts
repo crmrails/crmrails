@@ -1,15 +1,17 @@
 // Payments for staff (crmrails add payments): the charges of the rows they may see, paying online, pay links,
-// and "Mark paid" for money that came outside the app. Every query keeps visibleTo(user, payments.ownerId).
+// and "Mark paid" for money that came outside the app. Every query keeps visibleTo(user, payments.ownerId) and
+// ofVisibleRows(user): a charge goes with its row, so whoever no longer sees the row (handed to someone else) loses its charges.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
-import { and, count, desc, eq } from 'drizzle-orm'
+import { and, count, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { payments } from '../db/schema'
 import { requireUser, type Env, type SessionUser } from './_guard'
 import { body, query } from './_validate'
 import { notFound, visibleTo } from './_owned'
 import { activeProvider } from './_payments'
+import { PAYABLE } from './_payable'
 import { chargeFor, markPaid, markRefunded, newPayLink, payableOf, payableRow, returnUrl, startPayment } from './_billing'
 
 const STATUS = ['due', 'pending', 'paid', 'failed', 'refunded'] as const
@@ -22,9 +24,15 @@ const listQuery = z.object({
 })
 const rowInput = z.object({ table: z.string().min(1).max(60), id: z.number().int() })
 
-/** Charge `id`, if this user may see it; else 404. */
+/** Charges whose paid row this user may see (whatever the row's status: a paid invoice too). */
+function ofVisibleRows(user: SessionUser) {
+  const parts = Object.entries(PAYABLE).map(([table, p]) => and(eq(payments.paidTable, table), inArray(payments.paidId, db.select({ id: p.id }).from(p.id.table).where(visibleTo(user, p.owner)))))
+  return parts.length ? or(...parts) : sql`1 = 0`
+}
+
+/** Charge `id`, if this user may see it and the row it is for; else 404. */
 async function visiblePayment(user: SessionUser, id: number) {
-  const [row] = await db.select().from(payments).where(and(eq(payments.id, id), visibleTo(user, payments.ownerId)))
+  const [row] = await db.select().from(payments).where(and(eq(payments.id, id), visibleTo(user, payments.ownerId), ofVisibleRows(user)))
   if (!row) notFound('payment')
   return row
 }
@@ -38,6 +46,7 @@ export const paymentRoutes = new Hono<Env>()
     const f = c.req.valid('query')
     const where = and(
       visibleTo(c.get('user'), payments.ownerId),
+      ofVisibleRows(c.get('user')),
       f.table === undefined ? undefined : eq(payments.paidTable, f.table),
       f.rowId === undefined ? undefined : eq(payments.paidId, f.rowId),
       f.status === undefined ? undefined : eq(payments.status, f.status),

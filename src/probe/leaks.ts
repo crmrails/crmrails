@@ -35,7 +35,7 @@ export type LeakCtx = {
   RIGHTS: Record<string, Rights>
   ROW_RULES: Record<string, unknown>
   GLOBAL_UNIQUE: string[]
-  config: { entities?: Record<string, { fields?: { key: string; unique?: boolean; global?: boolean }[]; singular?: string }>; accounts?: Record<string, { record: string; recordKey: string }> }
+  config: { entities?: Record<string, { fields?: { key: string; unique?: boolean; global?: boolean }[]; singular?: string }>; accounts?: Record<string, { record: string; recordKey: string }>; payments?: Record<string, unknown> }
   A: Person
   B: Person
   manager: (n: string, opts?: { role?: string }) => Promise<Person>
@@ -154,6 +154,17 @@ export async function leakProbes(x: LeakCtx) {
       if (!['own', 'all'].includes(r.rows) && r.rows in c) {
         over[r.rows] = actor.id
         over.ownerId = other.id
+      }
+      // A charge (crmrails add payments) is reached through the row it is for: it is the actor's with a payable row of its own.
+      if ('paidTable' in c && 'paidId' in c) {
+        for (const p of Object.keys(x.config.payments ?? {})) {
+          const paid = await plant(p, depth + 1)
+          if (!paid) continue
+          over.paidTable = p
+          over.paidId = paid.id
+          break
+        }
+        if (over.paidTable === undefined) return null
       }
       for (const l of x.linksOf(t)) {
         if (l.key in over) continue

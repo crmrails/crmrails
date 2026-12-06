@@ -581,6 +581,7 @@
  "only a quote can become an invoice": "seul un devis devient une facture",
  "send the quote first": "envoyez d’abord le devis",
  "this quote has an invoice already": "ce devis a déjà une facture",
+ "another document has this number already": "un autre document porte déjà ce numéro",
  "a credit note is for a sent invoice": "un avoir porte sur une facture envoyée",
  "credit at most the quantity of the line": "créditez au plus la quantité de la ligne",
  "add a line first": "ajoutez d’abord une ligne",

@@ -293,7 +293,8 @@ const INSPECTOR_FILES = ['app/dev/plugin.ts', 'app/dev/inspector.ts', 'app/dev/s
  */
 export function ensureInspector(root) {
   const out = { changed: [], byHand: [] }
-  if (!existsSync(join(root, 'server.ts')) || !existsSync(join(root, 'app', 'ui', 'main.tsx')) || existsSync(join(root, 'app', 'dev', 'plugin.ts'))) return out
+  if (!existsSync(join(root, 'server.ts')) || !existsSync(join(root, 'app', 'ui', 'main.tsx'))) return out
+  if (existsSync(join(root, 'app', 'dev', 'plugin.ts'))) return localSelection(root, out)
   mkdirSync(join(root, 'app', 'dev'), { recursive: true })
   out.changed.push(...ensureTemplateFiles(root, INSPECTOR_FILES))
   const bunfig = join(root, 'bunfig.toml')
@@ -314,5 +315,30 @@ export function ensureInspector(root) {
       out.byHand.push(`server.ts: import { saveSelection } from './app/dev/selection' and, in routes, ${route[1]}`)
     }
   }
+  return out
+}
+
+/**
+ * An app made by crmrails 0.9.0 before the Point button's route took writes from this computer only: app/dev/selection.ts
+ * (a loopback peer and a Host of localhost) and the route in server.ts that passes the peer's address.
+ */
+function localSelection(root, out) {
+  const rel = 'app/dev/selection.ts'
+  const sel = existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null
+  if (sel && !sel.includes('function fromThisComputer(')) {
+    const old = "export async function saveSelection(req: Request) {\n  // Only the app's own page writes here: a JSON POST from another site is cross-origin and has another Origin.\n  if (req.headers.get('origin') !== new URL(req.url).origin) return new Response('forbidden', { status: 403 })\n"
+    const fresh = readFileSync(join(TEMPLATE_DIR, rel), 'utf8')
+    const now = fresh.slice(fresh.indexOf('/** Only this computer writes here'), fresh.indexOf("  if (!fromThisComputer(req, peer)) return new Response('forbidden', { status: 403 })\n") + "  if (!fromThisComputer(req, peer)) return new Response('forbidden', { status: 403 })\n".length)
+    if (sel.includes(old)) {
+      writeFileSync(join(root, rel), sel.replace(old, now))
+      out.changed.push(`${rel} (writes from this computer only)`)
+    } else out.byHand.push(`${rel}: refuse (403) unless the peer address is a loopback one and the Host is localhost, 127.0.0.1 or [::1] (see a new app's ${rel})`)
+  }
+  const server = readFileSync(join(root, 'server.ts'), 'utf8')
+  const oldRoute = '{ POST: (req) => (dev ? saveSelection(req) : '
+  if (server.includes(oldRoute)) {
+    writeFileSync(join(root, 'server.ts'), server.replace(oldRoute, '{ POST: (req, srv) => (dev ? saveSelection(req, srv.requestIP(req)?.address) : '))
+    out.changed.push('server.ts (the Point button route passes the address a request came from)')
+  } else if (server.includes('saveSelection(req)')) out.byHand.push("server.ts: pass the peer address to the Point button route: POST: (req, srv) => saveSelection(req, srv.requestIP(req)?.address)")
   return out
 }

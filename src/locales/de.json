@@ -581,6 +581,7 @@
  "only a quote can become an invoice": "nur aus einem Angebot wird eine Rechnung",
  "send the quote first": "senden Sie zuerst das Angebot",
  "this quote has an invoice already": "zu diesem Angebot gibt es schon eine Rechnung",
+ "another document has this number already": "ein anderes Dokument hat diese Nummer schon",
  "a credit note is for a sent invoice": "eine Gutschrift gilt einer versendeten Rechnung",
  "credit at most the quantity of the line": "schreiben Sie höchstens die Menge der Position gut",
  "add a line first": "fügen Sie zuerst eine Position hinzu",

@@ -2704,6 +2704,57 @@ async function paymentsProbe(ctx: {
       }
     }
 
+    // (7) A row handed to manager B (as a bulk hand-over does) whose charges were left with manager A: A, its old owner,
+    // reads, pays, links, marks paid or refunded none of them; a charge is reached only by whoever sees its row.
+    if (ownerKey === 'ownerId') {
+      const [rowBefore] = await db.select().from(t).where(orm.eq(t.id, row.id))
+      const leftWithA: Record<string, any>[] = []
+      for (const status of ['due', 'paid']) {
+        const values: Record<string, unknown> = { paidTable: table, paidId: row.id, period: kind === 'subscription' ? `crmrails-probe-${crypto.randomUUID().slice(0, 8)}` : '', amountCents: AMOUNT, currency, status, provider: 'manual', providerId: `crmrails_probe_${crypto.randomUUID()}`, ownerId: ctx.A.id, ...(status === 'paid' ? { paidAt: new Date() } : {}) }
+        if (conf.payerKey && payKeys.includes(conf.payerKey) && account) values[conf.payerKey] = account.recordA.id
+        for (const k of Object.keys(values)) if (!payKeys.includes(k)) delete values[k]
+        const made = await db.insert(payments).values(values).returning().catch(() => [])
+        if (made[0]) leftWithA.push(made[0])
+      }
+      const handed = leftWithA.length ? await db.update(t).set({ ownerId: ctx.B.id }).where(orm.eq(t.id, row.id)).returning().catch(() => []) : []
+      const plantedIds = new Set(leftWithA.map((p) => p.id))
+      const shows = (text: string) => {
+        let body: unknown
+        try {
+          body = JSON.parse(text)
+        } catch {
+          return false
+        }
+        const list = Array.isArray(body) ? body : Array.isArray((body as any)?.rows) ? (body as any).rows : [body]
+        return list.some((x: any) => x && plantedIds.has(x.id) && x.paidTable === table)
+      }
+      if (handed.length) {
+        for (const f of payFiles) {
+          if (f.kind !== 'staff') continue
+          for (const r of routesOf(f)) {
+            if (isHook(r)) continue
+            for (const path of r.path.includes(':') ? leftWithA.map((p) => fill(r.path, String(p.id))) : [r.path]) {
+              const snap = JSON.stringify(await ofRow())
+              const n = fake.charged.length
+              const res = await send(r, r.method, r.method === 'GET' ? `${path}?table=${encodeURIComponent(table)}&rowId=${row.id}` : path, { cookie: ctx.A.cookie, body: tamper })
+              const changed = JSON.stringify(await ofRow()) !== snap || fake.charged.length > n
+              if (changed || (res.status < 300 && shows(res.text))) {
+                const did = fake.charged.length > n ? 'start a payment of' : changed ? 'change' : 'read'
+                errors.push({ check: 'payments', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `${r.method} ${r.shown} let manager A ${did} a charge of a ${table} row after the row was handed to manager B (answered ${res.status})`, fix: `find a charge only if the caller also sees its row: payments.paidId among the ${table} rows visibleTo(user, PAYABLE.${table}.owner) (ofVisibleRows in a new app's app/api/payments.ts); and move the charges with their row to the new owner` })
+                for (const p of JSON.parse(snap)) await db.update(payments).set({ ...p, createdAt: new Date(p.createdAt), paidAt: p.paidAt ? new Date(p.paidAt) : null }).where(orm.eq(payments.id, p.id))
+                break
+              }
+            }
+          }
+        }
+      }
+      if (rowBefore) await db.update(t).set(rowBefore).where(orm.eq(t.id, row.id)).catch(() => {})
+      for (const p of leftWithA) {
+        if (schema.paymentEvents) await db.delete(schema.paymentEvents).where(orm.eq(schema.paymentEvents.paymentId, p.id)).catch(() => {})
+        await db.delete(payments).where(orm.eq(payments.id, p.id)).catch(() => {})
+      }
+    }
+
     // (3)-(5) Webhooks: on charges planted as pending with the fake provider.
     const plant = async (provider: string) => {
       const providerId = `crmrails_probe_${crypto.randomUUID()}`

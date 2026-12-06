@@ -20,6 +20,7 @@ import { awaitHelpers } from '../lib/awaits.mjs'
 import { addEntity, findTable, lit, localeKeys, tr } from './entity.mjs'
 import { addTotal, ensureImport, handlerRange } from './total.mjs'
 import { addJob } from './jobs.mjs'
+import { addFollowerMoves } from './crm.mjs'
 
 const USAGE = `usage: crmrails add payments <table> [--amount <money field>] [--for owner|<account kind>] [--kind one-time|package|subscription]
                              [--count <int field>] [--uses <table>]
@@ -605,6 +606,61 @@ function preflight(root, config, o, e) {
   }
 }
 
+// ---------------------------------------------------------------------------- a charge goes with its row
+
+/**
+ * The charges of a row go with it to a new owner, and staff reach a charge only while they see its row. For apps whose
+ * payments came before this (crmrails 0.9.0): app/api/payments.ts where it is as crmrails wrote it; the follower moves of
+ * bulk routes and --assign hand-overs; the PATCH of a payable table whose owner comes from a link. Returns { changed, byHand }.
+ */
+export function ensureChargesFollowRows(root) {
+  const out = { changed: [], byHand: [] }
+  const rel = 'app/api/payments.ts'
+  const path = join(root, rel)
+  if (!existsSync(path) || !existsSync(join(root, 'app', 'api', '_billing.ts'))) return out
+  let text = readFileSync(path, 'utf8')
+  if (!text.includes('function ofVisibleRows(')) {
+    const oldOne = "async function visiblePayment(user: SessionUser, id: number) {\n  const [row] = await db.select().from(payments).where(and(eq(payments.id, id), visibleTo(user, payments.ownerId)))\n"
+    const oldList = "    const where = and(\n      visibleTo(c.get('user'), payments.ownerId),\n"
+    if (text.includes(oldOne) && text.includes(oldList)) {
+      const fresh = readFileSync(join(TEMPLATE_DIR, '..', 'payments', 'app', 'api', 'payments.ts'), 'utf8')
+      const fn = fresh.slice(fresh.indexOf('/** Charges whose paid row'), fresh.indexOf('/** Charge `id`'))
+      text = text
+        .replace(oldOne, oldOne.replace('visibleTo(user, payments.ownerId))', 'visibleTo(user, payments.ownerId), ofVisibleRows(user))'))
+        .replace(oldList, `${oldList}      ofVisibleRows(c.get('user')),\n`)
+      const at = text.lastIndexOf('/**', text.indexOf(oldOne.split('\n')[0]))
+      text = text.slice(0, at) + fn + text.slice(at)
+      text = ensureImport(ensureImport(text, ['inArray', 'or', 'sql'], 'drizzle-orm'), ['PAYABLE'], './_payable')
+      writeFileSync(path, text)
+      out.changed.push(`${rel} (a charge is reached only by whoever sees its row)`)
+    } else out.byHand.push(`${rel}: find a charge only if the caller also sees its row: payments.paidId in the ids of PAYABLE[paidTable] filtered by visibleTo(user, PAYABLE[paidTable].owner), on the list and on /:id, /:id/pay, /:id/link, /:id/mark-paid, /:id/mark-refunded`)
+  }
+  const config = loadConfig(root)
+  for (const moved of addFollowerMoves(root)) if (!out.changed.includes(moved)) out.changed.push(`${moved} (charges go with their rows to a new owner)`)
+  // A row of a payable table moved to another parent takes that parent's owner: its charges go along.
+  for (const T of Object.keys(config.payments ?? {})) {
+    const e = config.entities?.[T]
+    const key = e?.ownerFrom
+    if (!key || key === 'creator' || e.shared) continue
+    const api = `app/api/${T}.ts`
+    let routes = existsSync(join(root, api)) ? readFileSync(join(root, api), 'utf8') : null
+    const line = `if ('ownerId' in owner) await db.update(payments).set({ ownerId: row.ownerId }).where(and(eq(payments.paidTable, '${T}'), eq(payments.paidId, row.id)))`
+    if (!routes || routes.includes(line)) continue
+    const start = routes.indexOf(`    const owner = data.${key} === undefined ? {} : { ownerId: await `)
+    const at = start < 0 ? -1 : routes.indexOf('\n    if (!row) notFound(', start)
+    const end = at < 0 ? -1 : routes.indexOf('\n', at + 1)
+    if (end < 0) {
+      out.byHand.push(`${api}: when PATCH moves a row to another ${key.replace(/Id$/, '')} (a new owner), move its charges too: db.update(payments).set({ ownerId: row.ownerId }) where paidTable '${T}' and paidId row.id`)
+      continue
+    }
+    routes = routes.slice(0, end) + `\n    // Its charges (crmrails add payments) go with it to the new owner.\n    ${line}` + routes.slice(end)
+    routes = ensureImport(ensureImport(routes, ['and', 'eq'], 'drizzle-orm'), ['payments'], '../db/schema')
+    writeFileSync(join(root, api), routes)
+    out.changed.push(`${api} (a row moved to another ${key.replace(/Id$/, '')} takes its charges along)`)
+  }
+  return out
+}
+
 // ---------------------------------------------------------------------------- the command
 
 export async function addPayments(argv, { root = findRoot() } = {}) {
@@ -652,6 +708,9 @@ export async function addPayments(argv, { root = findRoot() } = {}) {
     [o.table]: { amount: amount.key, kind: o.kind, for: o.for, ...(payer ? { payerKey: payer.key, link: payer.link } : {}), ...(pkg ? { holder: pkg.holder, count: pkg.count, ledger: pkg.ledger, total: `${pkg.holder}.${pkg.total}`, ...(pkg.uses ? { uses: pkg.uses } : {}) } : {}), ...(job ? { job } : {}) },
   }
   saveConfig(root, fresh)
+  // Charges go with their rows to a new owner (bulk hand-over, --assign, a move to another parent).
+  const follow = ensureChargesFollowRows(root)
+  for (const h of follow.byHand) out.push(`  by hand: ${h}`)
 
   const head = [`added payments for ${o.table}: ${o.kind === 'subscription' ? 'a monthly charge per row' : o.kind === 'package' ? `a pass whose ${words(pkg.count)} go to its ${words(pkg.holder.replace(/s$/, ''))}` : 'one charge per row'} of its ${amount.name}, paid ${payer ? `by ${o.for} accounts from /#/${o.for}/payments, ` : ''}by staff and by pay link`]
   head.push(`  status changes only from a verified webhook (POST /api/pay/webhook/<provider>) or "Mark paid"; never from the page the payer comes back to`)

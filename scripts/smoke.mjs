@@ -390,6 +390,8 @@ async function mainSection() {
     const evals = JSON.parse(readFileSync(join(ROOT, 'plugin', 'evals', 'trigger-eval.json'), 'utf8'))
     const files = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).files
     ok(plugin.name === 'crmrails' && plugin.version === PKG_VERSION && market.name === 'crmrails' && market.owner?.name && entry?.source === './plugin' && existsSync(join(ROOT, entry.source, '.claude-plugin', 'plugin.json')) && skillMeta(chooser)?.name === 'crmrails' && files.includes('plugin/skills'), `the Claude Code plugin: plugin.json and marketplace.json parse, the entry points at plugin/ under the same name, the version is the package's (${plugin.version}), its skill has valid front matter and ships in the npm package`)
+    const marketVersions = [market.version, market.metadata?.version, ...(market.plugins ?? []).map((p) => p.version)].filter((v) => v !== undefined)
+    ok(plugin.version === PKG_VERSION && marketVersions.every((v) => v === PKG_VERSION), `plugin.json's version (${plugin.version}) is package.json's (${PKG_VERSION}); marketplace.json agrees (${marketVersions.join(', ') || 'carries none'})`)
     ok(evals.filter((e) => e.should_trigger === true).length >= 30 && evals.filter((e) => e.should_trigger === false).length >= 30 && evals.every((e) => typeof e.query === 'string' && e.query.length > 20), `the skill's trigger eval set has at least 30 requests that should load it and 30 that should not (${evals.length})`)
   }
   const t0 = Date.now()
@@ -4792,14 +4794,18 @@ async function invoicesSection() {
     icli('add', 'entity', 'memberships', 'student:text:required', 'fee:money:required', 'client:ref:clients:required', 'status:enum:active,paused'),
     icli('add', 'entity', 'notes', 'text:text:required', '--shared'),
     icli('add', 'accounts', 'client', '--record', 'clients', '--sees', 'visits'),
+    // Bulk hand-over of clients made before invoices: add invoices puts the moves of documents and charges at its marker.
+    icli('add', 'bulk', 'clients'),
   ]
-  ok(adds.every((r) => r.status === 0), `entities and client accounts for invoices (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
+  ok(adds.every((r) => r.status === 0), `entities, bulk edit of clients and client accounts for invoices (${adds.map((r) => r.stderr.trim()).filter(Boolean).join(' | ')})`)
   const refusals = [
     [icli('add', 'invoices', '--from', 'visits'), 'name who the invoices are for first'],
     [icli('add', 'invoices', '--customer', 'nope'), 'no entity nope'],
     [icli('add', 'invoices', '--customer', 'notes'), 'it is --shared'],
     [icli('add', 'invoices', '--customer', 'clients', '--accounts', 'teacher'), 'no accounts of that kind'],
     [icli('add', 'invoices', '--customer', 'clients', '--prefix', 'inv-1'), 'capital letters'],
+    [icli('add', 'invoices', '--customer', 'clients', '--prefix', 'Q'), 'quotes are numbered Q-'],
+    [icli('add', 'invoices', '--customer', 'clients', '--prefix', 'CN'), 'credit notes CN-'],
   ]
   ok(refusals.every(([r, text]) => r.status !== 0 && r.stderr.includes(text)) && !existsSync(file('app/api/_invoices.ts')), `add invoices refuses what cannot work, before writing anything (${refusals.map(([r]) => r.stderr.trim().split('\n')[0]).join(' | ')})`)
   const made = [icli('add', 'invoices', '--customer', 'clients', '--accounts', 'client'), icli('add', 'invoices', '--from', 'visits', '--qty', 'hours', '--price', 'rate'), icli('add', 'invoices', '--monthly', 'memberships', '--price', 'fee', '--when', 'status=active')]
@@ -4831,6 +4837,7 @@ async function invoicesSection() {
     ["the PDF reads a document's lines without its owner", [['app/api/_invoices.ts', '.where(and(linesOf(row.doc), lines))', '.where(eq(invoiceLines.invoiceId, row.doc.id))']], 'ownership', "GET /invoices/:id/pdf showed manager B, on B's own document, a line of manager A's"],
     ['the one sequence of numbers is not declared', [['app/rights.ts', "  'invoices.number',\n", '']], 'rights', "B's numbers tell how many documents A made"],
     ["the accounts' invoices lose the customer filter", [['app/api/client-invoices.ts', "and(mine(account, invoices.customerId), ne(invoices.status, 'draft'))", "ne(invoices.status, 'draft')"]], 'accounts', 'returned a row of another client'],
+    ["a charge is found by its own owner only, not by its row's", [['app/api/payments.ts', ', visibleTo(user, payments.ownerId), ofVisibleRows(user))', ', visibleTo(user, payments.ownerId))'], ['app/api/payments.ts', "      ofVisibleRows(c.get('user')),\n", '']], 'payments', 'after the row was handed to manager B'],
     ['the monthly run puts every fee on every invoice', [['app/api/_invoices.ts', 'for (const f of fees) byCustomer.set(f.customerId, [...(byCustomer.get(f.customerId) ?? []), f])', 'for (const f of fees) byCustomer.set(f.customerId, fees)']], 'jobs', 'the fees of another client'],
   ]
   for (const [what, edits, check, text] of cases) {
@@ -4838,6 +4845,20 @@ async function invoicesSection() {
     ok(has(c, check, text), `check fails when ${what} (${brief(c)})`)
   }
   ok(checkOf().ok, 'check is green again after the broken cases are put back')
+
+  // An app whose payments came before charges went with their rows (0.9.0): crmrails upgrade brings both in.
+  {
+    const moveLine = "await tx.update(payments).set({ ownerId: set.ownerId }).where(and(eq(payments.paidTable, 'invoices'), inArray(payments.paidId, tx.select({ id: invoices.id }).from(invoices).where(inArray(invoices.customerId, ids)))))"
+    const hadMove = read('app/api/clients.ts').includes(moveLine)
+    const now = read('app/api/payments.ts')
+    const fn = now.slice(now.indexOf('/** Charges whose paid row'), now.indexOf('/** Charge `id`'))
+    const old = now.replace(fn, '').replace(', ofVisibleRows(user))', ')').replace("      ofVisibleRows(c.get('user')),\n", '').replace("import { PAYABLE } from './_payable'\n", '')
+    writeFileSync(file('app/api/payments.ts'), old)
+    writeFileSync(file('app/api/clients.ts'), read('app/api/clients.ts').replace(`        ${moveLine}\n`, ''))
+    const up = icli('upgrade')
+    const again = read('app/api/payments.ts')
+    ok(hadMove && up.status === 0 && again.includes('ofVisibleRows(user))') && again.includes("ofVisibleRows(c.get('user')),") && read('app/api/clients.ts').includes(moveLine) && checkOf().ok, `bulk hand-over of clients moves their invoices' charges; crmrails upgrade gives an older app both rules (${hadMove} ${up.stdout.split('\n').filter((l) => l.includes('charge')).join(' | ').slice(0, 400)}${up.stderr.slice(0, 200)})`)
+  }
 
   // The sums in both roundings, from the app's own module.
   const sums = spawnSync('bun', ['-e', "import { documentTotals as d } from './app/api/_invoice-math.ts'; const l = [0, 1, 2].map(() => ({ qtyMilli: 1000, unitCents: 102, discountBp: 0, rateBp: 1900, inclusive: false, taxName: 'VAT' })); console.log(JSON.stringify([d(l, 'line').taxCents, d(l, 'document').taxCents]))"], { cwd: iapp, encoding: 'utf8' })
@@ -4956,6 +4977,12 @@ async function invoicesSection() {
     const early = await m('POST', `/invoices/${quote.id}/invoice`)
     await m('POST', `/invoices/${quote.id}/send`)
     const fromQuote = await m('POST', `/invoices/${quote.id}/invoice`)
+    const quote2 = (await m('POST', '/invoices', { kind: 'quote', customerId: bob.id, lines: [{ description: 'Porch', quantity: 1, unitCents: 1000 }] })).body
+    await m('POST', `/invoices/${quote2.id}/send`)
+    await m('POST', `/invoices/${quote2.id}/accept`)
+    const both = await Promise.all([m('POST', `/invoices/${quote2.id}/invoice`), m('POST', `/invoices/${quote2.id}/invoice`)])
+    const ofQuote2 = sqlite(join(iapp, 'data.db'), `(db) => db.query("select id from invoices where quote_id = ${Number(quote2.id)}").all()`)
+    ok(both.map((r) => r.status).sort().join() === '200,409' && ofQuote2.length === 1, `two requests at once to invoice one quote: one invoice, the other answers 409 (${both.map((r) => r.status).join(',')}; ${ofQuote2.length} invoice(s))`)
     ok(/^Q-\d{4}-\d{4}$/.test(quote.number) && early.status === 409 && fromQuote.status === 200 && fromQuote.body.kind === 'invoice' && fromQuote.body.quoteId === quote.id && fromQuote.body.totalCents === 300000 && (await m('GET', `/invoices/${quote.id}`)).body.status === 'accepted' && (await m('POST', `/invoices/${quote.id}/invoice`)).status === 409, `a sent quote becomes a draft invoice of the same lines, once; the quote is accepted (${quote.number} → ${fromQuote.body.number})`)
 
     // Invoices from records: hours × the client's rate, each visit once; a void invoice lets them go.
@@ -5059,6 +5086,34 @@ async function invoicesSection() {
     const clerkList = (await clerk('GET', '/invoices')).body.rows ?? []
     const clerkPrint = String((await clerk('GET', `/invoices/${draft.id}/print`)).body)
     const clerkPdf = String((await clerk('GET', `/invoices/${draft.id}/pdf`)).body)
+    // A client handed to another manager takes its invoices and their charges along: the old owner reaches none of them.
+    const hal = (await m('POST', '/clients', { name: 'Hal', email: 'hal@client.test' })).body
+    const halInv = (await m('POST', '/invoices', { customerId: hal.id, lines: [{ description: 'Handover', quantity: 1, unitCents: 30000 }] })).body
+    await m('POST', `/invoices/${halInv.id}/send`)
+    await m('POST', `/invoices/${halInv.id}/mark-paid`, { amountCents: 5000 })
+    await m('POST', `/invoices/${halInv.id}/link`)
+    const halCharges = (await m('GET', `/payments?table=invoices&rowId=${halInv.id}`)).body.rows ?? []
+    const dueCharge = halCharges.find((p) => p.status === 'due')
+    const manual = halCharges.find((p) => p.status === 'paid')
+    const maxId = sqlite(join(iapp, 'data.db'), `(db) => db.query("select id from users where email = 'max@inv.test'").get()`)?.id
+    const handover = await admin('POST', '/clients/bulk', { ids: [hal.id], set: { ownerId: maxId } })
+    const miaList = (await m('GET', `/payments?table=invoices&rowId=${halInv.id}`)).body.rows ?? []
+    const miaAll = (await m('GET', '/payments?limit=500')).body.rows ?? []
+    const miaTries = [
+      (await m('GET', `/payments/${dueCharge?.id}`)).status,
+      (await m('POST', `/payments/${dueCharge?.id}/mark-paid`)).status,
+      (await m('POST', `/payments/${dueCharge?.id}/link`)).status,
+      (await m('POST', `/payments/${dueCharge?.id}/pay`)).status,
+      (await m('POST', `/payments/${manual?.id}/mark-refunded`)).status,
+    ]
+    const stillOwed = (await m2('GET', `/invoices/${halInv.id}`)).body
+    const maxList = (await m2('GET', `/payments?table=invoices&rowId=${halInv.id}`)).body.rows ?? []
+    ok(
+      halCharges.length === 2 && dueCharge && manual && handover.status === 200 && !miaList.length && !miaAll.some((p) => p.paidId === halInv.id && p.paidTable === 'invoices') && miaTries.every((c) => c === 404) && stillOwed.status === 'partly_paid' && stillOwed.owedCents === 25000 && maxList.length === 2,
+      `after the admin hands Mia's client to Max, Mia cannot list, read, pay, link, mark paid or refund its invoice's charges (${miaList.length} listed; ${miaTries.join(',')}); the invoice stays partly paid with $250 owed (${stillOwed.status} ${stillOwed.owedCents}); Max sees both (${maxList.length})`,
+    )
+    const maxMarks = await m2('POST', `/payments/${dueCharge?.id}/mark-paid`)
+    ok(maxMarks.status === 200 && (await m2('GET', `/invoices/${halInv.id}`)).body.status === 'paid', `Max, the new owner, marks the $250 paid (${maxMarks.status})`)
     ok(clerkList.some((r) => r.id === draft.id) && clerkList.every((r) => r.customerName == null) && theirs.customerName == null && !clerkPrint.includes('Zorana') && !clerkPdf.includes('Zorana') && String((await m('GET', `/invoices/${draft.id}/print`)).body).length > 0, `client names hidden from the clerk stay hidden on invoices: list, card, printable page and PDF (${JSON.stringify(clerkList.map((r) => r.customerName))} ${theirs.customerName})`)
   } finally {
     await stopServer()
@@ -6416,6 +6471,26 @@ export function Broken() {
     ok(forged.status === 403 && !existsSync(join(vapp, '.crmrails', 'selection.json')), `another site cannot write the selection (${forged.status})`)
     const none = vcli(['selection'])
     ok(none.status === 1 && JSON.parse(none.stdout).selection === null, 'crmrails selection with nothing pointed at says so')
+    // Only this computer: a page under another host name (DNS rebinding) or a request from the network is refused.
+    const { request: httpRequest } = await import('node:http')
+    const { networkInterfaces } = await import('node:os')
+    const pointAt = (address, host) =>
+      new Promise((resolve) => {
+        const req = httpRequest({ host: address, port, path: '/__crmrails/selection', method: 'POST', headers: { host, origin: `http://${host}`, 'content-type': 'application/json' } }, (res) => {
+          res.resume()
+          res.on('end', () => resolve(res.statusCode))
+        })
+        req.on('error', () => resolve(0))
+        req.end(JSON.stringify({ file: 'x' }))
+      })
+    const rebound = await pointAt('127.0.0.1', `rebound.example:${port}`)
+    const lan = Object.values(networkInterfaces()).flat().find((n) => n && n.family === 'IPv4' && !n.internal)?.address
+    const fromLan = lan ? await pointAt(lan, `localhost:${port}`) : null
+    const leftAlone = !existsSync(join(vapp, '.crmrails', 'selection.json'))
+    const local = await pointAt('127.0.0.1', `localhost:${port}`)
+    const saved = existsSync(join(vapp, '.crmrails', 'selection.json'))
+    rmSync(join(vapp, '.crmrails', 'selection.json'), { force: true })
+    ok(rebound === 403 && (fromLan === null || fromLan === 403 || fromLan === 0) && leftAlone && local === 200 && saved, `the Point button route answers this computer only: another Host ${rebound}, from ${lan ?? 'no network address'} ${fromLan ?? 'not tried'}; localhost ${local}`)
     if (!browser.none) {
       const cdp = launch(browser.path, { lang: 'en', locale: 'en-US' })
       try {
@@ -6460,6 +6535,13 @@ export function Broken() {
   const server = readFileSync(join(vapp, 'server.ts'), 'utf8')
   writeFileSync(join(vapp, 'server.ts'), server.replace("import { saveSelection } from './app/dev/selection'\n", '').replace(/ *\/\/ development only: the Point button[^\n]*\n[^\n]*\n/, ''))
   const up = vcli(['upgrade'])
+  // One made by 0.9.0 before the route took this computer only gets that too.
+  const sel = readFileSync(join(vapp, 'app', 'dev', 'selection.ts'), 'utf8')
+  const guard = sel.slice(sel.indexOf('/** Only this computer writes here'), sel.indexOf("  if (!fromThisComputer(req, peer)) return new Response('forbidden', { status: 403 })\n") + "  if (!fromThisComputer(req, peer)) return new Response('forbidden', { status: 403 })\n".length)
+  writeFileSync(join(vapp, 'app', 'dev', 'selection.ts'), sel.replace(guard, "export async function saveSelection(req: Request) {\n  // Only the app's own page writes here: a JSON POST from another site is cross-origin and has another Origin.\n  if (req.headers.get('origin') !== new URL(req.url).origin) return new Response('forbidden', { status: 403 })\n"))
+  writeFileSync(join(vapp, 'server.ts'), readFileSync(join(vapp, 'server.ts'), 'utf8').replace('{ POST: (req, srv) => (dev ? saveSelection(req, srv.requestIP(req)?.address) : ', '{ POST: (req) => (dev ? saveSelection(req) : '))
+  const up090 = vcli(['upgrade'])
+  ok(guard.length > 100 && up090.status === 0 && up090.stdout.includes('answers this computer only') && readFileSync(join(vapp, 'app', 'dev', 'selection.ts'), 'utf8') === sel && readFileSync(join(vapp, 'server.ts'), 'utf8').includes('saveSelection(req, srv.requestIP(req)?.address)'), `crmrails upgrade makes the Point button of a 0.9.0 app answer this computer only (${up090.stdout.split('\n').filter((l) => l.includes('Point')).join(' | ')})`)
   ok(up.status === 0 && up.stdout.includes('Point button') && ['app/dev/plugin.ts', 'app/dev/inspector.ts', 'app/dev/selection.ts'].every((f) => existsSync(join(vapp, f))) && readFileSync(join(vapp, 'bunfig.toml'), 'utf8').includes('./app/dev/plugin.ts') && readFileSync(join(vapp, 'server.ts'), 'utf8').includes("'/__crmrails/selection'"), `crmrails upgrade adds the Point button to an older app (${up.stdout.trim().slice(0, 200)})`)
   rmSync(vapp, { recursive: true, force: true })
   rmSync(out, { recursive: true, force: true })

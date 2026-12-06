@@ -20,7 +20,7 @@ import { addExternal } from './commands/external.mjs'
 import { addTenants } from './commands/tenants.mjs'
 import { addRole } from './commands/role.mjs'
 import { addAccounts } from './commands/accounts.mjs'
-import { addPayments } from './commands/payments.mjs'
+import { addPayments, ensureChargesFollowRows } from './commands/payments.mjs'
 import { addInvoices } from './commands/invoices.mjs'
 import { addNotifications } from './commands/notifications.mjs'
 import { addJob, addReminder } from './commands/jobs.mjs'
@@ -275,7 +275,7 @@ function upgradeTheme() {
   const notify = ensureNotify(root)
   if (notify.length) console.log(`added to this app (crmrails ${VERSION}): ${notify.join(', ')} (notify(): reminders, bookings and assignments go through it)`)
   const inspector = ensureInspector(root)
-  if (inspector.changed.length) console.log(`the Point button of bun run dev added to this app (crmrails ${VERSION}): ${inspector.changed.join(', ')} (crmrails help visual)`)
+  if (inspector.changed.length) console.log(inspector.changed.includes('app/dev/plugin.ts') ? `the Point button of bun run dev added to this app (crmrails ${VERSION}): ${inspector.changed.join(', ')} (crmrails help visual)` : `the Point button of bun run dev answers this computer only (crmrails ${VERSION}): ${inspector.changed.join(', ')}`)
   // The app's own Agent Skill (0.9): added to older apps, kept at this version while crmrails owns it.
   const skill = existsSync(join(root, 'crmrails.json')) ? renderSkill(root) : null
   if (skill === 'added' || skill === 'updated') console.log(`${SKILL_FILE} ${skill} (crmrails ${VERSION}): which generator and help topic a request starts with`)
@@ -301,6 +301,13 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of fixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.9.0: a charge goes with its row to a new owner; staff reach a charge only while they see its row.
+  const charges = ensureChargesFollowRows(root)
+  if (charges.changed.length) {
+    console.log(`Changed: access fixes of crmrails ${VERSION}: ${charges.changed.join('; ')}`)
+    rights.other = true
+  }
+  for (const h of charges.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || skill === 'added' || skill === 'updated') rights.other = true
   rights.skill = skill
   return rights

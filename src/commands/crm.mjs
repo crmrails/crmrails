@@ -477,7 +477,7 @@ export function addFollowerMoves(root) {
     const moves = followerMoves(config, T, ids, new Set([T]), owner).filter((m) => !text.includes(m.line))
     if (!moves.length) continue
     text = text.replace(marker[0], moves.map((m) => marker[1] + m.line).join('\n') + '\n' + marker[0])
-    write(root, rel, addImport(addImport(text, '../db/schema', moves.map((m) => m.table)), 'drizzle-orm', ['inArray']))
+    write(root, rel, addImport(addImport(text, '../db/schema', [...new Set(moves.map((m) => m.table))]), 'drizzle-orm', ['inArray', ...new Set(moves.flatMap((m) => m.orm ?? []))]))
     if (!changed.includes(rel)) changed.push(rel)
   }
   return changed
@@ -501,17 +501,27 @@ function followers(config, plural) {
 
 /**
  * The updates that move followers (and their followers) to the new owner: each picks its rows by the ids of the rows above it.
- * Returns [{ table, line }]; a table met twice (a loop of links) is moved once.
+ * The charges of a payable table (crmrails.json "payments") go with their rows. Returns [{ table, line }]; a table met
+ * twice (a loop of links) is moved once.
  */
-function followerMoves(config, plural, idsExpr = 'ids', seen = new Set([plural]), owner = 'set.ownerId') {
+function followerMoves(config, plural, idsExpr = 'ids', seen = new Set([plural]), owner = 'set.ownerId', top = true) {
   const out = []
+  if (top) out.push(...chargeMoves(config, plural, idsExpr, owner))
   for (const m of followers(config, plural)) {
     if (seen.has(m.table)) continue
     seen.add(m.table)
+    const ids = `tx.select({ id: ${m.table}.id }).from(${m.table}).where(inArray(${m.table}.${m.key}, ${idsExpr}))`
     out.push({ table: m.table, line: `await tx.update(${m.table}).set({ ownerId: ${owner} }).where(inArray(${m.table}.${m.key}, ${idsExpr}))` })
-    out.push(...followerMoves(config, m.table, `tx.select({ id: ${m.table}.id }).from(${m.table}).where(inArray(${m.table}.${m.key}, ${idsExpr}))`, seen, owner))
+    out.push(...chargeMoves(config, m.table, ids, owner))
+    out.push(...followerMoves(config, m.table, ids, seen, owner, false))
   }
   return out
+}
+
+/** The charges (crmrails add payments) of the moved rows of a payable table go to the new owner with them. */
+function chargeMoves(config, table, idsExpr, owner) {
+  if (!config.payments?.[table]) return []
+  return [{ table: 'payments', orm: ['and', 'eq'], line: `await tx.update(payments).set({ ownerId: ${owner} }).where(and(eq(payments.paidTable, '${table}'), inArray(payments.paidId, ${idsExpr})))` }]
 }
 
 function bulkRoutes(e, config) {
@@ -596,7 +606,7 @@ function bulkRoutes(e, config) {
     ['drizzle-orm', ['and', 'eq', 'inArray']],
     ['hono/http-exception', ['HTTPException']],
     ['./_validate', ['body']],
-    ['../db/schema', [...(St ? [e.statusConst] : []), ...moving.map((m) => m.table)]],
+    ['../db/schema', [...(St ? [e.statusConst] : []), ...new Set(moving.map((m) => m.table))]],
     ['./_owned', ['notFound', ...(e.owned ? ['visibleTo'] : e.tenants ? ['inOrg'] : [])]],
     ['./_activity', ['changesOf', 'logActivity']],
     ...(e.owned ? [['./_team', ['assertTeamMember']], ['./_rights', ['can']]] : []),

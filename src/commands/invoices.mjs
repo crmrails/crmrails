@@ -135,6 +135,7 @@ export const INVOICES_RU = {
   'only a quote can become an invoice': 'Счёт можно выставить только по предложению',
   'send the quote first': 'Сначала отправьте предложение',
   'this quote has an invoice already': 'По этому предложению счёт уже выставлен',
+  'another document has this number already': 'Этот номер уже занят другим документом',
   'a credit note is for a sent invoice': 'Кредит-нота выпускается к отправленному счёту',
   'credit at most the quantity of the line': 'Сторнировать можно не больше количества в строке',
   'add a line first': 'Сначала добавьте строку',
@@ -154,6 +155,9 @@ export const INVOICES_RU = {
   'tax rate': 'ставка налога',
 }
 
+/** The prefixes of quotes and credit notes (PREFIX in template/invoices app/api/_invoices.ts). */
+const OTHER_PREFIXES = ['Q', 'CN']
+
 function parseArgs(argv) {
   const o = { customer: null, accounts: null, prefix: null, from: null, qty: null, per: null, price: null, date: null, monthly: null, when: null }
   for (let i = 0; i < argv.length; i++) {
@@ -170,6 +174,8 @@ function parseArgs(argv) {
   if (o.when && !o.monthly) throw new Error('--when goes with --monthly <table>')
   if (o.price && !o.from && !o.monthly) throw new Error('--price goes with --from or --monthly')
   if (o.prefix !== null && !/^[A-Z][A-Z0-9]{0,7}$/.test(o.prefix)) throw new Error(`--prefix ${o.prefix}: 1 to 8 capital letters and digits, e.g. INV`)
+  // Quotes are numbered Q-<year>-…, credit notes CN-<year>-…: an invoice prefix like theirs would give two documents one number.
+  if (o.prefix !== null && OTHER_PREFIXES.includes(o.prefix.toUpperCase())) throw new Error(`--prefix ${o.prefix}: quotes are numbered ${OTHER_PREFIXES[0]}-<year>-… and credit notes ${OTHER_PREFIXES[1]}-<year>-…; pick another prefix for invoices, e.g. INV`)
   if (o.per !== null && !(/^\d+$/.test(o.per) && Number(o.per) >= 1 && Number(o.per) <= 10000)) throw new Error(`--per ${o.per}: a whole number, e.g. 60 when the field counts minutes`)
   if (o.when !== null && !/^[A-Za-z]\w*=[^=]+$/.test(o.when)) throw new Error(`--when ${o.when}: <field>=<value>, e.g. status=active`)
   return o

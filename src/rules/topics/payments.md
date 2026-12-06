@@ -11,7 +11,7 @@
     bunx crmrails add accounts parent --record families --sees memberships
     bunx crmrails add payments memberships --amount fee --for parent --kind subscription
 
-- A `payments` row is one charge: the paid row (`paidTable`, `paidId`), `period` ('' or '2026-12'), `amountCents`, `currency`, `status`, `provider`, `providerId`, `ownerId` (the row's owner). Statuses: `due` → `pending` (sent to the provider) → `paid` or `failed` (can be paid again) → `refunded`.
+- A `payments` row is one charge: the paid row (`paidTable`, `paidId`), `period` ('' or '2026-12'), `amountCents`, `currency`, `status`, `provider`, `providerId`, `ownerId` (the row's owner; a charge moves with its row to a new owner, and staff routes find a charge only while the caller also sees its row: `ofVisibleRows` in app/api/payments.ts). Statuses: `due` → `pending` (sent to the provider) → `paid` or `failed` (can be paid again) → `refunded`.
 - A charge becomes paid only in `applyWebhook` (app/api/_billing.ts), after the provider's `verifyWebhook` accepted the request, or by staff "Mark paid" (bank transfer, cash). The page the payer comes back to only shows the status. Each event is applied once (`payment_events`, unique per provider and event id).
 - The amount comes from the row: `PAYABLE.<table>.rows` in app/api/_payable.ts. Routes take a table and an id, never an amount. A webhook whose amount or currency differs from the charge leaves it unpaid and fills `problem`.
 - Staff: a Payments tab on the record page (charge, "Pay online", "Pay link", "Mark paid", "Mark refunded" for manual ones), /#/payments. API: `/api/payments` (`GET /`, `/setup`, `POST /charge {table,id}`, `/:id/pay`, `/:id/link`, `/:id/mark-paid`, `/:id/mark-refunded`, `/subscribe {table,id}`).

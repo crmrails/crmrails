@@ -138,7 +138,9 @@ export async function createDocument(d: NewDoc, lines: NewLine[] = [], check?: (
       .values({ ...d, ...n, issuedOn, dueOn, status: d.status ?? 'draft', sentAt: d.status === 'sent' ? new Date() : null })
       .onConflictDoNothing()
       .returning()
-    if (!made) return null
+    // Only a monthly run's document of a period that has one already is skipped (null); any other clash is a 409.
+    if (!made && d.period) return null
+    if (!made) throw new HTTPException(409, { message: 'another document has this number already' })
     let position = 0
     for (const l of lines) {
       const values = 'quantity' in l && l.quantity !== undefined ? await lineValues(tx, l as LineInput) : withAmounts(l as LineCore)
@@ -264,7 +266,11 @@ export async function invoiceFromQuote(quote: Doc) {
   const [made] = await db.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.quoteId, quote.id), ne(invoices.status, 'void')))
   if (made) throw new HTTPException(409, { message: 'this quote has an invoice already' })
   const lines = await db.select().from(invoiceLines).where(linesOf(quote)).orderBy(asc(invoiceLines.position))
-  return createDocument({ kind: 'invoice', customerId: quote.customerId, ownerId: quote.ownerId, quoteId: quote.id, note: quote.note }, lines.map((l) => copyOf(l)))
+  // Asked again inside the write: of two requests at once, the second finds the first one's invoice and keeps nothing.
+  return createDocument({ kind: 'invoice', customerId: quote.customerId, ownerId: quote.ownerId, quoteId: quote.id, note: quote.note }, lines.map((l) => copyOf(l)), async (tx, doc) => {
+    const [other] = await tx.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.quoteId, quote.id), ne(invoices.status, 'void'), ne(invoices.id, doc.id)))
+    if (other) throw new HTTPException(409, { message: 'this quote has an invoice already' })
+  })
 }
 
 /**

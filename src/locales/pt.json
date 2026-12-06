@@ -581,6 +581,7 @@
  "only a quote can become an invoice": "só um orçamento vira fatura",
  "send the quote first": "envie o orçamento primeiro",
  "this quote has an invoice already": "este orçamento já tem fatura",
+ "another document has this number already": "outro documento já tem este número",
  "a credit note is for a sent invoice": "uma nota de crédito é para uma fatura enviada",
  "credit at most the quantity of the line": "credite no máximo a quantidade da linha",
  "add a line first": "adicione uma linha primeiro",
