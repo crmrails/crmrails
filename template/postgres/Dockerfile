@@ -9,8 +9,10 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends postgre
   && apt-get install -y -qq --no-install-recommends postgresql-client-17 >/dev/null && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 DATA_DIR=/data DATABASE_URL=pglite:/data/data.pglite UPLOADS_DIR=/data/uploads BACKUP_DIR=/data/backups
-# No TRUST_PROXY: under docker run -p every request comes through Docker's gateway, so forwarding headers are not trusted;
-# on Fly the app reads Fly-Client-IP. Behind a proxy of your own, set TRUST_PROXY to its address (crmrails help deploy).
+# Hosts like Render, Railway and Coolify pass every visitor through their proxy on a private address: X-Forwarded-For
+# from those addresses names the visitor (rate limits count each one). On Fly the app reads Fly-Client-IP. A container
+# exposed straight on a public port (docker run -p, no proxy) gets -e TRUST_PROXY= (empty): crmrails help deploy.
+ENV TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
 COPY package.json bun.lock ./
 RUN bun install --production --frozen-lockfile
 COPY . .

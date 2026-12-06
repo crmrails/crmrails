@@ -214,3 +214,28 @@ export function ensureSetupCode(root, { dry = false } = {}) {
 
 /** What ship says about the first admin: the link with the setup code, which works only while the app has no users. */
 export const firstAdmin = (url, code) => (code ? `while the app has no users, only the setup code makes its first admin account: open ${url}/#/?setup=${code} (SETUP_CODE in .env.production)` : null)
+
+/**
+ * How the deployed app makes its first account, from app/api/auth.ts: 'code' (POST /setup asks for SETUP_CODE), 'old' (a
+ * first-admin form of an earlier version that does not ask: crmrails upgrade adds it), 'open' (crmrails add tenants: anyone
+ * signs up with an organization of their own, no setup code), null (no auth.ts).
+ */
+export function setupKind(root) {
+  const path = join(root, 'app', 'api', 'auth.ts')
+  if (!existsSync(path)) return null
+  const auth = readFileSync(path, 'utf8')
+  if (auth.includes('setupCodeOk(')) return 'code'
+  if (auth.includes(".post('/setup'")) return 'old'
+  return auth.includes(".post('/signup'") ? 'open' : null
+}
+
+/** The SETUP_CODE of .env.production (written once), for an app whose first account is made through /setup; else null. */
+export const setupCodeFor = (root, kind, opts) => (kind === 'code' || kind === 'old' ? ensureSetupCode(root, opts) : null)
+
+/** What ship says about the first account of the app at `url`: { firstAdmin } or { warning } (none for an app without auth.ts). */
+export function firstAccount(kind, url, code) {
+  if (kind === 'code') return code ? { firstAdmin: firstAdmin(url, code) } : {}
+  if (kind === 'open') return { firstAdmin: `sign-up is open by design (crmrails add tenants): each person who signs up at ${url} makes an organization of their own and is its admin; there is no setup code` }
+  if (kind === 'old') return { warning: `this app's first-admin form does not ask for the setup code yet: while the app has no users, whoever opens ${url} first makes its first admin account. Run bunx crmrails upgrade (it adds the setup code), then ship again` }
+  return {}
+}

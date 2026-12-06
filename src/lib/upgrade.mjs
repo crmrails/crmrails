@@ -1179,6 +1179,28 @@ export function ensureGenFixes(root) {
     save(rel, withImport(withImport(text.replace(m[0], now), 'can', './_rights'), 'handsOver', './_rights'), `a move under another person's ${m[1]} needs reassign`)
   }
 
+  // E: the same on POST: a new row under another person's parent (a role that sees every parent) is handed to that person.
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  for (const [T, e] of Object.entries(config.entities ?? {})) {
+    if (e.shared) continue
+    const rel = `app/api/${T}.ts`
+    const text = read(rel)
+    if (!text || text.includes(`handsOver(user, '${T}', { ...data, ownerId })`) || !text.includes('    const ownerId = await ownerOf')) continue
+    const pre = `    if (handsOver(user, '${T}', data) && !can(user, '${T}', 'reassign')) ${DENY_HAND}\n`
+    const posted = new RegExp(`^(${esc(pre)})? {4}const ownerId = await (ownerOf(\\w+))\\(user, data\\.\\w+\\)\\n`, 'm')
+    const m = posted.exec(text)
+    const postAt = m ? text.lastIndexOf(".post('/', ", m.index) : -1
+    const singular = (e.singular ?? T).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+    if (!m || postAt < 0 || /\n {2}\.\w+\(/.test(text.slice(postAt + 1, m.index)) || !text.includes("from 'hono/http-exception'")) {
+      out.byHand.push(`${rel}: in POST /, after the owner is taken from the parent (ownerOf…), answer 403 when handsOver(user, '${T}', { ...data, ownerId }) && !can(user, '${T}', 'reassign') (from ./_rights): a new ${singular} under another person's parent is handed to them`)
+      continue
+    }
+    const parent = m[3].replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+    const line = m[0].slice((m[1] ?? '').length)
+    const now = `${line}    // Under another person's ${parent}, the new ${singular} is that person's: handing it over needs reassign (admins have it).\n    if (handsOver(user, '${T}', { ...data, ownerId }) && !can(user, '${T}', 'reassign')) ${DENY_HAND}\n`
+    save(rel, withImport(withImport(text.slice(0, m.index) + now + text.slice(m.index + m[0].length), 'can', './_rights'), 'handsOver', './_rights'), `a new row under another person's ${parent} needs reassign`)
+  }
+
   // B: the payments router of crmrails add payments, through allow('payments').
   const pay = read('app/api/payments.ts')
   const bare = "export const paymentRoutes = new Hono<Env>()\n  .use('*', requireUser)\n"
@@ -1231,6 +1253,23 @@ export function ensureGenFixes(root) {
       save('app/api/auth.ts', next.includes(hono) ? next.replace(hono, crypto + hono) : withImport(next, 'createHash, timingSafeEqual', 'node:crypto'), 'the first admin of a deployed app needs the setup code')
       if (APP_SETUP.some(([a]) => app.includes(a))) save('app/ui/App.tsx', APP_SETUP.reduce((t, [a, b]) => t.replace(a, b), app), 'the setup code field of the first admin')
     } else out.byHand.push("app/api/auth.ts and app/ui/App.tsx: while SETUP_CODE is set (crmrails ship writes it to .env.production), POST /api/auth/setup answers 403 unless the body's setupCode matches it, GET /api/auth/me says setupCode: true, and the first-admin form asks for it, as in a new app")
+  } else if (auth?.includes(".post('/setup'") && !auth.includes('setupCodeOk(')) {
+    out.byHand.push("app/api/auth.ts and app/ui/App.tsx: POST /api/auth/setup makes the first admin without the setup code: while SETUP_CODE is set (crmrails ship writes it to .env.production), answer 403 unless the body's setupCode matches it (setupCodeOk in a new app's auth.ts), GET /api/auth/me says setupCode: true, and the first-admin form asks for it")
+  }
+
+  // G: the Dockerfile of 0.6-0.10.0 set TRUST_PROXY=1, which trusts only this machine since 0.10.1: on Render, Railway or
+  // Coolify every visitor would share the address of the host's proxy. It trusts the private ranges, as a new app's does.
+  const dockerfile = read('Dockerfile')
+  if (dockerfile) {
+    const tpl = readFileSync(join(TEMPLATE_DIR, 'Dockerfile'), 'utf8')
+    const from = tpl.indexOf('# Hosts like Render')
+    const block = tpl.slice(from, tpl.indexOf('\n', tpl.indexOf('ENV TRUST_PROXY=', from)) + 1)
+    const envLine = /^(ENV NODE_ENV=production PORT=3000 DATA_DIR=\/data (?:DATABASE_PATH=\/data\/data\.db|DATABASE_URL=pglite:\/data\/data\.pglite) UPLOADS_DIR=\/data\/uploads BACKUP_DIR=\/data\/backups) TRUST_PROXY=1\n/m
+    const none = "# No TRUST_PROXY: under docker run -p every request comes through Docker's gateway, so forwarding headers are not trusted;\n# on Fly the app reads Fly-Client-IP. Behind a proxy of your own, set TRUST_PROXY to its address (crmrails help deploy).\n"
+    const what = 'visitors behind the proxy of Render, Railway or Coolify count one by one (TRUST_PROXY: the private ranges)'
+    if (from >= 0 && envLine.test(dockerfile)) save('Dockerfile', dockerfile.replace(envLine, (_, env) => `${env}\n${block}`), what)
+    else if (from >= 0 && dockerfile.split(none).length === 2 && !/^ENV TRUST_PROXY=/m.test(dockerfile)) save('Dockerfile', dockerfile.replace(none, block), what)
+    else if (/\bTRUST_PROXY=1\b/.test(dockerfile)) out.byHand.push('Dockerfile: TRUST_PROXY=1 now trusts only this machine; behind the proxy of Render, Railway or Coolify set ENV TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7 (and run a container exposed straight on a public port with -e TRUST_PROXY=), as in a new app')
   }
 
   // F: My account (password, two-factor sign-in) opens for every role, not only admins and managers.
