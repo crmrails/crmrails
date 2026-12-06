@@ -30,7 +30,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureCleanLogs, ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureCleanLogs, ensureDeployFiles, ensureErrorLog, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -303,7 +303,11 @@ function upgradeTheme() {
   const rights = ensureRights(root)
   const changesPage = ensureChanges(root)
   if (changesPage.changed.length) console.log(`the Changes page added to this app (crmrails ${VERSION}): ${changesPage.changed.join(', ')}; admins see what each change did and undo the latest (crmrails help changes)`)
-  rights.byHand.push(...inspector.byHand, ...changesPage.byHand)
+  // 0.10: the error log (app/api/_errors.ts), which add job, add payments and add notifications now write to.
+  const errorLog = ensureErrorLog(root)
+  if (errorLog.changed.length) console.log(`the error log and the Problems page added to this app (crmrails ${VERSION}): ${errorLog.changed.join(', ')}; admins see what went wrong in plain words (crmrails help problems)`)
+  if (errorLog.migrate) console.log(`migration: ${generateMigration(root).message}`)
+  rights.byHand.push(...inspector.byHand, ...changesPage.byHand, ...errorLog.byHand)
   if (rights.changed.length) console.log(`app/rights.ts added to this app (crmrails ${VERSION}): ${rights.changed.join(', ')}; a role or table it does not list now gets nothing (crmrails help rights)`)
   for (const h of rights.byHand) console.log(`  by hand: ${h}`)
   // The 403 messages of app/api/_rights.ts in the app's dictionary (nothing in an English app).
@@ -339,7 +343,7 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of invoiceFixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
-  if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || changesPage.changed.length || skill === 'added' || skill === 'updated') rights.other = true
+  if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || changesPage.changed.length || errorLog.changed.length || skill === 'added' || skill === 'updated') rights.other = true
   rights.skill = skill
   // 0.10: errors printed to the console (the platform's log) are cleaned as the error log keeps them (app/api/_clean.ts).
   const quiet = ensureCleanLogs(root)

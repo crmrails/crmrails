@@ -5804,6 +5804,44 @@ process.exit(0)`
   const again = P.run('upgrade')
   const afterUp = P.checkOf()
   ok(again.status === 0 && again.stdout.includes('up to date') && read('app/api/index.ts').includes(apiNow.slice(apiNow.indexOf('export const api'))) && afterUp.ok, `once the hand-changed line is fixed, upgrade has nothing to do and the app is green (${again.stdout.trim().slice(0, 300)} ${P.brief(afterUp)})`)
+
+  // An app made by crmrails 0.9.2 (its own template and create, from git archive v0.9.2) has no error log, while the files
+  // of add job and add payments now import app/api/_errors.ts: upgrade adds it (files, migration, page, ADMIN_ONLY), then
+  // both adds work and check is green.
+  const v092src = join(work, 'v092-src')
+  mkdirSync(v092src, { recursive: true })
+  const archived = spawnSync('sh', ['-c', 'git -C "$0" archive v0.9.2 | tar -x -C "$1"', ROOT, v092src], { encoding: 'utf8' })
+  ok(archived.status === 0 && existsSync(join(v092src, 'bin', 'crmrails.mjs')), `git archive v0.9.2 gives crmrails 0.9.2 to make an older app (${archived.stderr.trim().slice(0, 200)})`)
+  if (archived.status === 0) {
+    const base = join(work, 'v092')
+    mkdirSync(base, { recursive: true })
+    const made = spawnSync('node', [join(v092src, 'bin', 'crmrails.mjs'), 'create', 'app', ...(PG ? ['--db', 'postgres'] : [])], { cwd: base, encoding: 'utf8', env: { ...process.env, CRMRAILS_DEP: `file:${ROOT}` } })
+    const dir = join(base, 'app')
+    if (PG && made.status === 0) writeFileSync(join(dir, '.env'), `DATABASE_URL=${pgUrl(dir)}\n`)
+    const vrun = (...args) => spawnSync('node', [CLI, ...args], { cwd: dir, encoding: 'utf8' })
+    const vread = (rel) => (existsSync(join(dir, rel)) ? readFileSync(join(dir, rel), 'utf8') : '')
+    ok(made.status === 0 && made.stdout.includes('crmrails 0.9.2') && !existsSync(join(dir, 'app', 'api', '_errors.ts')), `crmrails 0.9.2 makes an app without the error log (${(made.stdout + made.stderr).trim().slice(-200)})`)
+    const vup = vrun('upgrade')
+    const sqls = existsSync(join(dir, 'drizzle')) ? readdirSync(join(dir, 'drizzle')).filter((f) => f.endsWith('.sql')).map((f) => vread(`drizzle/${f}`)).join('\n') : ''
+    ok(
+      vup.status === 0 && vup.stdout.includes('the error log and the Problems page added') && ['app/api/_errors.ts', 'app/api/_clean.ts', 'app/db/errors.ts', 'app/problems.ts', 'app/api/problems.ts', 'app/ui/pages/Problems.tsx'].every((rel) => existsSync(join(dir, rel))) &&
+        vread('app/db/schema.ts').includes("export * from './errors'") && vread('app/api/index.ts').includes(".use('*', errorWatch)") && vread('app/api/index.ts').includes(".route('/problems', problemRoutes)") &&
+        vread('app/ui/pages.ts').includes("path: '/problems'") && vread('app/rights.ts').includes("ADMIN_ONLY: string[] = ['changes', 'appErrors']") && vread('server.ts').includes('watchErrors()') && vread('app/db/client.ts').includes('export const queryWatch') && /CREATE TABLE [`"]errors[`"]/.test(sqls),
+      `crmrails upgrade adds the error log to an app made by 0.9.2: files, migration, the Problems page, ADMIN_ONLY (${vup.stdout.trim().slice(0, 300)} ${vup.stderr.trim().slice(-200)})`,
+    )
+    const vjob = vrun('add', 'job', 'nightly', '--every', '1d', '--at', '03:00')
+    const vent = vrun('add', 'entity', 'orders', 'title:text:required', 'amount:money:required')
+    const vpay = vrun('add', 'payments', 'orders', '--amount', 'amount')
+    const vr = vrun('check')
+    let vcheck = { ok: false, errors: [{ check: 'parse', message: (vr.stdout + vr.stderr).slice(-300) }] }
+    try {
+      vcheck = JSON.parse(vr.stdout)
+    } catch {}
+    ok(
+      [vjob, vent, vpay].every((r) => r.status === 0) && vcheck.ok && vcheck.probe?.adminOnly?.includes('errors') && vcheck.probe?.adminOnly?.includes('changes') && vcheck.probe?.jobs?.includes('nightly'),
+      `then add job and add payments work on it and check is green (${[vjob, vent, vpay].map((r) => r.stderr.trim().slice(0, 160)).join(' ')} ${JSON.stringify(vcheck.errors?.map((e) => `${e.check} ${e.file ?? ''} ${e.message.slice(0, 160)}`))})`,
+    )
+  }
 }
 
 async function themeSection() {
@@ -7198,7 +7236,7 @@ async function changesSection() {
 
   // an older app gets the page from upgrade
   dropChangesPage(x.dir)
-  ok(!readFileSync(x.file('app/rights.ts'), 'utf8').includes("'changes'"), 'the app is made to look like one from before 0.10')
+  ok(!/ADMIN_ONLY: string\[\] = \[[^\]\n]*'changes'/.test(readFileSync(x.file('app/rights.ts'), 'utf8')), 'the app is made to look like one from before 0.10')
   const up = run('upgrade')
   const after = x.checkOf()
   ok(up.status === 0 && up.stdout.includes('the Changes page added') && existsSync(x.file('app/api/changes.ts')) && readFileSync(x.file('app/rights.ts'), 'utf8').includes("ADMIN_ONLY: string[] = ['appErrors', 'changes']") && after.ok && after.probe?.adminOnly?.includes('changes'), `crmrails upgrade adds the Changes page to an older app (${up.stdout.trim().slice(0, 300)}) ${x.brief(after)}`)

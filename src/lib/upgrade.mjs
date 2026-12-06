@@ -409,6 +409,103 @@ export function ensureChanges(root) {
   return out
 }
 
+// ---- the error log (crmrails 0.10): the table errors, app/api/_errors.ts, the Problems page ----
+/** The texts of the error log (0.10): the Problems page and the messages to the owner, for an app not in English. */
+export const PROBLEMS_TEXTS = ['Problems', 'What went wrong in the app and what to do about it.', 'Show', 'Not fixed', 'Fixed', 'No problems', 'When something fails, it shows here in plain words.', 'Slow', 'Mark as fixed', 'Last time', 'How many times', 'Who it happened to', 'People: {n}', 'Details for the developer', 'visitor', 'account', 'the app itself', 'E-mail', 'Telegram', 'SMS', 'Ask your developer to look at it; the details below are for them.', 'Opening “{area}” failed with an error', 'Saving in “{area}” failed with an error', 'Saving changes in “{area}” failed with an error', 'Deleting in “{area}” failed with an error', 'People saw an error message there. {ask}', 'The scheduled job “{name}” failed', 'It runs again at its next time. {ask}', 'The reminders “{name}” could not be sent', 'People may not get these reminders. {ask}', 'Reminders by {channel}', 'Messages by {channel}', '{what} could not be sent: {why}', 'the service rejects the key', 'the service refused them', 'the service says too many were sent', 'the service had a failure', 'the service is not set up', 'the service could not be reached', 'Ask your developer to check the settings {settings}.', 'A payment confirmation from {provider} was refused: the signature does not match', 'Nothing is broken if it is rare: anyone can send such a request. If it repeats, the app tells you.', 'Payment confirmations from {provider} are refused: the signature does not match', 'Payments may stay unpaid in the app. Ask your developer to check the webhook secret of {provider}.', 'Payment confirmations from {provider} failed', 'Payments may stay unpaid in the app. {ask}', 'The app could not start: updating the database failed', 'Ask your developer before you try again.', 'A page is slow: “{area}” took {s} s', 'Nothing is broken. If people find it slow, ask your developer to speed it up.', 'A database query took {s} s', 'Something failed in the background', 'First on {time}; times: {n}', 'A problem in the app: {title}', 'Problems in the app: {n}', 'Every problem and its details for your developer are on the Problems page.', 'problem']
+
+const ERROR_LOG_FILES = ['app/api/_errors.ts', 'app/api/_clean.ts', 'app/db/errors.ts', 'app/problems.ts', 'app/api/problems.ts', 'app/ui/pages/Problems.tsx', 'app/test/problems.test.ts', 'deploy/errors.ts']
+const ENV_PROBLEMS = '# The error log (crmrails help problems)'
+
+/**
+ * The error log of crmrails 0.10 for older apps, which `add job`, `add payments` and `add notifications` now write to
+ * (their files import app/api/_errors.ts): the table errors (app/db/errors.ts, exported from schema.ts), _errors.ts and
+ * _clean.ts, the plain words (app/problems.ts), the Problems page (app/api/problems.ts mounted at /problems, its page in
+ * the menu for admins), 'appErrors' in ADMIN_ONLY, and in files as crmrails wrote them: slow queries and
+ * outsideTransaction in app/db/client.ts, errorWatch in app/api/index.ts, a failed migration and crashes in server.ts.
+ * A file changed by hand is listed in byHand with the lines to add. Returns { changed, byHand, migrate }.
+ */
+export function ensureErrorLog(root) {
+  const out = { changed: [], byHand: [], migrate: false }
+  const has = (rel) => existsSync(join(root, rel))
+  const need = ['app/api/index.ts', 'app/i18n.ts', 'app/ui/pages.ts', 'app/rights.ts', 'app/db/schema.ts', 'app/db/client.ts', 'app/api/_notify.ts', 'app/api/_validate.ts', 'server.ts']
+  if (has('app/api/_errors.ts') || need.some((rel) => !has(rel))) return out
+  // app/api/_errors.ts reads LOCALE (app/i18n.ts of 0.8, ensureI18n) and the client's query watch.
+  if (!/^export const LOCALE\b/m.test(readFileSync(join(root, 'app', 'i18n.ts'), 'utf8'))) return out
+  const postgres = loadConfig(root).db === 'postgres'
+  const client = join(root, 'app', 'db', 'client.ts')
+  const clientText = readFileSync(client, 'utf8')
+  if (!/export const queryWatch\b/.test(clientText) || !/export const outsideTransaction\b/.test(clientText)) {
+    const legacy = readFileSync(join(FRAMEWORK_ROOT, 'src', 'lib', 'legacy', postgres ? 'client.postgres.ts' : 'client.sqlite.ts'), 'utf8')
+    if (clientText !== legacy) {
+      out.byHand.push(`app/db/client.ts: add queryWatch and outsideTransaction as in ${join(postgres ? join(TEMPLATE_DIR, '..', 'postgres') : TEMPLATE_DIR, 'app', 'db', 'client.ts')} (app/api/_errors.ts imports them), then run bunx crmrails upgrade again for the error log`)
+      return out
+    }
+    copyFileSync(join(postgres ? join(TEMPLATE_DIR, '..', 'postgres') : TEMPLATE_DIR, 'app', 'db', 'client.ts'), client)
+    out.changed.push('app/db/client.ts (slow queries, outsideTransaction)')
+  }
+  out.changed.push(...ensureTemplateFiles(root, ERROR_LOG_FILES.filter((rel) => rel !== 'deploy/errors.ts' || has('deploy'))))
+  const at = (file, marker, line, byHand) => {
+    try {
+      if (insertAtMarker(root, { file, marker, line })) return true
+    } catch {
+      out.byHand.push(`${file}: ${byHand ?? line}`)
+    }
+    return false
+  }
+  if (at('app/db/schema.ts', 'schema', "export * from './errors'")) {
+    out.changed.push('app/db/schema.ts (the table errors)')
+    out.migrate = true
+  }
+  // app/api/index.ts: every request through errorWatch, the Problems router mounted.
+  const indexFile = join(root, 'app', 'api', 'index.ts')
+  const watchLine = "  // Unhandled errors (500) and slow requests go to the error log (app/api/_errors.ts, the Problems page).\n  .use('*', errorWatch)\n"
+  let index = readFileSync(indexFile, 'utf8')
+  if (!index.includes('errorWatch')) {
+    if (index.includes("  .basePath('/api')\n") && index.includes('// crmrails:imports')) {
+      index = index.replace("  .basePath('/api')\n", `  .basePath('/api')\n${watchLine}`).replace('// crmrails:imports', "import { errorWatch } from './_errors'\n// crmrails:imports")
+      writeFileSync(indexFile, index)
+      out.changed.push('app/api/index.ts (errorWatch)')
+    } else out.byHand.push("app/api/index.ts: import { errorWatch } from './_errors' and .use('*', errorWatch) right after .basePath('/api')")
+  }
+  const mounted = [at('app/api/index.ts', 'imports', "import { problemRoutes } from './problems'"), at('app/api/index.ts', 'routes', ".route('/problems', problemRoutes)")]
+  if (mounted.some(Boolean) && !out.changed.includes('app/api/index.ts (errorWatch)')) out.changed.push('app/api/index.ts')
+  // The Problems page, after Changes (or Team) in the menu.
+  const pagesFile = join(root, 'app', 'ui', 'pages.ts')
+  const entry = "  { path: '/problems', title: t('Problems'), component: Problems, role: 'admin', icon: 'triangle-alert' },"
+  let pages = readFileSync(pagesFile, 'utf8')
+  if (!pages.includes("path: '/problems'")) {
+    const lines = pages.split('\n')
+    const after = lines.find((l) => /\{\s*path:\s*'\/changes'/.test(l)) ?? lines.find((l) => /\{\s*path:\s*'\/team'/.test(l))
+    if (after && pages.includes('// crmrails:page-imports')) {
+      pages = pages.replace(`${after}\n`, `${after}\n${entry}\n`).replace('// crmrails:page-imports', "import { Problems } from './pages/Problems'\n// crmrails:page-imports")
+      writeFileSync(pagesFile, pages)
+      out.changed.push('app/ui/pages.ts')
+    } else out.byHand.push(`app/ui/pages.ts: import { Problems } from './pages/Problems' and the entry ${entry.trim()}`)
+  }
+  adminOnly(root, 'appErrors', out)
+  // server.ts: a failed migration is recorded before the start stops; watchErrors (slow queries, crashes, the owner's message).
+  const serverFile = join(root, 'server.ts')
+  let server = readFileSync(serverFile, 'utf8')
+  if (!server.includes('watchErrors')) {
+    const fresh = readFileSync(join(TEMPLATE_DIR, 'server.ts'), 'utf8')
+    const start = fresh.slice(fresh.indexOf('try {\n  await runMigrations()'), fresh.indexOf('watchErrors()\n') + 'watchErrors()\n'.length)
+    if (/^await runMigrations\(\)\n/m.test(server) && server.includes('// crmrails:server-imports')) {
+      server = server.replace(/^await runMigrations\(\)\n/m, start).replace('// crmrails:server-imports', "import { recordError, watchErrors } from './app/api/_errors'\n" + (/\blogError\b[^\n]*_clean/.test(server) ? '' : "import { logError } from './app/api/_clean'\n") + '// crmrails:server-imports')
+      writeFileSync(serverFile, server)
+      out.changed.push('server.ts (a failed migration recorded, watchErrors)')
+    } else out.byHand.push(`server.ts: import { recordError, watchErrors } from './app/api/_errors' and { logError } from './app/api/_clean'; run the migrations as ${join(TEMPLATE_DIR, 'server.ts')} does (recordError, then exit 1) and call watchErrors() after them`)
+  }
+  const envFile = join(root, '.env.example')
+  if (existsSync(envFile) && !readFileSync(envFile, 'utf8').includes('PROBLEMS_TO')) {
+    const tpl = readFileSync(join(TEMPLATE_DIR, '.env.example'), 'utf8')
+    const block = tpl.slice(tpl.indexOf(ENV_PROBLEMS), tpl.indexOf('\n\n', tpl.indexOf(ENV_PROBLEMS)) + 1)
+    writeFileSync(envFile, `${readFileSync(envFile, 'utf8').trimEnd()}\n\n${block}`)
+    out.changed.push('.env.example (PROBLEMS_TO, PROBLEMS_QUIET, SLOW_REQUEST_MS, SLOW_QUERY_MS, ERRORS_KEEP_DAYS)')
+  }
+  ensureTexts(root, PROBLEMS_TEXTS)
+  return out
+}
+
 // ---- errors in the console (crmrails 0.10): printed cleaned, as the error log keeps them (app/api/_clean.ts) ----
 const CLEAN_LOGS = [
   { rel: 'app/api/index.ts', from: './_clean', lines: [['  console.error(err)\n', "  // The console is the platform's log: the error is printed cleaned (no e-mail, phone or secret; app/api/_clean.ts).\n  logError(`[api] ${c.req.method} ${c.req.routePath} failed:`, err)\n"]] },

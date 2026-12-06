@@ -339,7 +339,7 @@ Every app made with 0.10 keeps an error log (the `errors` table): an unhandled e
 - The owner gets one message (`notify()`) when a new problem appears, then at most one a day, not in quiet hours (`PROBLEMS_TO`, `PROBLEMS_QUIET`).
 - The agent reads it with `bunx crmrails logs [--json] [--since 1h] [--target prod]`, here or on the deployed app through ship's ssh or `fly ssh console`. `ship status` counts the problems since the last deploy, and a deploy whose new release records a new problem while it is checked is flagged (`newProblems`); rollback is still decided by the health check.
 
-Not built yet: the log for apps made before 0.10, errors in the browser's own JavaScript, and `crmrails doctor` (reproduce a production error on a copy of the data and prepare a fix for the owner's yes). `crmrails help problems`.
+`crmrails upgrade` adds the log to apps made before 0.10. Not built yet: errors in the browser's own JavaScript, and `crmrails doctor` (reproduce a production error on a copy of the data and prepare a fix for the owner's yes). `crmrails help problems`.
 
 ---
 

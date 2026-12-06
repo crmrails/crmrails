@@ -44,3 +44,6 @@ A deploy whose new release records a new problem while it is checked (a job that
 and a warning; it stays live, because rollback is decided by the health check. Look, and `ship rollback` if it matters.
 When the owner already had a message about problems that day, the new one waits for the next daily message, and the
 deploy says so in `ownerNotice`: tell the owner in plain words.
+
+An app made before 0.10 gets the log from `bunx crmrails upgrade` (every `add` runs it first); a file changed by hand
+(`app/db/client.ts`, `server.ts`, `app/api/index.ts`) is named with the lines to add.
