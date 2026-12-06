@@ -27,7 +27,7 @@ Every role (`ROLES` in `app/db/auth.ts`) and every kind of outside account has i
 In code: `.use('*', requireUser, allow('deals'))` on every router of a table (403 for what the role may not do); `visibleTo(user, deals.ownerId)` in every query (it reads `rows`); `can(user, 'deals', 'reassign')` for an action the method does not say. A role check by name (`user.role === 'lead'`) in a route is the old way: put it in the table.
 
 The same rules hold for everything derived from rows, not only the rows themselves:
-- a write that gives a row to another person needs reassign: `if (handsOver(user, 'tasks', data, before) && !can(user, 'tasks', 'reassign'))` → 403; so does a move of a row whose owner follows its parent (a referral to another patient) under another person's parent: `handsOver(user, 'referrals', { ...data, ...owner }, before)`;
+- a write that gives a row to another person needs reassign: `if (handsOver(user, 'tasks', data, before) && !can(user, 'tasks', 'reassign'))` → 403; so does a move of a row whose owner follows its parent (a referral to another patient) under another person's parent: `handsOver(user, 'referrals', { ...data, ...owner }, before)`, and a new one added there: `handsOver(user, 'referrals', { ...data, ownerId })`;
 - a joined table keeps `visibleTo` in its join; `changesOf(before, row, '<table>')` leaves hidden columns out;
 - unique values are per owner, unless listed in `GLOBAL_UNIQUE`.
 

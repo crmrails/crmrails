@@ -670,8 +670,12 @@ function apiFile(e) {
   L_.push(`    const data = c.req.valid('json')`)
   L_.push(...assertLines('data'))
   if (O) {
-    if (owned && e.links.some((L) => L.table === 'users')) L_.push(`    if (handsOver(user, '${T}', data) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
     L_.push(`    const ownerId = await ${ownerFn}(user, data.${O.key})`)
+    // ownerOf<Parent> gives the row to the parent's owner: a role that sees other people's parents (rows: 'all') hands it to them.
+    if (owned) {
+      L_.push(`    // Under another person's ${words(O.name)}, the new ${words(S)} is that person's: handing it over needs reassign (admins have it).`)
+      L_.push(`    if (handsOver(user, '${T}', { ...data, ownerId }) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
+    }
     L_.push(`    const [row] = ${write(`db\n      .insert(${T})\n      .values({ ...data, ownerId${org} })\n      .returning()`)}${log('created')}`)
   } else if (e.assign) {
     L_.push(`    // Handed to someone on the team (with reassign in app/rights.ts), or kept by whoever adds it.`)

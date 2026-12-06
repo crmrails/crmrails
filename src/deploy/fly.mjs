@@ -14,7 +14,7 @@ import { loadConfig, saveConfig } from '../lib/project.mjs'
 import { dialectOf } from '../lib/dialect.mjs'
 import { runCheck } from '../commands/check.mjs'
 import { takeSnapshot } from '../commands/snapshot.mjs'
-import { RELEASE_ID, appName, errorsReport, log, newProblems, ownerNotice, readLive, postgresProblem, print, problemSummary, problemsWarning, productionEnv, readHistory, releaseId, writeHistory, ensureSetupCode, firstAdmin } from './common.mjs'
+import { RELEASE_ID, appName, errorsReport, log, newProblems, ownerNotice, readLive, postgresProblem, print, problemSummary, problemsWarning, productionEnv, readHistory, releaseId, writeHistory, firstAccount, setupCodeFor, setupKind } from './common.mjs'
 
 const INSTALL = 'flyctl is not installed. The person installs it once: on a Mac `brew install flyctl`, on Linux or WSL `curl -L https://fly.io/install.sh | sh` (https://fly.io/docs/flyctl/install/), then runs this again'
 const SIGN_IN = 'not signed in to Fly.io. The person runs `fly auth login` in a terminal: a browser opens, they sign in or sign up there (Fly may ask for a payment card). Then run this again. Never ask for their password or a token in chat'
@@ -254,9 +254,12 @@ export function initFly(root, o) {
   } else steps.push('volume data exists')
 
   // The first admin account of the new app needs a code only the person shipping it has (SETUP_CODE).
-  const setupCode = ensureSetupCode(root, { dry: fly.dry })
+  const setup = setupKind(root)
+  const setupCode = setupCodeFor(root, setup, { dry: fly.dry })
   steps.push(stageSecrets(root, fly, t.app))
-  if (setupCode) steps.push(firstAdmin(publicUrl(t, null), setupCode))
+  const first = firstAccount(setup, publicUrl(t, null), setupCode)
+  if (first.firstAdmin) steps.push(first.firstAdmin)
+  if (first.warning) steps.push(`warning: ${first.warning}`)
   if (t.domain) {
     const r = fly.run(['certs', 'add', t.domain, '--app', t.app], { timeout: 120_000 })
     steps.push(r.status === 0 ? `certificate for ${t.domain}: point its DNS at ${t.app}.fly.dev (a CNAME record; fly certs show ${t.domain} --app ${t.app} gives the exact records)` : `could not add the certificate for ${t.domain}: ${tail(r)}`)
@@ -304,9 +307,10 @@ export function deployFly(root, o, t) {
   let backup = null
   // The first admin account needs a code only the person shipping it has (SETUP_CODE in .env.production).
   let setupCode = null
+  const setup = setupKind(root)
   try {
     out.step = 'secrets'
-    setupCode = ensureSetupCode(root, { dry: fly.dry })
+    setupCode = setupCodeFor(root, setup, { dry: fly.dry })
     log(stageSecrets(root, fly, app))
 
     // 3. BACKUP of the live data, from inside the running machine (none before the first deploy).
@@ -402,7 +406,9 @@ export function deployFly(root, o, t) {
   if (prev) out.previous = prev
   if (snap) out.snapshot = snap
   out.url = publicUrl(t, fly.dry ? null : status(fly, app))
-  if (setupCode) out.firstAdmin = firstAdmin(out.url, setupCode)
+  const first = firstAccount(setup, out.url, setupCode)
+  if (first.firstAdmin) out.firstAdmin = first.firstAdmin
+  if (first.warning) (out.warnings ??= []).push(first.warning)
   if (!fly.dry) {
     const pub = spawnSync(process.execPath, ['-e', `fetch(${JSON.stringify(`${out.url}/api/health`)}, { signal: AbortSignal.timeout(15000) }).then((r) => r.text()).then((t) => console.log(t), (e) => console.log(String(e)))`], { encoding: 'utf8' }).stdout.trim()
     if (!pub.includes(`"release":"${id}"`)) (out.warnings ??= []).push(`${out.url}/api/health did not answer this release yet (${pub.slice(0, 120) || 'no answer'}); the app answers inside the machine. A new certificate can take a few minutes.`)

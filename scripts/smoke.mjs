@@ -1113,6 +1113,29 @@ async function shipSection() {
   const dry = spawnSync(process.execPath, [CLI, 'ship', '--name', 'vps', '--dry-run'], { cwd: sapp, encoding: 'utf8', env: { ...process.env, PATH: '/nonexistent' } })
   ok(dryInit.status === 0 && dry.status === 0 && dry.stdout.includes('BatchMode=yes') && dry.stdout.includes('install --production --frozen-lockfile') && dry.stdout.includes('root@203.0.113.1'), `ship --dry-run prints the ssh command and the scripts without ssh on PATH (${dry.stderr.slice(-300)})`)
 
+  // What ship says about the first account follows app/api/auth.ts: the setup-code link only when /setup asks for it; an
+  // earlier first-admin form that does not gets a warning to upgrade; a tenants app's open sign-up is said to be by design.
+  {
+    const authPath = join(sapp, 'app', 'api', 'auth.ts')
+    const fresh = readFileSync(authPath, 'utf8')
+    const said = (name, auth) => {
+      writeFileSync(authPath, auth)
+      try {
+        const r = scli('ship', 'init', 'root@203.0.113.2', '--name', name, '--dry-run')
+        return { status: r.status, steps: sh(r).steps ?? [] }
+      } finally {
+        writeFileSync(authPath, fresh)
+      }
+    }
+    const withCode = said('vps-code', fresh)
+    const older = said('vps-old', genFixesBefore010('app/api/auth.ts', fresh))
+    const open = said('vps-open', readFileSync(join(ROOT, 'template', 'tenants', 'base', 'app', 'api', 'auth.ts'), 'utf8'))
+    const link = (r) => r.steps.some((x) => x.includes('/#/?setup='))
+    ok(withCode.status === 0 && link(withCode), `ship init prints the setup-code link of the first admin when /setup asks for the code (${JSON.stringify(withCode.steps).slice(-300)})`)
+    ok(older.status === 0 && !link(older) && older.steps.some((x) => x.startsWith('warning: ') && x.includes('does not ask for the setup code') && x.includes('bunx crmrails upgrade')), `an app whose first-admin form does not ask for the setup code gets no link, but a warning to run crmrails upgrade (${JSON.stringify(older.steps).slice(-400)})`)
+    ok(open.status === 0 && !link(open) && open.steps.some((x) => x.includes('sign-up is open by design')), `a tenants app (open sign-up) gets no setup-code link: its sign-up is open by design (${JSON.stringify(open.steps).slice(-300)})`)
+  }
+
   // undo restores the local database too (the add entity snapshot came after the contact was entered). Postgres: the
   // snapshot is a pg_dump, and the replaced database is kept as one (loaded into a database of its own to be read).
   const DPORT = await freePort()
@@ -1212,6 +1235,35 @@ async function dockerSection() {
   }
   const clean = JSON.parse(dcli({}, 'check').stdout)
   ok(clean.ok, `check passes again with the files as crmrails wrote them (${JSON.stringify(clean.errors).slice(0, 200)})`)
+
+  // Visitors behind the proxy of Render, Railway or Coolify (a private address): the Dockerfile trusts the private ranges, and
+  // each X-Forwarded-For counts on its own; with TRUST_PROXY= (empty, docker run -p straight on a public port) none does.
+  const ranges = '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7'
+  ok(dockerfile.includes(`\nENV TRUST_PROXY=${ranges}\n`) && !/TRUST_PROXY=1\b/.test(dockerfile), `a new app's Dockerfile trusts the proxies on private addresses (${(dockerfile.match(/^ENV TRUST_PROXY=.*$/m) ?? ['none'])[0]})`)
+  const bucket = (trust) =>
+    spawnSync('bun', ['-e', `import { Hono } from 'hono'; import { clientIp, rateLimit } from './app/api/_guard.ts'
+const app = new Hono().post('/x', rateLimit({ max: 2, windowSec: 60 }), (c) => c.text('ok'))
+const hit = async (peer, xff) => (await app.request('/x', { method: 'POST', headers: xff ? { 'x-forwarded-for': xff } : {} }, { ip: peer })).status
+const out = []
+for (const xff of ['198.51.100.1', '198.51.100.1', '198.51.100.1', '198.51.100.2', '198.51.100.3']) out.push(await hit('10.1.2.3', xff))
+const ip = (peer, xff) => clientIp({ req: { header: (n) => (n === 'x-forwarded-for' ? xff : undefined) }, env: { ip: peer } })
+console.log(JSON.stringify({ out, ips: [ip('172.20.0.1', '198.51.100.4'), ip('192.168.5.5', '198.51.100.5'), ip('fd12::1', '198.51.100.6'), ip('203.0.113.9', '198.51.100.7'), ip('100.64.0.1', '198.51.100.8')] }))`], { cwd: dapp, encoding: 'utf8', env: { ...process.env, TRUST_PROXY: trust, FLY_APP_NAME: '' } })
+  const behind = bucket(ranges)
+  const direct = bucket('')
+  ok(behind.stdout.trim() === '{"out":[200,200,429,200,200],"ips":["198.51.100.4","198.51.100.5","198.51.100.6","203.0.113.9","100.64.0.1"]}', `with the Dockerfile's TRUST_PROXY, each visitor behind a proxy in 10.x gets a rate limit of their own; 172.16/12, 192.168/16 and fc00::/7 are read too, a public address is not (${behind.stdout.trim()}${behind.stderr.slice(0, 300)})`)
+  ok(direct.stdout.trim() === '{"out":[200,200,429,429,429],"ips":["172.20.0.1","192.168.5.5","fd12::1","203.0.113.9","100.64.0.1"]}', `with TRUST_PROXY= (empty) no X-Forwarded-For is read: one rate limit per address the request came from (${direct.stdout.trim()}${direct.stderr.slice(0, 300)})`)
+  const deployDoc = readFileSync(join(ROOT, 'src', 'rules', 'topics', 'deploy.md'), 'utf8')
+  ok(deployDoc.includes(`TRUST_PROXY=${ranges}`) && deployDoc.includes('docker run -d --name acme -p 3000:3000 -e TRUST_PROXY= ') && deployDoc.includes('-p 127.0.0.1:3000:3000'), 'crmrails help deploy: the Dockerfile trusts the private ranges; a container straight on a public port runs with -e TRUST_PROXY=, one behind a proxy on 127.0.0.1')
+  // An app of 0.6-0.10.0: its Dockerfile set TRUST_PROXY=1 (now this machine only); upgrade gives it the ranges, word for word.
+  const block = dockerfile.slice(dockerfile.indexOf('# Hosts like Render'), dockerfile.indexOf('\n', dockerfile.indexOf('ENV TRUST_PROXY=')) + 1)
+  const old0100 = dockerfile.replace(/(UPLOADS_DIR=\/data\/uploads BACKUP_DIR=\/data\/backups)\n/, '$1 TRUST_PROXY=1\n').replace(block, '')
+  writeFileSync(join(dapp, 'Dockerfile'), old0100)
+  const upDocker = dcli({}, 'upgrade')
+  ok(old0100 !== dockerfile && old0100.includes('BACKUP_DIR=/data/backups TRUST_PROXY=1\n') && readFileSync(join(dapp, 'Dockerfile'), 'utf8') === dockerfile && upDocker.stdout.includes('TRUST_PROXY: the private ranges'), `crmrails upgrade gives the Dockerfile of 0.10.0 (TRUST_PROXY=1) the private ranges, word for word (${upDocker.status} ${upDocker.stdout.split('\n').filter((l) => l.includes('Dockerfile')).join(' | ').slice(0, 300)}${upDocker.stderr.slice(0, 200)})`)
+  writeFileSync(join(dapp, 'Dockerfile'), old0100.replace('BACKUP_DIR=/data/backups TRUST_PROXY=1\n', 'BACKUP_DIR=/data/backups\nENV TRUST_PROXY=1\n'))
+  const handDocker = dcli({}, 'upgrade')
+  ok(handDocker.stdout.includes('by hand: Dockerfile: TRUST_PROXY=1 now trusts only this machine') && readFileSync(join(dapp, 'Dockerfile'), 'utf8').includes('ENV TRUST_PROXY=1\n'), `a Dockerfile changed by hand stays as it is, with what to do by hand (${handDocker.status} ${handDocker.stdout.split('\n').filter((l) => l.includes('by hand')).join(' | ').slice(0, 300)})`)
+  writeFileSync(join(dapp, 'Dockerfile'), dockerfile)
 
   // An app made before the Dockerfile: the next add (or ship) brings the deploy files; an edited backup.ts stays the app's.
   const deployFiles = ['Dockerfile', '.dockerignore', 'deploy/entrypoint.sh', 'deploy/start.ts', 'deploy/health.ts', 'deploy/restore.ts', 'deploy/s3.ts']
@@ -5159,6 +5211,8 @@ async function paymentsSection() {
   const WHSEC = 'whsec_smoke_test'
   const payEnv = { PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}`, TRUST_PROXY: '1', PROBLEMS_QUIET: 'off' }
   const payDb = join(papp, 'data.db')
+  // A time `secondsAgo` before now as SQL for a created_at column: epoch seconds in SQLite, a timestamptz in Postgres.
+  const epochAt = (secondsAgo) => { const at = Math.floor(Date.now() / 1000) - secondsAgo; return PG ? `to_timestamp(${at})` : String(at) }
   const signatureRows = () => sqlite(payDb, "(db) => db.query(\"SELECT level, cause, count FROM errors WHERE kind = 'payment' ORDER BY id\").all()")
   const signatureMail = () => sqlite(payDb, "(db) => db.query(\"SELECT subject FROM mail_outbox WHERE subject LIKE 'A problem in the app%' OR subject LIKE 'Problems in the app%'\").all()")
   const settle = async (cond) => {
@@ -5464,7 +5518,7 @@ async function paymentsSection() {
   // A quiet shop: the provider's webhooks passed two days ago, none since, no checkout open. Junk posts to the webhook stay
   // warnings, however many come in an hour; once a checkout of the provider is open, refused webhooks may be its own, and
   // five in an hour reach the owner.
-  sqlite(payDb, "(db) => { db.run('DELETE FROM errors'); db.run('DELETE FROM mail_outbox'); db.run(\"UPDATE payments SET status = 'failed' WHERE status = 'pending'\"); db.run('UPDATE payment_events SET created_at = unixepoch() - 2 * 86400'); return true }")
+  sqlite(payDb, "(db) => { db.run('DELETE FROM errors'); db.run('DELETE FROM mail_outbox'); db.run(\"UPDATE payments SET status = 'failed' WHERE status = 'pending'\"); db.run('UPDATE payment_events SET created_at = " + epochAt(2 * 86400) + "'); return true }")
   await startServer(payEnv, { cwd: papp, port: PPORT })
   try {
     const junk = async (n, from) => {
@@ -5485,6 +5539,30 @@ async function paymentsSection() {
     await settle(() => signatureRows().some((r) => r.level === 'error'))
     const openSeen = signatureRows()
     ok(open.every((st) => st === 400) && openSeen.some((r) => r.level === 'error' && r.cause === 'signature'), `with a checkout of the provider open, refused webhooks in an hour reach the owner (${JSON.stringify(openSeen)})`)
+  } finally {
+    await stopServer()
+  }
+
+  // After a long quiet spell (the last verified webhook 60 days ago, past QUIET_DAYS): a checkout left open from before it
+  // keeps junk posts warnings; a checkout started since then is waiting for the provider, so refused webhooks reach the owner.
+  sqlite(payDb, "(db) => { db.run('DELETE FROM errors'); db.run('DELETE FROM mail_outbox'); db.run(\"UPDATE payments SET status = 'failed' WHERE status = 'pending'\"); db.run('UPDATE payment_events SET created_at = " + epochAt(60 * 86400) + "'); db.run(\"UPDATE payments SET status = 'pending', created_at = " + epochAt(61 * 86400) + " WHERE id = (SELECT max(id) FROM payments WHERE provider = 'stripe')\"); return true }")
+  await startServer(payEnv, { cwd: papp, port: PPORT })
+  try {
+    const junk = async (n, from) => {
+      const out = []
+      for (let i = 0; i < n; i++) out.push((await fetchAgain(`http://localhost:${PPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': from }, body: JSON.stringify({ id: `evt_late_${from}_${i}`, type: 'checkout.session.completed', data: { object: {} } }) })).status)
+      return out
+    }
+    const stale = await junk(6, '203.0.113.90')
+    await settle(() => (signatureRows()[0]?.count ?? 0) >= 6 || signatureRows().some((r) => r.level === 'error'))
+    await new Promise((r) => setTimeout(r, 300))
+    const staleSeen = { rows: signatureRows(), mail: signatureMail() }
+    ok(stale.every((st) => st === 400) && !staleSeen.rows.some((r) => r.level === 'error') && staleSeen.mail.length === 0, `60 days after the last verified webhook, a checkout open since before it keeps junk webhooks warnings (${JSON.stringify(staleSeen)})`)
+    sqlite(payDb, "(db) => { db.run(\"UPDATE payments SET created_at = " + epochAt(0) + " WHERE id = (SELECT max(id) FROM payments WHERE provider = 'stripe')\"); return true }")
+    const late = await junk(5, '203.0.113.91')
+    await settle(() => signatureRows().some((r) => r.level === 'error'))
+    const lateSeen = signatureRows()
+    ok(late.every((st) => st === 400) && lateSeen.some((r) => r.level === 'error' && r.cause === 'signature'), `60 days after the last verified webhook, a checkout started since then makes refused webhooks reach the owner (a secret that changed in the quiet spell) (${JSON.stringify(lateSeen)})`)
   } finally {
     await stopServer()
   }
@@ -7365,6 +7443,30 @@ export const monthly: Job = {
   const unseen = tryCase({ 'app/api/lines.ts': [[handLine, ''], ['    .where(and(eq(deals.id, id), visibleTo(user, deals.ownerId)))', '    .where(eq(deals.id, id))']] })
   ok(unseen.errors.some((e) => e.file === 'app/api/lines.ts' && e.message.includes('PATCH /lines/:id') && !!e.fix), `a PATCH that moves a row under a deal its caller may not see is flagged (${brief(unseen)})`)
 
+  // The same on POST: a new line under another manager's deal is that manager's; the desk (no reassign) gets 403, admins add it.
+  const addLine = "    // Under another person's deal, the new line is that person's: handing it over needs reassign (admins have it).\n    if (handsOver(user, 'lines', { ...data, ownerId }) && !can(user, 'lines', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })\n"
+  const deskTest = `import { expect, test } from 'bun:test'
+import { deals } from '../db/schema'
+import { as, seed } from './harness'
+
+test("the desk adds a line to its own deal, not to a manager's; an admin adds it to the manager's", async () => {
+  const desk = await as('desk')
+  const admin = await as('admin')
+  const m = await as('manager')
+  const theirs = await seed(deals, { ownerId: m.user.id })
+  const own = await seed(deals, { ownerId: desk.user.id })
+  expect((await desk.request('POST', '/lines', { dealId: theirs.id, qty: 1 })).status).toBe(403)
+  expect((await desk.request('POST', '/lines', { dealId: own.id, qty: 1 })).status).toBe(200)
+  const made = await admin.request('POST', '/lines', { dealId: theirs.id, qty: 1 })
+  expect(made.status).toBe(200)
+  expect(made.body.ownerId).toBe(m.user.id)
+})
+`
+  const addRuns = tryCase({ 'app/test/desk-lines.test.ts': deskTest })
+  ok(addRuns.ok && addRuns.tests?.failed === 0, `reassign on POST: the desk gets 403 adding a line to another manager's deal, adds one to its own, and an admin still adds one to the manager's deal (${brief(addRuns)} ${JSON.stringify(addRuns.tests)})`)
+  const addFree = tryCase({ 'app/api/lines.ts': [[addLine, '']] })
+  ok(has(addFree, 'rights', 'app/api/lines.ts', 'POST /lines', 'the desk role', "under another person's row of deals (dealId)", 'reassign'), `reassign on POST: a desk that adds a line under another manager's deal (the owner follows the deal) without reassign is flagged (${brief(addFree)})`)
+
   // F: My account (password, two-factor sign-in) opens for every role, not only admins and managers.
   const opens = spawnSync('bun', ['-e', "import { pageOpens } from './app/rights'; console.log(JSON.stringify([pageOpens('support', '/account'), pageOpens('support', '/quotes'), pageOpens('support', '/tickets')]))"], { cwd: lapp, encoding: 'utf8' })
   ok(opens.stdout.trim() === '[true,false,true]', `My account opens for a role beyond admin and manager; a table it may not read does not (${opens.stdout.trim()}${opens.stderr.slice(0, 200)})`)
@@ -8605,10 +8707,13 @@ function genFixesBefore010(rel, now) {
       ["    if (!setupCodeOk(c.req.valid('json').setupCode)) throw new HTTPException(403, { message: 'the setup code is wrong' })\n", ''],
     ], rel)
   }
-  // A router whose rows take their owner from a link: no reassign check on a move.
-  return now
-    .replace(/(\n {4}\/\/ Moved to another ([^\n:]*): it now belongs to that \2's owner); a move that hands it to another person needs reassign\.\n( {4}const owner = [^\n]*\n) {4}if \(handsOver\(user, '\w+', \{ \.\.\.data, \.\.\.owner \}, before\)[^\n]*\n/, '$1.\n$3')
-    .replace(/^import \{ allow, can, handsOver \} from '\.\/_rights'$/m, "import { allow } from './_rights'")
+  // A router whose rows take their owner from a link: no reassign check on a move, nor on a new row under another's parent.
+  const moved = now.replace(/(\n {4}\/\/ Moved to another ([^\n:]*): it now belongs to that \2's owner); a move that hands it to another person needs reassign\.\n( {4}const owner = [^\n]*\n) {4}if \(handsOver\(user, '\w+', \{ \.\.\.data, \.\.\.owner \}, before\)[^\n]*\n/, '$1.\n$3')
+  const T = rel.match(/^app\/api\/(\w+)\.ts$/)?.[1]
+  const check = new RegExp(`( {4}const ownerId = await ownerOf\\w+\\(user, data\\.\\w+\\)\\n) {4}// Under another person's [^\\n]*\\n {4}if \\(handsOver\\(user, '${T}', \\{ \\.\\.\\.data, ownerId \\}\\)[^\\n]*\\n`)
+  // quotes.ts as an app with a link to users wrote it: the check of the body alone, before the owner was looked up.
+  if (rel === 'app/api/quotes.ts') return moved.replace(check, `    if (handsOver(user, 'quotes', data) && !can(user, 'quotes', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })\n$1`)
+  return moved.replace(check, '$1').replace(/^import \{ allow, can, handsOver \} from '\.\/_rights'$/m, "import { allow } from './_rights'")
 }
 
 /** app/api/_<booking>.ts as crmrails wrote it before 0.10: ownRows gave every booking to anyone no resource row links to. */

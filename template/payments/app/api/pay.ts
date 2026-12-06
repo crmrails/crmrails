@@ -3,7 +3,7 @@
 // its provider verified it (verifyWebhook in app/api/_payments.ts); applyWebhook counts each event once.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, gt } from 'drizzle-orm'
 import { db } from '../db/client'
 import { paymentEvents, payments } from '../db/schema'
 import { clientIp, rateLimit } from './_guard'
@@ -18,10 +18,11 @@ import { applyWebhook, paymentByLink, publicCharge, returnUrl, startPayment } fr
 //  - 3 refused in an hour from addresses that delivered a verified webhook of it before (the secret changed there);
 //  - 5 refused in an hour, from any address, when not one webhook of it was verified in that hour and the refused ones
 //    could be the provider's own: none of its webhooks was ever verified (a wrong secret from the start), or a checkout
-//    of it is open (a pending charge) while its last verified webhook is under QUIET_DAYS old. A wrong secret refuses
-//    every webhook, also after a restart (when no address is known yet); the time of the last verified one is kept in
-//    payment_events, so posts from strangers stay warnings while the provider's webhooks keep passing, and in a quiet
-//    shop with no checkout open (a refused webhook would have nothing to confirm).
+//    of it is open (a pending charge) that started after its last verified webhook, however long ago that was, or one
+//    open while that webhook is under QUIET_DAYS old. A wrong secret refuses every webhook, also after a restart (when no
+//    address is known yet); the time of the last verified one is kept in payment_events, so posts from strangers stay
+//    warnings while the provider's webhooks keep passing, and in a quiet shop with no checkout open (a refused webhook
+//    would have nothing to confirm).
 const HOUR = 3600_000
 const QUIET_DAYS = 30
 const refusedAt = new Map<string, number[]>()
@@ -32,15 +33,21 @@ const verifiedFrom = new Map<string, string[]>()
 const verifiedAt = new Map<string, number>()
 /**
  * Whether refused webhooks of this provider may be its own: none verified in the last hour (in this process, or as the
- * newest row of payment_events), and either none ever verified, or a checkout of it open since one under QUIET_DAYS old.
+ * newest row of payment_events), and either none ever verified, or a checkout of it open that started after the last
+ * verified one (after a long quiet spell too), or one open while the last verified one is under QUIET_DAYS old.
  */
 async function mayBeGenuine(name: string, now: number) {
   try {
     const [last] = await db.select({ at: paymentEvents.createdAt }).from(paymentEvents).where(eq(paymentEvents.provider, name)).orderBy(desc(paymentEvents.id)).limit(1)
     const lastAt = Math.max(verifiedAt.get(name) ?? 0, last?.at.getTime() ?? 0)
     if (!lastAt) return true
-    if (now - lastAt < HOUR || now - lastAt > QUIET_DAYS * 86400_000) return false
-    const [open] = await db.select({ id: payments.id }).from(payments).where(and(eq(payments.provider, name), eq(payments.status, 'pending'))).limit(1)
+    if (now - lastAt < HOUR) return false
+    const since = now - lastAt > QUIET_DAYS * 86400_000 ? new Date(lastAt) : null
+    const [open] = await db
+      .select({ id: payments.id })
+      .from(payments)
+      .where(and(eq(payments.provider, name), eq(payments.status, 'pending'), since ? gt(payments.createdAt, since) : undefined))
+      .limit(1)
     return !!open
   } catch {
     return false

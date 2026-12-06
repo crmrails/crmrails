@@ -305,6 +305,40 @@ export async function leakProbes(x: LeakCtx) {
         }
       }
     }
+    // POST of a new row under a row of another person's (its deal, its patient): a row that takes its owner from that link
+    // belongs to the parent's owner, so a role that sees other people's parents hands the new row over: needs reassign.
+    for (const [exp, row] of mine) {
+      if (kit.may(actor, exp, 'reassign') || !kit.may(actor, exp, 'create')) continue
+      const t = schema[exp]
+      const f = routerOf(exp)
+      const post = f ? routeIn(f, 'POST', '/') : undefined
+      if (!f || !post || flagged(f, 'POST', post.shown)) continue
+      for (const l of x.linksOf(t)) {
+        const pexp = x.expOf(l.parent)
+        if (!pexp || l.parent === t || l.parent === users || !owned.some(([e]) => e === pexp)) continue
+        const theirs = await x.seed(l.parent, { id: undefined, ownerId: other.id, ...('createdBy' in cols(l.parent) ? { createdBy: other.id } : {}) }, { canary: false }).catch(() => null)
+        if (!theirs) continue
+        const unseen = await kit.denied(actor, pexp, theirs.id, 'id')
+        const top = Number((await db.select({ n: orm.max(t.id) }).from(t))[0]?.n ?? 0)
+        ran.reassign++
+        await call(post.router, 'POST', fill(post.path, 'x'), cookie, { ...bodyFrom(t, row), [l.key]: theirs.id })
+        const made = await db.select().from(t).where(orm.gt(t.id, top))
+        for (const m of made) await db.delete(t).where(orm.eq(t.id, m.id)).catch(() => {})
+        await db.delete(l.parent).where(orm.eq(l.parent.id, theirs.id)).catch(() => {})
+        const under = made.filter((m: Row) => m[l.key] === theirs.id)
+        if (!under.length) continue
+        const handed = handColumns(actor, exp).find((k) => under.some((m: Row) => m[k] === other.id))
+        const line = lineOfRoute(f.text, 'POST', post.path)
+        if (unseen) {
+          errors.push({ check: 'rights', file: f.file, line, message: `POST ${post.shown} let ${label(actor)} add a row of ${exp} under a row of ${pexp} it may not see (${l.key}); app/rights.ts gives it ${kit.given(actor, pexp)}`, fix: `look the ${l.key} up with visibleTo(user, ${pexp}.ownerId) and answer 404 when it is not there (assertVisible from ./_owned, or the router's ownerOf function)` })
+          break
+        }
+        if (handed) {
+          errors.push({ check: 'rights', file: f.file, line, message: `POST ${post.shown} let ${label(actor)} add a row of ${exp} under another person's row of ${pexp} (${l.key}), which hands the new row to that person (${handed}) without reassign; app/rights.ts gives it ${kit.given(actor, exp)}`, fix: `after taking the owner from the ${pexp} row, answer 403 when handsOver(user, '${exp}', { ...data, ownerId }) && !can(user, '${exp}', 'reassign') (from ./_rights); if the ${roleOf(actor)} should add ${exp} for other people, add 'reassign' to its line in app/rights.ts (ask the user)` })
+          break
+        }
+      }
+    }
     // Other routes whose code sets an owner or an assignee (a handover, an assign action): called with the role's own rows.
     for (const f of staff) {
       for (const r of routesOf(f)) {
