@@ -4,7 +4,7 @@
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
-import { and, count, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, count, desc, eq, inArray, or, sql, notInArray } from 'drizzle-orm'
 import { db } from '../db/client'
 import { payments } from '../db/schema'
 import { requireUser, type Env, type SessionUser } from './_guard'
@@ -13,6 +13,7 @@ import { notFound, visibleTo } from './_owned'
 import { activeProvider } from './_payments'
 import { PAYABLE } from './_payable'
 import { chargeFor, markPaid, markRefunded, newPayLink, payableOf, payableRow, returnUrl, startPayment } from './_billing'
+import { rightOf } from './_rights'
 
 const STATUS = ['due', 'pending', 'paid', 'failed', 'refunded'] as const
 const listQuery = z.object({
@@ -24,17 +25,40 @@ const listQuery = z.object({
 })
 const rowInput = z.object({ table: z.string().min(1).max(60), id: z.number().int() })
 
-/** Charges whose paid row this user may see (whatever the row's status: a paid invoice too). */
+/**
+ * Charges whose paid row this user may see (whatever the row's status: a paid invoice too). A role that sees every payment
+ * (rows: 'all' on payments in app/rights.ts: admins) also sees the charges whose row is gone, to find and refund them.
+ */
 function ofVisibleRows(user: SessionUser) {
   const parts = Object.entries(PAYABLE).map(([table, p]) => and(eq(payments.paidTable, table), inArray(payments.paidId, db.select({ id: p.id }).from(p.id.table).where(visibleTo(user, p.owner)))))
+  if (rightOf(user.role, 'payments')?.rows === 'all') parts.push(rowGone())
   return parts.length ? or(...parts) : sql`1 = 0`
+}
+
+/** Charges whose paid row no longer exists, or whose table is no longer in PAYABLE. */
+function rowGone() {
+  const tables = Object.entries(PAYABLE)
+  return or(tables.length ? notInArray(payments.paidTable, tables.map(([table]) => table)) : sql`1 = 1`, ...tables.map(([table, p]) => and(eq(payments.paidTable, table), notInArray(payments.paidId, db.select({ id: p.id }).from(p.id.table)))))
+}
+
+/** Each charge with rowGone: true when the row it was for is gone (only a role that sees every payment gets those). */
+async function markGone<T extends { id: number }>(rows: T[]) {
+  const gone = new Set(rows.length ? (await db.select({ id: payments.id }).from(payments).where(and(inArray(payments.id, rows.map((r) => r.id)), rowGone()))).map((r) => r.id) : [])
+  return rows.map((r) => ({ ...r, rowGone: gone.has(r.id) }))
 }
 
 /** Charge `id`, if this user may see it and the row it is for; else 404. */
 async function visiblePayment(user: SessionUser, id: number) {
   const [row] = await db.select().from(payments).where(and(eq(payments.id, id), visibleTo(user, payments.ownerId), ofVisibleRows(user)))
   if (!row) notFound('payment')
-  return row
+  return (await markGone([row]))[0]!
+}
+
+/** Charge `id` to pay, link or mark paid: as visiblePayment, and 409 when the row it was for is gone (it can be refunded). */
+async function livePayment(user: SessionUser, id: number) {
+  const payment = await visiblePayment(user, id)
+  if (payment.rowGone) throw new HTTPException(409, { message: 'the row this charge was for is gone' })
+  return payment
 }
 
 /** The paid row, if this user may see it. */
@@ -53,7 +77,7 @@ export const paymentRoutes = new Hono<Env>()
     )
     const rows = await db.select().from(payments).where(where).orderBy(desc(payments.id)).limit(f.limit).offset(f.offset)
     const [{ total }] = await db.select({ total: count() }).from(payments).where(where)
-    return c.json({ rows, total })
+    return c.json({ rows: await markGone(rows), total })
   })
   // Which provider takes payments now, for the buttons on the pages.
   .get('/setup', (c) => {
@@ -68,7 +92,7 @@ export const paymentRoutes = new Hono<Env>()
   })
   // Pay a charge online now (at the desk, or for the payer); answers where to send the browser.
   .post('/:id/pay', async (c) => {
-    const payment = await visiblePayment(c.get('user'), Number(c.req.param('id')))
+    const payment = await livePayment(c.get('user'), Number(c.req.param('id')))
     return c.json(await startPayment(payment, returnUrl(`/${payment.paidTable}/${payment.paidId}`)))
   })
   // A card subscription at the provider for a subscription row: it pays each month's charge by itself.
@@ -79,13 +103,13 @@ export const paymentRoutes = new Hono<Env>()
   })
   // A secret link anyone can pay by (an invoice sent by e-mail); a new one replaces the old.
   .post('/:id/link', async (c) => {
-    const payment = await visiblePayment(c.get('user'), Number(c.req.param('id')))
+    const payment = await livePayment(c.get('user'), Number(c.req.param('id')))
     if (payment.status === 'paid' || payment.status === 'refunded') throw new HTTPException(409, { message: 'this is paid already' })
     return c.json({ link: returnUrl(await newPayLink(payment.id)) })
   })
   .post('/:id/mark-paid', async (c) => {
     const user = c.get('user')
-    const payment = await visiblePayment(user, Number(c.req.param('id')))
+    const payment = await livePayment(user, Number(c.req.param('id')))
     const done = await markPaid(payment, user.id)
     if (!done) throw new HTTPException(409, { message: 'this is paid already' })
     return c.json(done)

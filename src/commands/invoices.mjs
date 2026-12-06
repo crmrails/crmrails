@@ -280,6 +280,46 @@ function ensureBalance(root, out) {
   out.push('  pay    app/api/_billing.ts and _payable.ts: the kind balance (paid in parts) added to the ledger')
 }
 
+/**
+ * 0.9.1 for apps whose invoices came before it, in app/api/_invoices.ts where those lines are as crmrails wrote them: a
+ * quote made into an invoice by two requests at once gives one invoice (the other answers 409), and a document number
+ * that is taken answers 409 instead of an error. Returns { changed, byHand }.
+ */
+export function ensureInvoiceFixes(root) {
+  const out = { changed: [], byHand: [] }
+  const rel = 'app/api/_invoices.ts'
+  const path = join(root, rel)
+  if (!existsSync(path)) return out
+  let text = readFileSync(path, 'utf8')
+  const fixes = [
+    {
+      old: '    if (!made) return null\n    let position = 0\n',
+      now: "    // Only a monthly run's document of a period that has one already is skipped (null); any other clash is a 409.\n    if (!made && d.period) return null\n    if (!made) throw new HTTPException(409, { message: 'another document has this number already' })\n    let position = 0\n",
+      done: "if (!made) throw new HTTPException(409, { message: 'another document has this number already' })",
+      what: 'a document number that is taken answers 409',
+      hand: "in createDocument, return null only when the insert made nothing and d.period is set (a monthly run); otherwise throw new HTTPException(409, { message: 'another document has this number already' })",
+    },
+    {
+      old: "  return createDocument({ kind: 'invoice', customerId: quote.customerId, ownerId: quote.ownerId, quoteId: quote.id, note: quote.note }, lines.map((l) => copyOf(l)))\n",
+      now: "  // Asked again inside the write: of two requests at once, the second finds the first one's invoice and keeps nothing.\n  return createDocument({ kind: 'invoice', customerId: quote.customerId, ownerId: quote.ownerId, quoteId: quote.id, note: quote.note }, lines.map((l) => copyOf(l)), async (tx, doc) => {\n    const [other] = await tx.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.quoteId, quote.id), ne(invoices.status, 'void'), ne(invoices.id, doc.id)))\n    if (other) throw new HTTPException(409, { message: 'this quote has an invoice already' })\n  })\n",
+      done: "ne(invoices.status, 'void'), ne(invoices.id, doc.id)))",
+      what: 'a quote made into an invoice by two requests at once gives one invoice',
+      hand: "in invoiceFromQuote, pass createDocument a check (tx, doc) that looks for another invoice of the quote (quoteId, not void, id not doc.id) inside the transaction and throws 409 'this quote has an invoice already'",
+    },
+  ]
+  for (const f of fixes) {
+    if (text.includes(f.done)) continue
+    if (text.includes(f.old)) {
+      text = text.replace(f.old, () => f.now)
+      out.changed.push(`${rel}: ${f.what}`)
+    } else out.byHand.push(`${rel}: ${f.hand}`)
+  }
+  if (!out.changed.length) return out
+  writeFileSync(path, ensureImport(ensureImport(text, ['and', 'eq', 'ne'], 'drizzle-orm'), ['HTTPException'], 'hono/http-exception'))
+  addTexts(root, { known: { 'another document has this number already': INVOICES_RU['another document has this number already'] } })
+  return out
+}
+
 /** The lines of _billing.ts that call the balance rules, as [before, after] (after: as template/payments has them). */
 function balanceHooks() {
   return [
@@ -582,7 +622,7 @@ export async function addInvoices(argv, { root = findRoot() } = {}) {
     for (const [table, x] of fromRows) if (addAccountTableRight(root, accountsKind, table, `{ rows: '${x.link}', can: LOOK }`)) out.push(`  rights ACCOUNT_RIGHTS.${accountsKind}.${table}: ${accountsKind} accounts see the ${words(table)} of their own ${N.cWord} (named on their invoices)`)
   }
   // Rows that take their owner from a customer move with it to a new owner (bulk hand-over, --assign).
-  const moved = addFollowerMoves(root)
+  const moved = addFollowerMoves(root, { adds: ['invoices', 'invoiceLines'] }).map((m) => m.file)
 
   const todo = addTexts(root, { known: { ...PAYMENTS_RU, ...INVOICES_RU }, names: [N.cTitle, ...(source?.texts ?? []), ...(source ? [source.title] : []), ...(monthly?.texts ?? [])] })
 

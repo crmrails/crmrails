@@ -474,6 +474,8 @@
  "this is paid already": "Isso já foi pago",
  "this pay link does not exist": "Este link de pagamento não existe",
  "only a paid payment can be refunded": "Só um pagamento pago pode ser reembolsado",
+ "the row this charge was for is gone": "a linha desta cobrança já não existe",
+ "row deleted": "linha eliminada",
  "Create an organization": "Criar uma organização",
  "Organization": "Organização",
  "Code for public links: {slug}": "Código para links públicos: {slug}",

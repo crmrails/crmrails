@@ -4603,7 +4603,7 @@ async function paymentsSection() {
   const cases = [
     [
       'the amount comes from the request',
-      [['app/api/payments.ts', "const payment = await visiblePayment(c.get('user'), Number(c.req.param('id')))\n    return c.json(await startPayment(", "const payment = { ...(await visiblePayment(c.get('user'), Number(c.req.param('id')))), amountCents: Number(((await c.req.json()) as { amountCents?: number }).amountCents ?? 0) }\n    return c.json(await startPayment("]],
+      [['app/api/payments.ts', "const payment = await livePayment(c.get('user'), Number(c.req.param('id')))\n    return c.json(await startPayment(", "const payment = { ...(await livePayment(c.get('user'), Number(c.req.param('id')))), amountCents: Number(((await c.req.json()) as { amountCents?: number }).amountCents ?? 0) }\n    return c.json(await startPayment("]],
       /asked the provider for 1 /,
     ],
     ['the Stripe webhook is not checked for a signature', [['app/api/_payments.ts', "if (!verifyStripeSignature(req.headers.get('stripe-signature') ?? '', rawBody, env('STRIPE_WEBHOOK_SECRET'))) return null", '']], /as stripe with (no|a wrong) signature changed/],
@@ -4621,7 +4621,7 @@ async function paymentsSection() {
       [['app/api/pay.ts', 'export const payRoutes = new Hono()\n', "export const payRoutes = new Hono()\n  .get('/back/:token', rateLimit({ max: 30, windowSec: 60 }), async (c) => {\n    const p = await paymentByLink(c.req.param('token'))\n    if (c.req.query('status') === 'paid') await applyWebhook('stripe', { paymentId: 'back', ref: String(p.id), status: 'paid', amountCents: p.amountCents, currency: p.currency })\n    return c.json({ ok: true })\n  })\n"]],
       /GET \/pay\/back\/:token changed a payment/,
     ],
-    ['a parent pays a charge of another family', [['app/api/parent-payments.ts', 'where(and(eq(payments.id, id), mine(account, payments.familyId)))', 'where(eq(payments.id, id))']], /let parent B start a payment/],
+    ['a parent pays a charge of another family', [['app/api/parent-payments.ts', 'where(and(eq(payments.id, id), mine(account, payments.familyId), ofTheirRows(account)))', 'where(eq(payments.id, id))']], /let parent B start a payment/],
     ['a webhook with another amount marks the charge paid', [['app/api/_billing.ts', 'else if (r.amountCents !== payment.amountCents || r.currency.toUpperCase() !== payment.currency) {', 'else if (Number(r.amountCents) < 0) {']], /paid 1 \w+ instead of 4321/],
   ]
   for (const [what, edits, expect] of cases) {
@@ -4629,6 +4629,33 @@ async function paymentsSection() {
     ok(!c.ok && c.errors.some((e) => e.check === 'payments' && expect.test(e.message)), `check fails when ${what} (${brief(c)})`)
   }
   ok(checkOf().ok, 'check is green again after the broken cases are put back')
+
+  // Apps of 0.9.1: crmrails upgrade gives them what a new app has, word for word: admins find the charges of deleted rows
+  // (payments.ts, _billing.ts), a parent reaches a charge only while its row is their family's, and a membership moved to
+  // another family takes its open charges along (parent-payments.ts, the PATCH of memberships).
+  {
+    const files = ['app/api/payments.ts', 'app/api/_billing.ts', 'app/api/parent-payments.ts', 'app/api/memberships.ts']
+    const fresh = Object.fromEntries(files.map((f) => [f, file(f)]))
+    const payerLine = "    // Linked to another family: its open charges are now theirs to pay (crmrails add payments --for parent).\n    if (data.familyId !== undefined) await db.update(payments).set({ familyId: row.familyId, linkHash: null }).where(and(eq(payments.paidTable, 'memberships'), eq(payments.paidId, row.id), inArray(payments.status, ['due', 'pending', 'failed'])))\n"
+    const old = {
+      'app/api/payments.ts': paymentsTs091(fresh['app/api/payments.ts']),
+      'app/api/_billing.ts': billingTs091(fresh['app/api/_billing.ts']),
+      'app/api/parent-payments.ts': accountPaymentsTs091(fresh['app/api/parent-payments.ts'], 'parent', 'familyId'),
+      'app/api/memberships.ts': fresh['app/api/memberships.ts'].replace(payerLine, ''),
+    }
+    for (const f of files) writeFileSync(join(papp, f), old[f])
+    const up = pcli('upgrade')
+    const same = files.filter((f) => file(f) === fresh[f])
+    const said = ['app/api/payments.ts: admins also find the charges whose row is gone', 'app/api/_billing.ts: a charge whose table is no longer payable can still be refunded', 'app/api/parent-payments.ts: a parent reaches a charge only while its row is theirs', 'app/api/memberships.ts: a row linked to another family takes its open charges to that parent']
+    const has = [['app/api/payments.ts', 'function rowGone('], ['app/api/_billing.ts', 'export const entryOf'], ['app/api/parent-payments.ts', 'function ofTheirRows('], ['app/api/memberships.ts', payerLine]].every(([f, x]) => file(f).includes(x))
+    ok(up.status === 0 && has && same.length === files.length && said.every((x) => up.stdout.includes(x)) && checkOf().ok, `crmrails upgrade brings a 0.9.1 app's payment routes, ledger and PATCH to what a new app has, and says what it changed (${same.length}/${files.length} the same${files.filter((f) => !same.includes(f)).map((f) => { const a = file(f).split('\n'), b = fresh[f].split('\n'), i = a.findIndex((l, n) => l !== b[n]); return ` ${f}:${i + 1} ${JSON.stringify(a[i])} vs ${JSON.stringify(b[i])}` }).join('')}; ${up.stdout.split('\n').filter((l) => l.startsWith('Changed')).join(' | ').slice(0, 600)}${up.stderr.slice(0, 200)})`)
+    // A 0.9.0 payments.ts whose doc comment above visiblePayment was taken out: nothing is spliced at a guessed place.
+    const handEdited = paymentsTs090(paymentsTs091(fresh['app/api/payments.ts'])).replace('/** Charge `id`, if this user may see it; else 404. */\n', '')
+    writeFileSync(join(papp, 'app/api/payments.ts'), handEdited)
+    const left = pcli('upgrade')
+    ok(left.status === 1 && file('app/api/payments.ts') === handEdited && left.stdout.includes('  by hand: app/api/payments.ts: find a charge only if the caller also sees its row'), `a hand-edited payments.ts (no doc comment above visiblePayment) is left as it is, with what to do by hand (${left.status}; ${left.stdout.split('\n').filter((l) => l.includes('payments.ts')).join(' | ').slice(0, 400)})`)
+    writeFileSync(join(papp, 'app/api/payments.ts'), fresh['app/api/payments.ts'])
+  }
 
   // Over HTTP: Stripe as the provider, its API answered by a fake on this machine, its webhooks signed here.
   const { createServer: httpServer } = await import('node:http')
@@ -4750,6 +4777,39 @@ async function paymentsSection() {
     const manualCharge = (await m('POST', '/payments/charge', { table: 'invoices', id: inv2.id })).body
     const marked = await m('POST', `/payments/${manualCharge.id}/mark-paid`)
     ok(marked.status === 200 && marked.body.status === 'paid' && marked.body.provider === 'manual' && (await m('POST', `/payments/${manualCharge.id}/mark-paid`)).status === 409 && (await m('POST', `/payments/${manualCharge.id}/mark-refunded`)).body.status === 'refunded', 'staff mark a bank transfer paid (once), then refunded')
+
+    // A membership moved to another family: its open charge goes with it; the first family neither sees nor starts it.
+    const mem3 = (await m('POST', '/memberships', { student: 'Tomas', feeCents: 5000, familyId: fam1.id })).body
+    const fee3 = (await m('POST', '/payments/charge', { table: 'memberships', id: mem3.id })).body
+    const sawBefore = ((await p1('GET', '/parent-payments')).body.rows ?? []).some((r) => r.id === fee3.id)
+    const moved = await m('PATCH', `/memberships/${mem3.id}`, { familyId: fam2.id })
+    const p1Rows = (await p1('GET', '/parent-payments')).body.rows ?? []
+    const p1Start = await p1('POST', `/parent-payments/${fee3.id}/pay`)
+    const p2Rows = (await p2('GET', '/parent-payments')).body.rows ?? []
+    const p2Pay = await p2('POST', `/parent-payments/${fee3.id}/pay`)
+    const p2Form = sessions.at(-1).form
+    const fam = sqlite(join(papp, 'data.db'), `(db) => db.query("select family_id as familyId from payments where id = ${Number(fee3.id)}").get()`)
+    ok(
+      sawBefore && moved.status === 200 && !p1Rows.some((r) => r.id === fee3.id) && p1Start.status === 404 && p2Rows.some((r) => r.id === fee3.id && r.amountCents === 5000) && p2Pay.status === 200 && p2Form['line_items[0][price_data][unit_amount]'] === '5000' && p2Form.client_reference_id === String(fee3.id) && fam?.familyId === fam2.id,
+      `a membership moved from one family to another: the first parent no longer sees or starts its charge (${p1Start.status}); the second sees it and pays 50.00 under their own family (${p2Pay.status}, ${p2Form['line_items[0][price_data][unit_amount]']}, family ${fam?.familyId})`,
+    )
+
+    // A paid invoice whose row is deleted: the admin still finds and refunds its charge; the manager does not see it.
+    const inv3 = (await m('POST', '/invoices', { title: 'Recital tickets', amountCents: 3000 })).body
+    const goneCharge = (await m('POST', '/payments/charge', { table: 'invoices', id: inv3.id })).body
+    await m('POST', `/payments/${goneCharge.id}/mark-paid`)
+    const del = await m('DELETE', `/invoices/${inv3.id}`)
+    const adminList = (await admin('GET', '/payments?limit=500')).body.rows ?? []
+    const adminSees = adminList.find((p) => p.id === goneCharge.id)
+    const adminOne = await admin('GET', `/payments/${goneCharge.id}`)
+    const mgrList = (await m('GET', '/payments?limit=500')).body.rows ?? []
+    const mgrOne = await m('GET', `/payments/${goneCharge.id}`)
+    const adminLink = await admin('POST', `/payments/${goneCharge.id}/link`)
+    const refunded = await admin('POST', `/payments/${goneCharge.id}/mark-refunded`)
+    ok(
+      del.status < 300 && adminSees?.rowGone === true && adminOne.status === 200 && adminOne.body.rowGone === true && !mgrList.some((p) => p.id === goneCharge.id) && mgrOne.status === 404 && adminLink.status === 409 && refunded.status === 200 && refunded.body.status === 'refunded' && adminList.filter((p) => p.id !== goneCharge.id).every((p) => p.rowGone === false),
+      `the charge of a deleted invoice: the admin lists it marked rowGone and refunds it (${refunded.status}), a new pay link is refused (${adminLink.status}); the manager sees none of it (${mgrOne.status})`,
+    )
   } finally {
     await stopServer()
     stripeApi.close()
@@ -4851,13 +4911,50 @@ async function invoicesSection() {
     const moveLine = "await tx.update(payments).set({ ownerId: set.ownerId }).where(and(eq(payments.paidTable, 'invoices'), inArray(payments.paidId, tx.select({ id: invoices.id }).from(invoices).where(inArray(invoices.customerId, ids)))))"
     const hadMove = read('app/api/clients.ts').includes(moveLine)
     const now = read('app/api/payments.ts')
-    const fn = now.slice(now.indexOf('/** Charges whose paid row'), now.indexOf('/** Charge `id`'))
-    const old = now.replace(fn, '').replace(', ofVisibleRows(user))', ')').replace("      ofVisibleRows(c.get('user')),\n", '').replace("import { PAYABLE } from './_payable'\n", '')
-    writeFileSync(file('app/api/payments.ts'), old)
+    writeFileSync(file('app/api/payments.ts'), paymentsTs090(paymentsTs091(now)))
     writeFileSync(file('app/api/clients.ts'), read('app/api/clients.ts').replace(`        ${moveLine}\n`, ''))
     const up = icli('upgrade')
     const again = read('app/api/payments.ts')
-    ok(hadMove && up.status === 0 && again.includes('ofVisibleRows(user))') && again.includes("ofVisibleRows(c.get('user')),") && read('app/api/clients.ts').includes(moveLine) && checkOf().ok, `bulk hand-over of clients moves their invoices' charges; crmrails upgrade gives an older app both rules (${hadMove} ${up.stdout.split('\n').filter((l) => l.includes('charge')).join(' | ').slice(0, 400)}${up.stderr.slice(0, 200)})`)
+    ok(
+      hadMove && up.status === 0 && again.includes('ofVisibleRows(user))') && again.includes("ofVisibleRows(c.get('user')),") && again.includes('function rowGone(') && read('app/api/clients.ts').includes(moveLine) && up.stdout.includes('app/api/clients.ts: an owner change now also moves the charges of invoices') && checkOf().ok,
+      `bulk hand-over of clients moves their invoices' charges; crmrails upgrade gives a 0.9.0 app both rules and names the charge moves it added (${hadMove} ${up.stdout.split('\n').filter((l) => l.includes('charge')).join(' | ').slice(0, 400)}${up.stderr.slice(0, 200)})`,
+    )
+  }
+
+  // OWNER_STAYS: a hand-over of clients that leaves invoices with the old owner on purpose (the moves taken out by hand,
+  // the tables listed) stays that way through any later add; check agrees.
+  {
+    const clientsBefore = read('app/api/clients.ts')
+    const rightsBefore = read('app/rights.ts')
+    const taken = clientsBefore.split('\n').filter((l) => /^ +await tx\.update\((invoices|invoiceLines)\)|paidTable, 'invoices'\)/.test(l) && l.includes('set.ownerId'))
+    writeFileSync(file('app/api/clients.ts'), clientsBefore.split('\n').filter((l) => !taken.includes(l)).join('\n'))
+    writeFileSync(file('app/rights.ts'), rightsBefore.replace('  // crmrails:owner-stays\n', "  'invoices',\n  'invoiceLines',\n  // crmrails:owner-stays\n"))
+    const handed = read('app/api/clients.ts')
+    const views = icli('add', 'views', 'clients')
+    const after = read('app/api/clients.ts')
+    const stays = checkOf()
+    ok(taken.length === 3 && views.status === 0 && !taken.some((l) => after.includes(l.trim())) && after === handed && stays.ok && !views.stdout.includes('app/api/clients.ts:'), `invoices and their lines in OWNER_STAYS, their moves taken out of the clients' bulk hand-over: add views writes none of them back, and check is green (${taken.length} lines; ${views.stdout.split('\n').filter((l) => l.includes('clients.ts')).join(' | ').slice(0, 300)}${views.stderr.slice(0, 200)} ${brief(stays)})`)
+    writeFileSync(file('app/api/clients.ts'), clientsBefore)
+    writeFileSync(file('app/rights.ts'), rightsBefore)
+  }
+
+  // Invoices made by 0.9.0: the 0.9.1 fixes of a quote invoiced twice at once and of a taken number come with upgrade.
+  {
+    const now = read('app/api/_invoices.ts')
+    const older = swapAll(
+      now,
+      [
+        ["    // Only a monthly run's document of a period that has one already is skipped (null); any other clash is a 409.\n    if (!made && d.period) return null\n    if (!made) throw new HTTPException(409, { message: 'another document has this number already' })\n", '    if (!made) return null\n'],
+        [
+          "  // Asked again inside the write: of two requests at once, the second finds the first one's invoice and keeps nothing.\n  return createDocument({ kind: 'invoice', customerId: quote.customerId, ownerId: quote.ownerId, quoteId: quote.id, note: quote.note }, lines.map((l) => copyOf(l)), async (tx, doc) => {\n    const [other] = await tx.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.quoteId, quote.id), ne(invoices.status, 'void'), ne(invoices.id, doc.id)))\n    if (other) throw new HTTPException(409, { message: 'this quote has an invoice already' })\n  })\n",
+          "  return createDocument({ kind: 'invoice', customerId: quote.customerId, ownerId: quote.ownerId, quoteId: quote.id, note: quote.note }, lines.map((l) => copyOf(l)))\n",
+        ],
+      ],
+      'app/api/_invoices.ts',
+    )
+    writeFileSync(file('app/api/_invoices.ts'), older)
+    const up = icli('upgrade')
+    ok(up.status === 0 && read('app/api/_invoices.ts') === now && up.stdout.includes('a document number that is taken answers 409') && up.stdout.includes('a quote made into an invoice by two requests at once gives one invoice'), `crmrails upgrade brings the 0.9.1 fixes of invoices to an app made before them (${up.stdout.split('\n').filter((l) => l.includes('_invoices.ts')).join(' | ').slice(0, 400)}${up.stderr.slice(0, 200)})`)
   }
 
   // The sums in both roundings, from the app's own module.
@@ -6656,4 +6753,90 @@ async function coordinate(jobs) {
   else console.log(`folders of failed workers kept: ${root}`)
   console.log(failures ? `\n${failures} failed` : '\nall passed')
   return failures ? 1 : 0
+}
+
+/** Each [from, to] in turn on a text; throws when a `from` is missing, so a downgrade below never silently does nothing. */
+function swapAll(text, pairs, what) {
+  for (const [from, to] of pairs) {
+    if (!text.includes(from)) throw new Error(`smoke: ${what} has no ${JSON.stringify(from.slice(0, 120))}`)
+    text = text.split(from).join(to)
+  }
+  return text
+}
+
+/** ofVisibleRows as crmrails 0.9.1 wrote it in app/api/payments.ts. */
+function ofVisible091() {
+  return "/** Charges whose paid row this user may see (whatever the row's status: a paid invoice too). */\nfunction ofVisibleRows(user: SessionUser) {\n  const parts = Object.entries(PAYABLE).map(([table, p]) => and(eq(payments.paidTable, table), inArray(payments.paidId, db.select({ id: p.id }).from(p.id.table).where(visibleTo(user, p.owner)))))\n  return parts.length ? or(...parts) : sql`1 = 0`\n}\n\n"
+}
+
+/** app/api/payments.ts of this version as crmrails 0.9.1 wrote it (no charges of deleted rows for admins). */
+function paymentsTs091(now) {
+  if (!now.includes('function rowGone(')) return now
+  const fnAt = now.lastIndexOf('/**', now.indexOf('function ofVisibleRows('))
+  const liveAt = now.indexOf('/** Charge `id` to pay')
+  const live = now.slice(liveAt, now.indexOf('\n}\n', liveAt) + 4)
+  return swapAll(
+    now,
+    [
+      [now.slice(fnAt, now.indexOf('/** Charge `id`, if')), ofVisible091()],
+      [live, ''],
+      ['  return (await markGone([row]))[0]!\n}\n\n', '  return row\n}\n\n'],
+      ['rows: await markGone(rows), total', 'rows, total'],
+      ['livePayment(', 'visiblePayment('],
+      [', sql, notInArray }', ', sql }'],
+      ["import { rightOf } from './_rights'\n", ''],
+    ],
+    'app/api/payments.ts',
+  )
+}
+
+/** The same file as crmrails 0.9.0 wrote it (a charge found by its own owner only), from the 0.9.1 form. */
+function paymentsTs090(t091) {
+  return swapAll(
+    t091,
+    [
+      [ofVisible091(), ''],
+      [', visibleTo(user, payments.ownerId), ofVisibleRows(user))', ', visibleTo(user, payments.ownerId))'],
+      ["      ofVisibleRows(c.get('user')),\n", ''],
+      ["import { PAYABLE } from './_payable'\n", ''],
+      ['/** Charge `id`, if this user may see it and the row it is for; else 404. */', '/** Charge `id`, if this user may see it; else 404. */'],
+    ],
+    'app/api/payments.ts (0.9.1)',
+  )
+}
+
+/** app/api/_billing.ts as crmrails 0.9.1 wrote it (a charge of a table no longer payable could not be refunded). */
+function billingTs091(now) {
+  if (!now.includes('export const entryOf')) return now
+  const at = now.indexOf('/** The PAYABLE entry of a table')
+  return swapAll(
+    now,
+    [
+      [now.slice(at, now.indexOf('/** Row `id` of a payable table')), ''],
+      ['entryOf(done.paidTable)?.onPaid', 'payableOf(done.paidTable).onPaid'],
+      ['entryOf(done.paidTable)?.onRefunded', 'payableOf(done.paidTable).onRefunded'],
+      ['entryOf(payment.paidTable)?.kind', 'payableOf(payment.paidTable).kind'],
+    ],
+    'app/api/_billing.ts',
+  )
+}
+
+/** app/api/<kind>-payments.ts as crmrails 0.9.1 wrote it (charges found by the account's record only). */
+function accountPaymentsTs091(now, k, key) {
+  if (!now.includes('function ofTheirRows(')) return now
+  const block = now.slice(now.indexOf('/** Charges whose paid row is theirs now'), now.indexOf(`export const ${k}PaymentRoutes`))
+  const their = block.slice(block.indexOf('async function theirPayment('), block.indexOf('/** The charge of a row of theirs'))
+  return swapAll(
+    now,
+    [
+      [now.slice(now.indexOf('// Every query keeps'), now.indexOf('import { Hono }')), `// Every query keeps mine(c.get('account'), payments.${key}); the amount comes from the row, never from the request.\n// crmrails check calls these routes as another ${k} and fails on a leak.\n`],
+      [', ne, or, sql }', ', ne }'],
+      ["import { PAYABLE, type Payment } from './_payable'\n", ''],
+      [block, their.replace(`, mine(account, payments.${key}), ofTheirRows(account)))`, `, mine(account, payments.${key})))`)],
+      [`.where(and(mine(account, payments.${key}), ofTheirRows(account)))`, `.where(mine(account, payments.${key}))`],
+      [`, ne(payments.status, 'refunded'), mine(account, payments.${key})))`, ", ne(payments.status, 'refunded')))"],
+      ["await toThem(c.get('account'), await chargeFor(table, await theirRow(c.get('account'), table, id)))", "await chargeFor(table, await theirRow(c.get('account'), table, id))"],
+    ],
+    `app/api/${k}-payments.ts`,
+  )
 }

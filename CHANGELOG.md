@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.2 — 2026-12-05
+
+Fixes from the security review of 0.9.1. Upgrade with `bun add -d crmrails@latest` and `bunx crmrails upgrade`.
+
+- Changed: `upgrade` and every `add` add only the charge moves of row moves already in a bulk or `--assign` hand-over; a move taken out by hand stays out. Tables in `OWNER_STAYS` of `app/rights.ts` get no moves from any generator. The message names each file and the moves it added.
+- Changed: a row of a `--for <kind>` payable table linked to another record takes its open charges to that record's accounts (the PATCH of the table), and the account payment routes find a charge only while its row is still the account's. Older apps get both from `bunx crmrails upgrade`.
+- A role with `rows: 'all'` on `payments` (admins) sees the charges whose row was deleted or whose table left `PAYABLE`, marked `rowGone`, and can refund them; paying, linking or marking them paid answers 409. Other roles still see none of them. Older apps get it from `bunx crmrails upgrade`.
+- A role with rights on `payments` but none on the paid table sees none of that table's charges (`crmrails help payments` says so).
+- `upgrade` and `add payments` change hand-edited payment files only where they find the exact lines crmrails wrote; otherwise they leave the file as it is and print what to do by hand.
+- Apps whose invoices came before 0.9.1 get its fixes of a quote invoiced by two requests at once and of a taken document number from `bunx crmrails upgrade`, where `app/api/_invoices.ts` still has those lines as crmrails wrote them.
+- Texts in all six languages (2 new in each catalog).
+
 ## 0.9.1 — 2026-12-05
 
 Fixes from the security review of 0.9.0. Upgrade with `bun add -d crmrails@latest` and `bunx crmrails upgrade`.

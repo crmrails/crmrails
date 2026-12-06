@@ -2069,7 +2069,7 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   saveConfig(root, fresh)
   // A bulk owner change of the table this one takes its owner from now moves these rows too.
   const { addFollowerMoves } = await import('./crm.mjs')
-  const movesAdded = addFollowerMoves(root)
+  const movesAdded = addFollowerMoves(root, { adds: [plural] }).map((m) => m.file)
 
   const out = entitySummary(e, Object.keys(files), tabs, activity.installed, opts.kind)
   const roles = Object.keys(loadConfig(root).roles ?? {})

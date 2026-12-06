@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
-import { addTableRight } from '../lib/rights.mjs'
+import { addTableRight, ownerStays } from '../lib/rights.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { ensureTexts } from '../lib/upgrade.mjs'
 import { hasBun } from '../lib/run.mjs'
@@ -461,10 +461,15 @@ const BULK_RU = ['{n} selected', 'Select', 'Select the page', 'Clear', 'Set stat
 
 /**
  * A table made after a bulk route: its rows take their owner from a row the bulk route hands to someone else, so they
- * must go along. Adds the lines at the // crmrails:<plural>-owner-moves marker of each bulk route; returns the files changed.
+ * must go along. Adds the lines at the // crmrails:<plural>-owner-moves marker of each bulk route (and the
+ * handover-moves marker of an --assign PATCH). Only the row moves of `adds` (the tables the caller just made) are new;
+ * a row move that is not in the file (taken out by hand, or its table in OWNER_STAYS of app/rights.ts) stays out, and so
+ * do the moves below it. The charges (crmrails add payments) of every row that moves go along. Returns
+ * [{ file, tables }]: the file changed and the tables whose moves it got ('payments of <table>' for charges).
  */
-export function addFollowerMoves(root) {
+export function addFollowerMoves(root, { adds = [] } = {}) {
   const config = loadConfig(root)
+  const stays = ownerStays(root)
   const changed = []
   // The bulk route (set.ownerId) and the PATCH of an --assign table (ownerId): each has a marker of its own.
   const spots = [...(config.bulk ?? []).map((T) => ({ T, marker: 'owner-moves', ids: 'ids', owner: 'set.ownerId' })), ...Object.entries(config.entities ?? {}).filter(([, c]) => c.assign).map(([T]) => ({ T, marker: 'handover-moves', ids: '[id]', owner: 'rows[0].ownerId' }))]
@@ -474,28 +479,64 @@ export function addFollowerMoves(root) {
     let text = readFileSync(join(root, rel), 'utf8')
     const marker = text.match(new RegExp(`^(\\s*)// crmrails:${T}-${name}$`, 'm'))
     if (!marker) continue
-    const moves = followerMoves(config, T, ids, new Set([T]), owner).filter((m) => !text.includes(m.line))
+    const moves = missingMoves(config, T, ids, owner, text, adds, stays)
     if (!moves.length) continue
     text = text.replace(marker[0], moves.map((m) => marker[1] + m.line).join('\n') + '\n' + marker[0])
     write(root, rel, addImport(addImport(text, '../db/schema', [...new Set(moves.map((m) => m.table))]), 'drizzle-orm', ['inArray', ...new Set(moves.flatMap((m) => m.orm ?? []))]))
-    if (!changed.includes(rel)) changed.push(rel)
+    const tables = moves.map((m) => m.what)
+    const had = changed.find((c) => c.file === rel)
+    if (had) had.tables.push(...tables.filter((t) => !had.tables.includes(t)))
+    else changed.push({ file: rel, tables })
   }
   return changed
 }
 
-/** Entities whose rows take their owner from a row of `plural` (crmrails.json ownerFrom): they move with it to a new owner. */
-function followers(config, plural) {
+/**
+ * The lines missing at a marker of T's route: the charges of T's moved rows, and the moves of its followers that are in
+ * the file already or in `adds`, each with the charges of its rows; a follower that does not move takes none below it.
+ */
+function missingMoves(config, T, idsExpr, owner, text, adds, stays) {
+  const out = []
+  const charges = (table, ids) => {
+    for (const m of chargeMoves(config, table, ids, owner)) if (!text.includes(m.line)) out.push({ ...m, what: `payments of ${table}` })
+  }
+  charges(T, idsExpr)
+  const walk = (plural, ids, seen) => {
+    for (const f of followers(config, plural, stays)) {
+      if (seen.has(f.table)) continue
+      seen.add(f.table)
+      const line = rowMove(f, ids, owner)
+      const present = text.includes(line)
+      if (!present && !adds.includes(f.table)) continue
+      if (!present) out.push({ table: f.table, line, what: f.table })
+      const below = followerIds(f, ids)
+      charges(f.table, below)
+      walk(f.table, below, seen)
+    }
+  }
+  walk(T, idsExpr, new Set([T]))
+  return out
+}
+
+const rowMove = (m, idsExpr, owner) => `await tx.update(${m.table}).set({ ownerId: ${owner} }).where(inArray(${m.table}.${m.key}, ${idsExpr}))`
+const followerIds = (m, idsExpr) => `tx.select({ id: ${m.table}.id }).from(${m.table}).where(inArray(${m.table}.${m.key}, ${idsExpr}))`
+
+/**
+ * Entities whose rows take their owner from a row of `plural` (crmrails.json ownerFrom): they move with it to a new owner,
+ * unless OWNER_STAYS in app/rights.ts lists them (`stays`).
+ */
+function followers(config, plural, stays = []) {
   const out = []
   for (const [name, c] of Object.entries(config.entities ?? {})) {
-    if (!c.ownerFrom || c.shared) continue
+    if (!c.ownerFrom || c.shared || stays.includes(name)) continue
     const field = c.fields.find((f) => f.key === c.ownerFrom)
     const parentKey = c.parent ? `${config.entities?.[c.parent]?.singular ?? singularOf(c.parent)}Id` : null
     const table = field?.ref ?? (parentKey === c.ownerFrom ? c.parent : null)
     if (table === plural) out.push({ table: name, key: c.ownerFrom })
   }
   // crmrails add invoices: documents belong to the owner of their customer, lines to the owner of their document.
-  if (config.invoices?.customer === plural) out.push({ table: 'invoices', key: 'customerId' })
-  if (config.invoices && plural === 'invoices') out.push({ table: 'invoiceLines', key: 'invoiceId' })
+  if (config.invoices?.customer === plural && !stays.includes('invoices')) out.push({ table: 'invoices', key: 'customerId' })
+  if (config.invoices && plural === 'invoices' && !stays.includes('invoiceLines')) out.push({ table: 'invoiceLines', key: 'invoiceId' })
   return out
 }
 
@@ -504,16 +545,16 @@ function followers(config, plural) {
  * The charges of a payable table (crmrails.json "payments") go with their rows. Returns [{ table, line }]; a table met
  * twice (a loop of links) is moved once.
  */
-function followerMoves(config, plural, idsExpr = 'ids', seen = new Set([plural]), owner = 'set.ownerId', top = true) {
+function followerMoves(config, plural, stays = [], idsExpr = 'ids', seen = new Set([plural]), owner = 'set.ownerId', top = true) {
   const out = []
   if (top) out.push(...chargeMoves(config, plural, idsExpr, owner))
-  for (const m of followers(config, plural)) {
+  for (const m of followers(config, plural, stays)) {
     if (seen.has(m.table)) continue
     seen.add(m.table)
-    const ids = `tx.select({ id: ${m.table}.id }).from(${m.table}).where(inArray(${m.table}.${m.key}, ${idsExpr}))`
-    out.push({ table: m.table, line: `await tx.update(${m.table}).set({ ownerId: ${owner} }).where(inArray(${m.table}.${m.key}, ${idsExpr}))` })
+    const ids = followerIds(m, idsExpr)
+    out.push({ table: m.table, line: rowMove(m, idsExpr, owner) })
     out.push(...chargeMoves(config, m.table, ids, owner))
-    out.push(...followerMoves(config, m.table, ids, seen, owner, false))
+    out.push(...followerMoves(config, m.table, stays, ids, seen, owner, false))
   }
   return out
 }
@@ -524,14 +565,14 @@ function chargeMoves(config, table, idsExpr, owner) {
   return [{ table: 'payments', orm: ['and', 'eq'], line: `await tx.update(payments).set({ ownerId: ${owner} }).where(and(eq(payments.paidTable, '${table}'), inArray(payments.paidId, ${idsExpr})))` }]
 }
 
-function bulkRoutes(e, config) {
+function bulkRoutes(e, config, stays = []) {
   const T = e.plural
   const St = e.status
   const label = e.label ? `String(before.${e.label} ?? '#' + before.id)` : '`#${before.id}`'
   const labelRow = e.label ? `String(row.${e.label} ?? '#' + row.id)` : '`#${row.id}`'
   const hasSet = !!St || e.owned
   const files = e.fields.filter((f) => f.type === 'file')
-  const moving = e.owned ? followerMoves(config, T) : []
+  const moving = e.owned ? followerMoves(config, T, stays) : []
   const consts = []
   consts.push(`/** POST /bulk (crmrails add bulk): the rows ticked on the list page and what to do with them. */`)
   consts.push(`const bulkInput = z.object({`)
@@ -727,7 +768,7 @@ export async function addBulk(argv, { root = findRoot(), snapshot = true, quiet 
   if (list.some((e) => e.owned) && ensureTeamFile(root)) written.push('app/api/_team.ts')
   written.push(...ensureUi(root, 'BulkBar'))
   for (const e of list) {
-    addRoutes(root, e, bulkRoutes(e, config))
+    addRoutes(root, e, bulkRoutes(e, config, ownerStays(root)))
     let page = read(root, e.list, '')
     const St = e.status
     const sets = [...(St ? [`${St.key}?: ${statusType(e)}`] : []), ...(e.owned ? ['ownerId?: number'] : [])]
@@ -765,7 +806,7 @@ export async function addBulk(argv, { root = findRoot(), snapshot = true, quiet 
     page = addImport(page, '../kit', ['useAction'])
     write(root, e.list, page)
     const test = `app/test/${e.plural}-bulk.test.ts`
-    write(root, test, bulkTest(e, e.owned ? followers(config, e.plural) : []))
+    write(root, test, bulkTest(e, e.owned ? followers(config, e.plural, ownerStays(root)) : []))
     written.push(test)
   }
   ensureTexts(root, BULK_RU)

@@ -31,7 +31,12 @@ export function Payments() {
         rows={rows.data?.rows}
         empty={t('No payments yet')}
         columns={[
-          { key: 'what', title: t('For'), render: (p) => <a href={link(`/${p.paidTable}/:id`, { id: p.paidId })}>{`${p.paidTable} #${p.paidId}${p.period ? ` · ${p.period}` : ''}`}</a> },
+          {
+            key: 'what',
+            title: t('For'),
+            // rowGone: the row was deleted or its table is no longer payable (only admins see these, to refund them).
+            render: (p) => (p.rowGone ? `${p.paidTable} #${p.paidId} · ${t('row deleted')}` : <a href={link(`/${p.paidTable}/:id`, { id: p.paidId })}>{`${p.paidTable} #${p.paidId}${p.period ? ` · ${p.period}` : ''}`}</a>),
+          },
           { key: 'amount', title: t('Amount'), render: (p) => money(p.amountCents, p.currency) },
           { key: 'status', title: t('Status'), render: (p) => <Badge tone={statusTone(p.status)}>{t(p.status)}</Badge> },
           { key: 'provider', title: t('Provider'), render: (p) => p.provider },

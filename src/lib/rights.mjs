@@ -54,6 +54,14 @@ export function addGlobalUnique(root, column) {
   return insertAtMarker(root, { file: RIGHTS_FILE, marker: 'global-unique', line: `'${column}',` })
 }
 
+/** The tables in OWNER_STAYS of app/rights.ts: their rows keep their owner when the row they belong to changes hands. */
+export function ownerStays(root) {
+  if (!existsSync(join(root, RIGHTS_FILE))) return []
+  const m = /export const OWNER_STAYS\b[^=]*=\s*\[([\s\S]*?)\]/.exec(text(root))
+  if (!m) return []
+  return [...m[1].replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '').matchAll(/(['"`])([^'"`]+)\1/g)].map((x) => x[2])
+}
+
 /** A role's block: { table: { rows, can } } with can a list name (WORK, LOOK, ADD) or an array literal. */
 export function addRoleRights(root, role, rights) {
   const t = text(root)

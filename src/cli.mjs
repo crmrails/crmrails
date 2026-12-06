@@ -21,7 +21,7 @@ import { addTenants } from './commands/tenants.mjs'
 import { addRole } from './commands/role.mjs'
 import { addAccounts } from './commands/accounts.mjs'
 import { addPayments, ensureChargesFollowRows } from './commands/payments.mjs'
-import { addInvoices } from './commands/invoices.mjs'
+import { addInvoices, ensureInvoiceFixes } from './commands/invoices.mjs'
 import { addNotifications } from './commands/notifications.mjs'
 import { addJob, addReminder } from './commands/jobs.mjs'
 import { addBulk, addCalendar, addComments, addTasks, addViews } from './commands/crm.mjs'
@@ -301,13 +301,21 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of fixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
-  // 0.9.0: a charge goes with its row to a new owner; staff reach a charge only while they see its row.
+  // 0.9.0-0.9.2: a charge goes with its row to a new owner and payer; staff reach a charge only while they see its row
+  // (admins also those whose row is gone), accounts only while the row is theirs.
   const charges = ensureChargesFollowRows(root)
   if (charges.changed.length) {
     console.log(`Changed: access fixes of crmrails ${VERSION}: ${charges.changed.join('; ')}`)
     rights.other = true
   }
   for (const h of charges.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.9.2: the 0.9.1 fixes of invoices for apps whose invoices came before them.
+  const invoiceFixes = ensureInvoiceFixes(root)
+  if (invoiceFixes.changed.length) {
+    console.log(`Changed: fixes of crmrails ${VERSION}: ${invoiceFixes.changed.join('; ')}`)
+    rights.other = true
+  }
+  for (const h of invoiceFixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || skill === 'added' || skill === 'updated') rights.other = true
   rights.skill = skill
   return rights

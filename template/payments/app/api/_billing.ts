@@ -30,6 +30,9 @@ export function payableOf(table: string): Payable {
   return p
 }
 
+/** The PAYABLE entry of a table, or undefined once it is gone from PAYABLE: its old charges can still be refunded. */
+export const entryOf = (table: string): Payable | undefined => (Object.hasOwn(PAYABLE, table) ? PAYABLE[table] : undefined)
+
 /** Row `id` of a payable table, if `where` (the caller's filter: visibleTo, or an account's link) lets it through; else 404. */
 export async function payableRow(table: string, id: number, where: SQL | undefined): Promise<PayableRow> {
   const p = payableOf(table)
@@ -217,7 +220,7 @@ async function setPaid(tx: Tx, payment: Payment, set: Partial<Payment>) {
     .set({ ...set, status: 'paid', paidAt: new Date(), problem: null })
     .where(and(eq(payments.id, payment.id), inArray(payments.status, [...OPEN])))
     .returning()
-  if (done) await payableOf(done.paidTable).onPaid?.(tx, done)
+  if (done) await entryOf(done.paidTable)?.onPaid?.(tx, done)
   return done
 }
 
@@ -228,7 +231,7 @@ async function setRefunded(tx: Tx, payment: Payment, refundedCents: number, set:
     .set({ ...set, refundedCents, ...(full ? { status: 'refunded' as const } : {}) })
     .where(and(eq(payments.id, payment.id), eq(payments.status, 'paid')))
     .returning()
-  if (done && full) await payableOf(done.paidTable).onRefunded?.(tx, done)
+  if (done && full) await entryOf(done.paidTable)?.onRefunded?.(tx, done)
   return done
 }
 
@@ -289,7 +292,7 @@ export async function applyWebhook(provider: string, r: WebhookResult): Promise<
         await tx.update(payments).set({ problem }).where(eq(payments.id, payment.id))
         outcome = 'amount differs'
       } else {
-        const note = payableOf(payment.paidTable).kind === 'balance' ? await overpaid(payment, provider) : {}
+        const note = entryOf(payment.paidTable)?.kind === 'balance' ? await overpaid(payment, provider) : {}
         const done = await setPaid(tx, payment, { provider, providerId: r.paymentId })
         if (done && 'problem' in note) await tx.update(payments).set(note).where(eq(payments.id, done.id))
         outcome = done ? ('problem' in note ? 'paid, more than owed' : 'paid') : 'not open'
