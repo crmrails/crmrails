@@ -178,13 +178,13 @@ If the very first deploy fails its health check, there is no previous release: t
 
 ```bash
 docker build -t clinic .
-docker run -d --name clinic -p 127.0.0.1:3000:3000 -v clinic-data:/data --env-file .env.production --restart unless-stopped clinic
+docker run -d --name clinic -p 3000:3000 -v clinic-data:/data --env-file .env.production --restart unless-stopped clinic
 ```
 
-Visitors' addresses (rate limits of sign-in and public forms): Render, Railway and Coolify pass every visitor through their proxy on a private address, so the `Dockerfile` trusts `X-Forwarded-For` from the private ranges (`TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`); on Fly the app reads `Fly-Client-IP`. On a VPS of your own, put Caddy or nginx in front, to `127.0.0.1:3000`, as above. To expose the container straight on a public port with no proxy, turn the trust off with an empty `TRUST_PROXY`:
+Visitors' addresses (rate limits of sign-in and public forms): the `Dockerfile` trusts no `X-Forwarded-For`, so nobody picks the address their limit counts; on Fly the app reads `Fly-Client-IP` by itself. Behind a host's proxy on a private address (Render, Railway, Coolify, a Kubernetes ingress), set `TRUST_PROXY` to that proxy's range in the host's environment settings, e.g. `TRUST_PROXY=10.0.0.0/8`. Without it every visitor counts as the proxy's one address and shares its rate limits, so one person can lock everyone out of signing in; the app leaves a warning on the Problems page when it sees this. On a VPS of your own with Caddy or nginx in front, publish the port on 127.0.0.1 only and trust Docker's gateway range:
 
 ```bash
-docker run -d --name clinic -p 3000:3000 -e TRUST_PROXY= -v clinic-data:/data --env-file .env.production --restart unless-stopped clinic
+docker run -d --name clinic -p 127.0.0.1:3000:3000 -e TRUST_PROXY=172.16.0.0/12 -v clinic-data:/data --env-file .env.production --restart unless-stopped clinic
 ```
 
 Keep one instance (each would have its own database and run the jobs again). Those hosts redeploy by themselves, so `ship`'s rollback does not apply there: run `crmrails check` before you push, and use the host's own rollback. The daily backup runs inside the app (and goes to the bucket when one is set up); `DAILY_BACKUP=off` turns it off.

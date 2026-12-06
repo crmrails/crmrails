@@ -1257,19 +1257,23 @@ export function ensureGenFixes(root) {
     out.byHand.push("app/api/auth.ts and app/ui/App.tsx: POST /api/auth/setup makes the first admin without the setup code: while SETUP_CODE is set (crmrails ship writes it to .env.production), answer 403 unless the body's setupCode matches it (setupCodeOk in a new app's auth.ts), GET /api/auth/me says setupCode: true, and the first-admin form asks for it")
   }
 
-  // G: the Dockerfile of 0.6-0.10.0 set TRUST_PROXY=1, which trusts only this machine since 0.10.1: on Render, Railway or
-  // Coolify every visitor would share the address of the host's proxy. It trusts the private ranges, as a new app's does.
+  // G: the Dockerfile trusts no forwarding header (TRUST_PROXY is set in the host's environment, for its proxy's range).
+  // TRUST_PROXY=1 of 0.6-0.10.0 trusts only this machine since 0.10.1, and an earlier 0.10.1 build listed the private
+  // ranges; both become the comment of a new app. Never a switch to trusting more: owners behind a host's proxy set it there.
   const dockerfile = read('Dockerfile')
   if (dockerfile) {
     const tpl = readFileSync(join(TEMPLATE_DIR, 'Dockerfile'), 'utf8')
-    const from = tpl.indexOf('# Hosts like Render')
-    const block = tpl.slice(from, tpl.indexOf('\n', tpl.indexOf('ENV TRUST_PROXY=', from)) + 1)
+    const from = tpl.indexOf('# No TRUST_PROXY here:')
+    const block = tpl.slice(from, tpl.indexOf('(crmrails help deploy).\n', from) + '(crmrails help deploy).\n'.length)
     const envLine = /^(ENV NODE_ENV=production PORT=3000 DATA_DIR=\/data (?:DATABASE_PATH=\/data\/data\.db|DATABASE_URL=pglite:\/data\/data\.pglite) UPLOADS_DIR=\/data\/uploads BACKUP_DIR=\/data\/backups) TRUST_PROXY=1\n/m
     const none = "# No TRUST_PROXY: under docker run -p every request comes through Docker's gateway, so forwarding headers are not trusted;\n# on Fly the app reads Fly-Client-IP. Behind a proxy of your own, set TRUST_PROXY to its address (crmrails help deploy).\n"
-    const what = 'visitors behind the proxy of Render, Railway or Coolify count one by one (TRUST_PROXY: the private ranges)'
-    if (from >= 0 && envLine.test(dockerfile)) save('Dockerfile', dockerfile.replace(envLine, (_, env) => `${env}\n${block}`), what)
-    else if (from >= 0 && dockerfile.split(none).length === 2 && !/^ENV TRUST_PROXY=/m.test(dockerfile)) save('Dockerfile', dockerfile.replace(none, block), what)
-    else if (/\bTRUST_PROXY=1\b/.test(dockerfile)) out.byHand.push('Dockerfile: TRUST_PROXY=1 now trusts only this machine; behind the proxy of Render, Railway or Coolify set ENV TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7 (and run a container exposed straight on a public port with -e TRUST_PROXY=), as in a new app')
+    const ranges = "# Hosts like Render, Railway and Coolify pass every visitor through their proxy on a private address: X-Forwarded-For\n# from those addresses names the visitor (rate limits count each one). On Fly the app reads Fly-Client-IP. A container\n# exposed straight on a public port (docker run -p, no proxy) gets -e TRUST_PROXY= (empty): crmrails help deploy.\nENV TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7\n"
+    const what = 'TRUST_PROXY is no longer set in the image: forwarding headers are trusted only where the host sets it'
+    const next = from < 0 ? null : envLine.test(dockerfile) ? dockerfile.replace(envLine, (_, env) => `${env}\n${block}`) : dockerfile.split(ranges).length === 2 ? dockerfile.replace(ranges, block) : dockerfile.split(none).length === 2 ? dockerfile.replace(none, block) : null
+    if (next) {
+      save('Dockerfile', next, what)
+      out.byHand.push("Dockerfile: behind a host's proxy on a private address (Render, Railway, Coolify, a Kubernetes ingress) set TRUST_PROXY to that proxy's range in the host's environment settings (10.0.0.0/8, say), or every visitor shares one rate limit (crmrails help deploy)")
+    }
   }
 
   // F: My account (password, two-factor sign-in) opens for every role, not only admins and managers.
