@@ -21,6 +21,8 @@ Indexes: the owner, every link, every enum/status and date field. A `q` search w
 
 Days are taken in `APP_TZ` (UTC when unset); a date field (no time) is compared by its day. The helpers are in `app/api/_dates.ts` (`before`, `after`, `within`, `overdue`, `inPeriod`) for routes of your own.
 
+On the pages a date field is its own day, never moved by a time zone: `date()` shows it and `<Input type="date">` (`DayInput` in `app/ui/kit.tsx`) takes it in the app's one format (`LOCALE`: 12/05/2026, 05.12.2026), with `'YYYY-MM-DD'` as the value. A moment is shown and typed in `APP_TZ` (`dateTime`, `toLocalInput`, `fromLocalInput`), whatever the viewer's computer says; `create` writes this computer's zone to `.env`, and `/api/health` passes it to the pages. After any `useAction` succeeds every `useQuery` on the screen loads again (`changed()`), so a list or record changed by a button never stays stale.
+
 The list page has a search box, a select per enum/status/link, a select per date (before today, today, next 7 or 30 days, last 30 days) and a from/to pair, an owner select shown to admins, and `Pager` from `app/ui/kit.tsx`. Saved views, bulk edit and a calendar: `crmrails help crm`. A link picker in a form loads the newest 500 rows of the linked table.
 
 A filter of your own: add it to `listQuery` in `app/api/<plural>.ts` and to the `where` of the GET; the page passes it in `query: { ... }`.

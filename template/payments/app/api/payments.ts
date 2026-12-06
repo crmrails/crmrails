@@ -1,5 +1,5 @@
 // Payments for staff (crmrails add payments): the charges of the rows they may see, paying online, pay links,
-// and "Mark paid" for money that came outside the app. Every query keeps visibleTo(user, payments.ownerId) and
+// and "Mark paid" for money that came outside the app (written to the Activity log with who did it). Every query keeps visibleTo(user, payments.ownerId) and
 // ofVisibleRows(user): a charge goes with its row, so whoever no longer sees the row (handed to someone else) loses its charges.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
@@ -13,6 +13,8 @@ import { notFound, visibleTo } from './_owned'
 import { activeProvider } from './_payments'
 import { PAYABLE } from './_payable'
 import { chargeFor, markPaid, markRefunded, newPayLink, payableOf, payableRow, returnUrl, startPayment } from './_billing'
+import { amount, logEvent } from './_events'
+import { t } from '../i18n'
 import { rightOf } from './_rights'
 
 const STATUS = ['due', 'pending', 'paid', 'failed', 'refunded'] as const
@@ -64,6 +66,16 @@ async function livePayment(user: SessionUser, id: number) {
 /** The paid row, if this user may see it. */
 const rowFor = (user: SessionUser, table: string, id: number) => payableRow(table, id, visibleTo(user, payableOf(table).owner))
 
+/** The Activity line of a payment: the amount only for a role app/rights.ts does not hide it from. */
+function paidLine(user: SessionUser, p: { amountCents: number; currency: string; paidTable: string; paidId: number; period: string }, refunded = false) {
+  const what = paidWhat(p)
+  if (rightOf(user.role, 'payments')?.hide?.includes('amountCents')) return refunded ? t('Payment refunded for {what}', { what }) : t('Payment recorded for {what}', { what })
+  const sum = amount(p.amountCents, p.currency)
+  return refunded ? t('Payment refunded: {amount} for {what}', { amount: sum, what }) : t('Payment recorded: {amount} for {what}', { amount: sum, what })
+}
+/** What a charge was for, as people read it: 'Fees #3, 2026-05'. */
+const paidWhat = (p: { paidTable: string; paidId: number; period: string }) => `${t(p.paidTable.charAt(0).toUpperCase() + p.paidTable.slice(1))} #${p.paidId}${p.period ? `, ${p.period}` : ''}`
+
 export const paymentRoutes = new Hono<Env>()
   .use('*', requireUser)
   .get('/', query(listQuery), async (c) => {
@@ -112,6 +124,7 @@ export const paymentRoutes = new Hono<Env>()
     const payment = await livePayment(user, Number(c.req.param('id')))
     const done = await markPaid(payment, user.id)
     if (!done) throw new HTTPException(409, { message: 'this is paid already' })
+    await logEvent(user, 'payment', done.id, 'updated', paidLine(user, done))
     return c.json(done)
   })
   .post('/:id/mark-refunded', async (c) => {
@@ -119,5 +132,6 @@ export const paymentRoutes = new Hono<Env>()
     const payment = await visiblePayment(user, Number(c.req.param('id')))
     const done = await markRefunded(payment, user.id)
     if (!done) throw new HTTPException(409, { message: 'only a paid payment can be refunded' })
+    await logEvent(user, 'payment', done.id, 'updated', paidLine(user, done, true))
     return c.json(done)
   })

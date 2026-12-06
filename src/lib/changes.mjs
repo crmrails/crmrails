@@ -17,6 +17,22 @@ export const WORDS = {
     since: 'Changes since {when}',
     lost: { text: 'Undo would lose what was entered after this change: {list}. Nothing was changed.', added: '{n} added', changed: '{n} changed' },
     nothing: 'Nothing that matters to people changed.',
+    history: 'Every change since the app was created ({when}), newest first',
+    step: {
+      created: 'The app was created.',
+      view: 'New saved list in {table}: {name}.',
+      total: 'New total in {table}: {name}.',
+      report: 'New report: {name}.',
+      calendar: 'New calendar of {table}.',
+      print: 'New printable document for {table}.',
+      views: 'People can now save their own filters in {table}.',
+      bulk: 'Many {table} can now be changed at once.',
+      comments: 'People can now leave comments in {table}.',
+      tasks: 'Tasks can now be set in {table}.',
+      import: 'Records were brought into {table} from another service.',
+      ship: 'The app was put online.',
+      other: 'Screens or totals changed; nobody gained access to anything.',
+    },
     legend: '! check with the person (new access, deleted data) · * money, messages, open to anyone · - for information',
     role: (r) => plural(cap(r)),
     account: (k) => `${cap(k)} accounts`,
@@ -93,6 +109,22 @@ export const WORDS = {
     since: 'Изменения с {when}',
     lost: { text: 'Отмена потеряет то, что внесли после этого изменения: {list}. Ничего не изменено.', added: 'добавлено: {n}', changed: 'изменено: {n}' },
     nothing: 'Ничего важного для людей не изменилось.',
+    history: 'Все изменения с создания приложения ({when}), новые сверху',
+    step: {
+      created: 'Приложение создано.',
+      view: 'Новый сохранённый список в {table}: {name}.',
+      total: 'Новый итог в {table}: {name}.',
+      report: 'Новый отчёт: {name}.',
+      calendar: 'Новый календарь {table}.',
+      print: 'Новый документ для печати из {table}.',
+      views: 'Теперь в {table} можно сохранять свои фильтры.',
+      bulk: 'Теперь можно менять сразу много записей {table}.',
+      comments: 'Теперь в {table} можно оставлять комментарии.',
+      tasks: 'Теперь в {table} можно ставить задачи.',
+      import: 'В {table} перенесены записи из другого сервиса.',
+      ship: 'Приложение выложено в интернет.',
+      other: 'Изменились экраны или итоги; доступа ни у кого не прибавилось.',
+    },
     legend: '! обсудите с человеком (новый доступ, удалённые данные) · * деньги, сообщения, открыто всем · - для сведения',
     role: (r) => `Роль «${r}»`,
     account: (k) => `Учётная запись «${k}»`,
@@ -169,6 +201,22 @@ export const WORDS = {
     since: 'Cambios desde {when}',
     lost: { text: 'Deshacer perdería lo que se introdujo después de este cambio: {list}. No se cambió nada.', added: 'añadidos: {n}', changed: 'cambiados: {n}' },
     nothing: 'No cambió nada que importe a las personas.',
+    history: 'Todos los cambios desde que se creó la aplicación ({when}), los más nuevos primero',
+    step: {
+      created: 'Se creó la aplicación.',
+      view: 'Nueva lista guardada en {table}: {name}.',
+      total: 'Nuevo total en {table}: {name}.',
+      report: 'Nuevo informe: {name}.',
+      calendar: 'Nuevo calendario de {table}.',
+      print: 'Nuevo documento para imprimir de {table}.',
+      views: 'Ahora se pueden guardar filtros propios en {table}.',
+      bulk: 'Ahora se pueden cambiar muchos registros de {table} a la vez.',
+      comments: 'Ahora se pueden dejar comentarios en {table}.',
+      tasks: 'Ahora se pueden asignar tareas en {table}.',
+      import: 'Se trajeron registros a {table} desde otro servicio.',
+      ship: 'La aplicación se publicó en internet.',
+      other: 'Cambiaron pantallas o totales; nadie obtuvo acceso nuevo.',
+    },
     legend: '! revíselo con la persona (acceso nuevo, datos eliminados) · * dinero, mensajes, abierto a todos · - para información',
     role: (r) => `El rol «${r}»`,
     account: (k) => `Cada cuenta «${k}»`,
@@ -245,6 +293,22 @@ export const WORDS = {
     since: 'Änderungen seit {when}',
     lost: { text: 'Rückgängig machen würde verlieren, was nach dieser Änderung eingetragen wurde: {list}. Nichts wurde geändert.', added: 'hinzugefügt: {n}', changed: 'geändert: {n}' },
     nothing: 'Nichts hat sich geändert, was Menschen betrifft.',
+    history: 'Alle Änderungen seit dem Anlegen der App ({when}), neueste zuerst',
+    step: {
+      created: 'Die App wurde angelegt.',
+      view: 'Neue gespeicherte Liste in {table}: {name}.',
+      total: 'Neue Summe in {table}: {name}.',
+      report: 'Neuer Bericht: {name}.',
+      calendar: 'Neuer Kalender für {table}.',
+      print: 'Neues Druckdokument für {table}.',
+      views: 'In {table} lassen sich jetzt eigene Filter speichern.',
+      bulk: 'Viele Einträge in {table} lassen sich jetzt auf einmal ändern.',
+      comments: 'In {table} lassen sich jetzt Kommentare schreiben.',
+      tasks: 'In {table} lassen sich jetzt Aufgaben anlegen.',
+      import: 'Einträge aus einem anderen Dienst wurden nach {table} übernommen.',
+      ship: 'Die App wurde online gestellt.',
+      other: 'Ansichten oder Summen haben sich geändert; niemand hat neuen Zugriff.',
+    },
     legend: '! mit der Person besprechen (neuer Zugriff, gelöschte Daten) · * Geld, Nachrichten, für alle offen · - zur Information',
     role: (r) => `Die Rolle „${r}“`,
     account: (k) => `Jedes Konto „${k}“`,
@@ -321,6 +385,22 @@ export const WORDS = {
     since: 'Mudanças desde {when}',
     lost: { text: 'Desfazer perderia o que foi registrado depois desta mudança: {list}. Nada foi alterado.', added: 'adicionados: {n}', changed: 'alterados: {n}' },
     nothing: 'Nada que importe às pessoas mudou.',
+    history: 'Todas as mudanças desde que o aplicativo foi criado ({when}), as mais novas primeiro',
+    step: {
+      created: 'O aplicativo foi criado.',
+      view: 'Nova lista salva em {table}: {name}.',
+      total: 'Novo total em {table}: {name}.',
+      report: 'Novo relatório: {name}.',
+      calendar: 'Novo calendário de {table}.',
+      print: 'Novo documento para imprimir de {table}.',
+      views: 'Agora é possível salvar filtros próprios em {table}.',
+      bulk: 'Agora é possível mudar muitos registros de {table} de uma vez.',
+      comments: 'Agora é possível deixar comentários em {table}.',
+      tasks: 'Agora é possível criar tarefas em {table}.',
+      import: 'Registros de outro serviço foram trazidos para {table}.',
+      ship: 'O aplicativo foi publicado na internet.',
+      other: 'Telas ou totais mudaram; ninguém ganhou acesso novo.',
+    },
     legend: '! confira com a pessoa (novo acesso, dados excluídos) · * dinheiro, mensagens, aberto a todos · - para informação',
     role: (r) => `A função «${r}»`,
     account: (k) => `Cada conta «${k}»`,
@@ -397,6 +477,22 @@ export const WORDS = {
     since: 'Changements depuis {when}',
     lost: { text: 'Annuler perdrait ce qui a été saisi après ce changement : {list}. Rien n’a été modifié.', added: 'ajoutés : {n}', changed: 'modifiés : {n}' },
     nothing: 'Rien d’important pour les gens n’a changé.',
+    history: 'Toutes les modifications depuis la création de l’application ({when}), les plus récentes d’abord',
+    step: {
+      created: 'L’application a été créée.',
+      view: 'Nouvelle liste enregistrée dans {table} : {name}.',
+      total: 'Nouveau total dans {table} : {name}.',
+      report: 'Nouveau rapport : {name}.',
+      calendar: 'Nouveau calendrier de {table}.',
+      print: 'Nouveau document à imprimer pour {table}.',
+      views: 'On peut maintenant enregistrer ses propres filtres dans {table}.',
+      bulk: 'On peut maintenant modifier plusieurs {table} à la fois.',
+      comments: 'On peut maintenant laisser des commentaires dans {table}.',
+      tasks: 'On peut maintenant créer des tâches dans {table}.',
+      import: 'Des enregistrements d’un autre service ont été importés dans {table}.',
+      ship: 'L’application a été mise en ligne.',
+      other: 'Des écrans ou des totaux ont changé ; personne n’a obtenu de nouvel accès.',
+    },
     legend: '! à voir avec la personne (nouvel accès, données supprimées) · * argent, messages, ouvert à tous · - pour information',
     role: (r) => `Le rôle « ${r} »`,
     account: (k) => `Chaque compte « ${k} »`,
@@ -689,6 +785,37 @@ export function describeChanges(before, after, { lang = 'en', dict = {} } = {}) 
     .sort((a, b) => GROUPS.indexOf(a.x.group) - GROUPS.indexOf(b.x.group) || RISKS.indexOf(a.x.risk) - RISKS.indexOf(b.x.risk) || a.i - b.i)
     .map(({ x }) => x)
     .filter((x) => (seen.has(x.text) ? false : (seen.add(x.text), true)))
+}
+
+/** Words of an export name: 'openBalance' → 'open balance'. */
+const words = (s) => String(s ?? '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase()
+
+/**
+ * A change that touched nobody's access, money or tables (a saved list, a total, a report…), in plain words from the note
+ * of the snapshot taken before it; null when it says nothing (a snapshot taken by hand). model: the app after the change,
+ * for the names of tables; dict: the app's dictionary.
+ */
+export function stepWords(note, model, { lang = 'en', dict = {} } = {}) {
+  const W = WORDS[lang] ?? WORDS.en
+  const table = (exp) => {
+    const label = model?.tables?.[exp]?.label ?? model?.tables?.[Object.keys(model?.tables ?? {}).find((e) => model.tables[e].sql === exp) ?? '']?.label ?? cap(words(exp))
+    return W.q(dict[label] ?? label)
+  }
+  const n = String(note ?? '').trim()
+  const say = (key, p = {}) => ({ group: 'other', risk: 'info', code: `step-${key}`, text: fill(W.step[key], p) })
+  if (n === 'created') return say('created')
+  let m
+  if ((m = /^before add view (\w+) (\S+)/.exec(n))) return say('view', { table: table(m[1]), name: W.q(words(m[2])) })
+  if ((m = /^before add total (\w+)\.(\w+)/.exec(n))) return say('total', { table: table(m[1]), name: W.q(words(m[2])) })
+  if ((m = /^before add report (\S+)/.exec(n))) return say('report', { name: W.q(words(m[1])) })
+  if ((m = /^before add calendar (\w+)\./.exec(n))) return say('calendar', { table: table(m[1]) })
+  if ((m = /^before add print (\w+)/.exec(n))) return say('print', { table: table(m[1]) })
+  if ((m = /^before add (views|bulk|comments) (\w+)/.exec(n))) return say(m[1], { table: table(m[2]) })
+  if ((m = /^before add tasks --on (\w+)/.exec(n))) return say('tasks', { table: table(m[1]) })
+  if ((m = /^before import (\w+)/.exec(n))) return say('import', { table: table(m[1]) })
+  if (/^ship /.test(n)) return say('ship')
+  if (/^before add /.test(n)) return say('other')
+  return null
 }
 
 /** The items as text for the terminal: a heading per group, a mark per item, the legend. */

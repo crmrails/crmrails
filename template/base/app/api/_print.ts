@@ -26,11 +26,11 @@ export type PrintForm = {
 
 /** Integer cents as money, as on the pages: printMoney(12345) → '$123.45'. */
 export const printMoney = (cents: number | null | undefined) => (cents == null ? '' : new Intl.NumberFormat(LOCALE, { style: 'currency', currency: CURRENCY }).format(cents / 100))
-/** A day: printDate(row.createdAt) → '5/1/2026' (en), '01.05.2026' (ru). Dates are shown as UTC days. */
-export const printDate = (d: Date | string | number | null | undefined) => (d == null ? '' : new Date(d).toLocaleDateString(LOCALE, { timeZone: 'UTC' }))
-/** A day and time in APP_TZ (as set in .env), else UTC. */
+/** A day as the pages write it: printDate(row.dueOn) → '05/01/2026' (en), '01.05.2026' (ru). Dates are UTC days (no zone). */
+export const printDate = (d: Date | string | number | null | undefined) => (d == null ? '' : new Date(d).toLocaleDateString(LOCALE, { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'UTC' }))
+/** A day and time in APP_TZ (as set in .env), else UTC, as the pages write it. */
 export const printDateTime = (d: Date | string | number | null | undefined) =>
-  d == null ? '' : new Date(d).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short', timeZone: process.env.APP_TZ || 'UTC' })
+  d == null ? '' : new Date(d).toLocaleString(LOCALE, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: process.env.APP_TZ || 'UTC' })
 
 // Paper first: A4 with 16 mm margins, black on white, thin rules; on screen the same sheet on a grey desk.
 const CSS = `

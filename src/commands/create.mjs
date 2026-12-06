@@ -10,6 +10,8 @@ import { writeTenantFiles } from './tenants.mjs'
 import { DIALECTS, convertChanged } from '../lib/dialect.mjs'
 import { applyTheme, nextTheme } from './theme.mjs'
 import { LANGS, FORMATS, baseDictionary, setI18nConstants, weekStart, defaultWeekStart } from '../lib/i18n.mjs'
+import { takeSnapshot } from './snapshot.mjs'
+import { CREATED_NOTE, refreshChangesLog } from './changes.mjs'
 
 export { LANGS }
 
@@ -45,6 +47,11 @@ export async function create(dir, { install = true, lang = 'en', locale = null, 
   // The example is built by the same generators an agent runs; their commands are listed in AGENTS.md.
   if (example) lines.push(...(await buildExample(root, example, lang)))
   convertChanged(root)
+  setTimeZone(root)
+  // The first snapshot: the app as created, so the Changes page and crmrails changes always have a start to count from.
+  try {
+    takeSnapshot(root, CREATED_NOTE)
+  } catch {}
 
   if (!install) {
     lines.push('skipped install. Next: cd ' + dir + ' && bun install && bunx crmrails db && bun run dev')
@@ -66,10 +73,32 @@ export async function create(dir, { install = true, lang = 'en', locale = null, 
   }
   const mig = generateMigration(root)
   if (!mig.ok) lines.push(`migration: ${mig.message}`)
+  try {
+    refreshChangesLog(root)
+  } catch {}
 
   lines.push(`next: cd ${dir} && bun run dev (http://localhost:3000, ${tenants ? 'sign up to create an organization' : 'the first account is admin'}). Agents: read AGENTS.md`)
   console.log(lines.join('\n'))
   return 0
+}
+
+/**
+ * APP_TZ in .env: this computer's time zone, the business's until changed. Times are shown and entered in it on every page,
+ * whatever the viewer's computer says; days of date fields have no zone at all. .env.example says what it is for.
+ */
+function setTimeZone(root) {
+  let zone = 'UTC'
+  try {
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (here && new Intl.DateTimeFormat('en-US', { timeZone: here })) zone = here
+  } catch {}
+  const env = join(root, '.env')
+  const now = existsSync(env) ? readFileSync(env, 'utf8') : ''
+  if (!/^APP_TZ=/m.test(now)) writeFileSync(env, `${now}${now && !now.endsWith('\n') ? '\n' : ''}# The business's time zone: times are shown and entered in it (bookings, reminders, reports); this computer's at create.\nAPP_TZ=${zone}\n`)
+  const example = join(root, '.env.example')
+  if (existsSync(example) && !readFileSync(example, 'utf8').includes('APP_TZ')) {
+    writeFileSync(example, readFileSync(example, 'utf8').replace(/^(DATABASE_(?:PATH|URL)=.*\n)/m, `$1\n# Time zone of the business (an IANA name such as Europe/Moscow): times are shown and entered in it; dates have none.\n# create sets it in .env to the computer's own; UTC when unset.\n# APP_TZ=Europe/Moscow\n`))
+  }
 }
 
 /**

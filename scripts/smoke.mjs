@@ -4,7 +4,7 @@
 //        node scripts/smoke.mjs --jobs [N]   (or SMOKE_JOBS=N): the sections in N worker processes, each with its own temp
 // folder, port range, Postgres cluster; N defaults to min(4, cpus - 2). Output: one block per section, then the same last
 // line as a sequential run. SMOKE_TIMES=1 prints each section's seconds to stderr (the table SECTION_SECONDS below).
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual|changes runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual|changes|everyday runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -23,9 +23,9 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes', 'everyday']
 // Every section in the order a sequential run takes them.
-const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes', 'everyday']
 // Set by --jobs for its worker processes: the comma-separated sections this worker runs (SMOKE_ONLY is applied by the coordinator).
 const WORKER = process.env.SMOKE_WORKER_SECTIONS
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (WORKER !== undefined ? WORKER.split(',').includes(section) : !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
@@ -75,6 +75,7 @@ const SECTION_SECONDS = {
   langs: [22, 34],
   visual: [65, 68],
   changes: [60, 90],
+  everyday: [45, 70],
 }
 
 /**
@@ -152,7 +153,8 @@ async function addPerson(admin, { email, name, role = 'manager', password = 'sec
 }
 
 async function startServer(env = {}, { cwd = app, port = PORT } = {}) {
-  server = spawn('bun', ['server.ts'], { cwd, env: { ...process.env, PORT: String(port), ...env }, stdio: 'pipe' })
+  // The sections count days in UTC; create writes this computer's zone as APP_TZ in .env, which an env setting overrides.
+  server = spawn('bun', ['server.ts'], { cwd, env: { ...process.env, PORT: String(port), APP_TZ: 'UTC', ...env }, stdio: 'pipe' })
   for (let i = 0; i < 100; i++) {
     try {
       if ((await fetch(`http://localhost:${port}/api/health`)).ok) return
@@ -230,7 +232,8 @@ function createSync(args, opts) {
   const r = spawnSync('node', [CLI, 'create', ...args, ...(PG ? ['--db', 'postgres'] : [])], opts)
   if (PG && r.status === 0) {
     const dir = join(opts.cwd, args[0])
-    writeFileSync(join(dir, '.env'), `DATABASE_URL=${pgUrl(dir)}\n`)
+    const env = join(dir, '.env')
+    writeFileSync(env, `${existsSync(env) ? readFileSync(env, 'utf8') : ''}DATABASE_URL=${pgUrl(dir)}\n`)
   }
   return r
 }
@@ -318,6 +321,7 @@ const SECTION_RUN = {
   langs: langsSection,
   visual: visualSection,
   changes: changesSection,
+  everyday: everydaySection,
 }
 try {
   if (PG) await startPostgres()
@@ -1861,8 +1865,10 @@ async function importSection() {
     }
     writeFileSync(join(iapp, 'imports', 'fake.json'), JSON.stringify(config, null, 2) + '\n')
 
+    // (create took the first snapshot, the app as created)
+    const snapsCreated = snaps()
     const noCols = out(icli('import', 'companies', 'imports/fake.json'))
-    ok(noCols.ok === false && noCols.error?.includes('bunx crmrails add external companies') && noCols.snapshot === null && snaps() === 0, `a table without external columns is refused with the command that adds them, and no snapshot is left (${brief(noCols)})`)
+    ok(noCols.ok === false && noCols.error?.includes('bunx crmrails add external companies') && noCols.snapshot === null && snaps() === snapsCreated, `a table without external columns is refused with the command that adds them, and no snapshot is left (${brief(noCols)})`)
     const ext = icli('add', 'external', 'companies', 'contacts', 'deals')
     ok(ext.status === 0 && ext.stdout.includes('migration: created') && readFileSync(join(iapp, 'app', 'db', 'contacts.ts'), 'utf8').includes("uniqueIndex('contacts_external').on(t.externalSource, t.externalId)"), `add external adds the columns, a unique index and a migration (${ext.stdout.trim()}${ext.stderr.trim()})`)
     const proj = icli('add', 'entity', 'projects', 'name:text!', 'budget:money', 'startsOn:date', '--parent', 'companies', '--external')
@@ -6474,7 +6480,7 @@ async function langsSection() {
   ok(es.created && green.ok && green.tests.failed === 0 && !green.warnings.some((w) => w.check === 'i18n'), `the Spanish CRM passes check with every text translated (${es.brief(green)} ${JSON.stringify(green.warnings?.slice(0, 3))})`)
   const fmt = spawnSync('bun', ['-e', "const { money, date } = await import('./app/ui/kit.tsx'); const { t, translateError, WEEK_START } = await import('./app/i18n.ts'); console.log(JSON.stringify([money(1234567).replace(/\\s/g, ' '), date('2026-03-05T12:00:00Z'), t('{n} selected', { n: 1 }), t('{n} selected', { n: 3 }), t('Delete {n} rows?', { n: 2 }), translateError('contact not found'), translateError('too many requests, try again in 5 s'), WEEK_START]))"], { cwd: es.dir, encoding: 'utf8' })
   const shown = fmt.status === 0 ? JSON.parse(fmt.stdout.trim().split('\n').pop()) : []
-  ok(shown[0] === '$12,345.67' && shown[1] === '5/3/2026' && shown[2] === '1 seleccionado' && shown[3] === '3 seleccionados' && shown[4] === '¿Eliminar 2 registros?' && shown[5] === 'No encontrado: contacto' && /^Demasiadas solicitudes.*5 s$/.test(shown[6] ?? '') && shown[7] === 7, `es-MX: money in MXN as Mexico writes it, day first, plural forms by n, server messages translated, weeks from Sunday (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
+  ok(shown[0] === '$12,345.67' && shown[1] === '05/03/2026' && shown[2] === '1 seleccionado' && shown[3] === '3 seleccionados' && shown[4] === '¿Eliminar 2 registros?' && shown[5] === 'No encontrado: contacto' && /^Demasiadas solicitudes.*5 s$/.test(shown[6] ?? '') && shown[7] === 7, `es-MX: money in MXN as Mexico writes it, day first, plural forms by n, server messages translated, weeks from Sunday (${fmt.stdout.trim()}${fmt.stderr.slice(0, 300)})`)
   const EPORT = await freePort()
   await startServer({}, { cwd: es.dir, port: EPORT })
   try {
@@ -6684,8 +6690,9 @@ async function changesSection() {
   const x = scratchApp('changes')
   ok(x.created, 'create an app for changes and undo')
   const run = (...args) => x.run(...args)
+  // What changed since the last snapshot (with no --since, changes lists every change from the first one).
   const items = (...args) => {
-    const r = run('changes', '--json', ...args)
+    const r = run('changes', '--json', '--since', 'last', ...args)
     try {
       return JSON.parse(r.stdout).items
     } catch {
@@ -6727,7 +6734,7 @@ async function changesSection() {
       has(ru, 'see-field', 'risky', 'Роль «intern» теперь может видеть поле «Bonus» в «Employees»'),
     `crmrails changes names a new field in plain words: who now sees it (risky first), an amount of money; in Russian too (${show(it)} ${show(ru)})`,
   )
-  const text = run('changes')
+  const text = run('changes', '--since', 'last')
   ok(text.status === 0 && /Who can see or change what\n {2}! Interns can now see the Bonus field of Employees\./.test(text.stdout) && text.stdout.indexOf('Who can see') < text.stdout.indexOf('Money'), `crmrails changes prints groups, new access first, marked ! (${text.stdout.slice(0, 500)})`)
 
   // 2. a change of rights: the intern role no longer has Salary hidden
@@ -6886,6 +6893,184 @@ async function changesSection() {
   const up = run('upgrade')
   const after = x.checkOf()
   ok(up.status === 0 && up.stdout.includes('the Changes page added') && existsSync(x.file('app/api/changes.ts')) && readFileSync(x.file('app/rights.ts'), 'utf8').includes("ADMIN_ONLY: string[] = ['changes']") && after.ok && after.probe?.adminOnly?.includes('changes'), `crmrails upgrade adds the Changes page to an older app (${up.stdout.trim().slice(0, 300)}) ${x.brief(after)}`)
+}
+
+// ---- what owners and staff stumbled on in everyday use (BACKLOG 52): the Changes page from the first snapshot on, team
+// and money in the Activity log, days that do not move with the time zone, times in APP_TZ, lists that reload ----
+async function everydaySection() {
+  const x = scratchApp('everyday')
+  ok(x.created, 'create an app for everyday use')
+  const run = (...args) => x.run(...args)
+  const snaps = () => (existsSync(x.file('.crmrails/snapshots')) ? readdirSync(x.file('.crmrails/snapshots')).sort() : [])
+  const first = snaps()[0]
+  const env = existsSync(x.file('.env')) ? readFileSync(x.file('.env'), 'utf8') : ''
+  ok(snaps().length === 1 && readFileSync(x.file(`.crmrails/snapshots/${first}/.note`), 'utf8') === 'created' && /^APP_TZ=[\w/+-]+$/m.test(env), `create takes the first snapshot (the app as created) and writes this computer's time zone as APP_TZ in .env (${snaps().join(',')}; ${env.split('\n').filter((l) => l.startsWith('APP_TZ')).join('')})`)
+  const steps = [
+    run('add', 'entity', 'clients', 'name:text:required', 'email:email'),
+    run('add', 'entity', 'visits', 'day:date:required', 'at:datetime', 'client:ref:clients:required'),
+    run('add', 'view', 'visits', 'upcoming', '--where', 'day>=today'),
+    run('add', 'invoices', '--customer', 'clients'),
+    run('add', 'print', 'visits', '--template', 'card'),
+  ]
+  ok(steps.every((s) => s.status === 0), `entities, a saved view, invoices and a print form (${steps.map((s) => s.stderr.trim()).filter(Boolean).join(' | ')})`)
+  // A field added by hand, with no generator and no snapshot after it.
+  const nameLine = readFileSync(x.file('app/db/clients.ts'), 'utf8').match(/^ {4}name: .*\n/m)?.[0] ?? 'no name column'
+  edit(x.file('app/db/clients.ts'), nameLine, `${nameLine}    phone: text('phone'),\n`)
+  run('db')
+
+  // crmrails changes with no --since: every change from the first snapshot on, newest first, in plain words.
+  let hist = {}
+  try {
+    hist = JSON.parse(run('changes', '--json').stdout)
+  } catch {}
+  const texts = (hist.entries ?? []).map((e) => e.items.map((i) => i.text).join(' | '))
+  const want = ['The app was created.', 'New table: Clients', 'New table: Visits', 'New saved list in Visits: upcoming.', 'invoices for Clients', 'New printable document for Visits.', 'New field Phone in Clients']
+  ok(
+    hist.since?.id === first && want.every((w) => texts.some((t) => t.includes(w))) && texts.at(-1) === 'The app was created.' && texts[0].includes('Phone') && !JSON.stringify(hist.entries).includes('crmrails'),
+    `crmrails changes lists every change since the app was created, newest first, the hand-made field on top (${JSON.stringify(texts).slice(0, 700)})`,
+  )
+  const human = run('changes')
+  ok(human.status === 0 && human.stdout.startsWith('Every change since the app was created') && human.stdout.includes('New saved list in Visits') && human.stdout.indexOf('Phone') < human.stdout.indexOf('The app was created.'), `crmrails changes prints them as a history, newest first (${human.stdout.slice(0, 300)})`)
+  const owner = readFileSync(x.file('app/ui/pages/Changes.tsx'), 'utf8')
+  ok(![...owner.matchAll(/t\('([^']*)'/g)].some((m) => m[1].includes('crmrails')), 'no text of the Changes page names crmrails')
+
+  // The server as `bun run start` runs it (production), APP_TZ Moscow, the server's own clock in Toronto.
+  const envNow = existsSync(x.file('.env')) ? readFileSync(x.file('.env'), 'utf8') : ''
+  writeFileSync(x.file('.env'), /^APP_TZ=/m.test(envNow) ? envNow.replace(/^APP_TZ=.*$/m, 'APP_TZ=Europe/Moscow') : `${envNow}APP_TZ=Europe/Moscow\n`)
+  const port = await freePort()
+  await startServer({ NODE_ENV: 'production', TZ: 'America/Toronto', APP_TZ: 'Europe/Moscow' }, { cwd: x.dir, port })
+  const admin = session(port)
+  await admin('POST', '/auth/setup', { email: 'owner@everyday.test', password: 'secret123', name: 'Olga Owner' })
+  const joined = await addPerson(admin, { email: 'sam@everyday.test', name: 'Sam Staff', port })
+  const team = await admin('GET', '/users')
+  const sam = team.body?.find?.((u) => u.email === 'sam@everyday.test')
+  const promoted = await admin('PATCH', `/users/${sam?.id}`, { role: 'admin' })
+  const self = await admin('PATCH', `/users/${team.body?.find?.((u) => u.email === 'owner@everyday.test')?.id}`, { role: 'manager' })
+  const client = await admin('POST', '/clients', { name: 'Acme', email: 'billing@acme.test' })
+  // 10:00 in Moscow is 07:00 UTC; the day is 5 December wherever the server or the viewer is.
+  const visit = await admin('POST', '/visits', { day: '2026-12-05', at: '2026-12-05T07:00:00.000Z', clientId: client.body?.id })
+  const doc = await admin('POST', '/invoices', { kind: 'invoice', customerId: client.body?.id, lines: [{ description: 'Massage', quantity: 1, unitCents: 5000 }] })
+  const card = await admin('GET', `/invoices/${doc.body?.id}`)
+  const repriced = await admin('PATCH', `/invoices/${doc.body?.id}/lines/${card.body?.lines?.[0]?.id}`, { unitCents: 6000 })
+  await admin('POST', `/invoices/${doc.body?.id}/send`)
+  const paid = await admin('POST', `/invoices/${doc.body?.id}/mark-paid`, { amountCents: 6000 })
+  const log = await admin('GET', '/activity')
+  const says = (log.body ?? []).map?.((a) => `${a.userName}: ${a.summary}`) ?? []
+  ok(
+    joined.status === 200 && promoted.status === 200 && self.status === 400 && repriced.status === 200 && paid.status === 200 &&
+      ['Olga Owner: Invited Sam Staff (sam@everyday.test) as manager', 'Sam Staff: Sam Staff accepted the invitation and joined as manager', 'Olga Owner: Changed the role of Sam Staff: manager → admin', 'Olga Owner: Price changed on INV-', 'Olga Owner: Payment recorded: $60.00 for INV-'].every((w) => says.some((s) => s.startsWith(w))),
+    `Activity says in plain words who invited whom, who joined, a role changed, a price changed and a payment recorded (${JSON.stringify(says).slice(0, 700)})`,
+  )
+  const removed = await admin('DELETE', `/users/${sam?.id}`)
+  const after = await admin('GET', '/activity')
+  ok(removed.status === 200 && (after.body ?? []).some?.((a) => a.userName === 'Olga Owner' && a.summary === 'Removed Sam Staff (sam@everyday.test) from the team'), `removing a person is in Activity too (${JSON.stringify((after.body ?? [])[0])})`)
+
+  // The Changes page reads the list also under bun run start, writes it again after a change by hand, never says crmrails.
+  const visitsLine = readFileSync(x.file('app/db/visits.ts'), 'utf8').match(/^ {4}day: .*\n/m)?.[0] ?? 'no day column'
+  await new Promise((r) => setTimeout(r, 50))
+  edit(x.file('app/db/visits.ts'), visitsLine, `${visitsLine}    room: integer('room'),\n`)
+  const page = await admin('GET', '/changes')
+  const pageTexts = (page.body?.entries ?? []).flatMap((e) => e.items.map((i) => i.text))
+  ok(
+    page.status === 200 && pageTexts.includes('The app was created.') && pageTexts.some((t) => t.startsWith('New field Room in Visits')) && pageTexts.some((t) => t.startsWith('New field Phone in Clients')) && pageTexts.some((t) => t.includes('New saved list in Visits')) && !JSON.stringify(page.body).includes('crmrails'),
+    `the Changes page under bun run start lists every change from the app's creation, also one made by hand a moment ago (${JSON.stringify(pageTexts).slice(0, 600)})`,
+  )
+  edit(x.file('app/db/visits.ts'), `${visitsLine}    room: integer('room'),\n`, visitsLine)
+
+  // A date field keeps its day and a time stays 10:00, whatever the time zone of the server or the viewer.
+  const kept = await admin('GET', `/visits/${visit.body?.id}`)
+  const print = await admin('GET', `/print/visits/card/${visit.body?.id}`)
+  ok(String(kept.body?.day).startsWith('2026-12-05') && kept.body?.at === '2026-12-05T07:00:00.000Z' && String(print.body).includes('12/05/2026') && String(print.body).includes('10:00 AM') && !String(print.body).includes('12/04/2026'), `the API and the print form keep 2026-12-05 and 10:00 (Moscow) on a server in Toronto (${kept.body?.day} ${kept.body?.at}; ${String(print.body).match(/\d\d\/\d\d\/\d{4}[^<]*/g)})`)
+  const health = await admin('GET', '/health')
+  ok(health.body?.tz === 'Europe/Moscow', `/api/health tells the pages the time zone of the app (${JSON.stringify(health.body)})`)
+  const kitShown = (tz) => spawnSync('bun', ['-e', "const { date, dateTime, parseDay } = await import('./app/ui/kit.tsx'); console.log(JSON.stringify([date('2026-12-05T00:00:00.000Z'), date('2026-12-05'), parseDay('12/05/2026'), parseDay('2026-12-05')]))"], { cwd: x.dir, encoding: 'utf8', env: { ...process.env, TZ: tz } })
+  const shownIn = ['America/Toronto', 'Asia/Tokyo'].map((tz) => {
+    const r = kitShown(tz)
+    try {
+      return JSON.parse(r.stdout.trim().split('\n').pop())
+    } catch {
+      return [r.stderr.slice(-200)]
+    }
+  })
+  ok(shownIn.every((s) => s[0] === '12/05/2026' && s[1] === '12/05/2026' && s[2] === '2026-12-05' && s[3] === '2026-12-05'), `date() of kit.tsx shows a date field as its own day in Toronto and in Tokyo, and reads it back (${JSON.stringify(shownIn)})`)
+
+  // In a browser: the list, the form and the invoice card, as the owner, in a time zone west and one east of the app's.
+  const { findBrowser, launch } = await import(pathToFileURL(join(ROOT, 'src', 'try', 'visual.mjs')).href)
+  const browser = findBrowser()
+  if (browser.none) console.log(`- no Chrome on this machine (${browser.none}): the pages of everyday use not checked in a browser`)
+  else {
+    const doc2 = await admin('POST', '/invoices', { kind: 'invoice', customerId: client.body?.id, lines: [{ description: 'Course', quantity: 1, unitCents: 9000 }] })
+    await admin('POST', `/invoices/${doc2.body?.id}/send`)
+    const linked = await admin('POST', `/invoices/${doc2.body?.id}/link`)
+    const cdp = launch(browser.path, { lang: 'en', locale: 'en-US' })
+    try {
+      const cookie = admin.cookie()
+      const at = cookie.indexOf('=')
+      const base = `http://127.0.0.1:${port}`
+      await cdp.send('Storage.setCookies', { cookies: [{ name: cookie.slice(0, at), value: cookie.slice(at + 1), url: base, httpOnly: true, sameSite: 'Lax' }] })
+      const open = async (path, tz) => {
+        const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
+        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+        const s = (m, p) => cdp.send(m, p, sessionId)
+        await s('Emulation.setTimezoneOverride', { timezoneId: tz })
+        await s('Page.navigate', { url: `${base}/#${path}` })
+        const evaluate = async (expression) => (await s('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value
+        const until = async (expression, ms = 10000) => {
+          for (let i = 0; i < ms / 100; i++) {
+            const v = await evaluate(expression)
+            if (v) return v
+            await new Promise((r) => setTimeout(r, 100))
+          }
+          return null
+        }
+        return { evaluate, until, close: () => cdp.send('Target.closeTarget', { targetId }) }
+      }
+      const SET = "const set = (el, v) => { const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true })) };"
+      for (const tz of ['America/Toronto', 'Asia/Tokyo']) {
+        const p = await open('/visits', tz)
+        const row = await p.until("[...document.querySelectorAll('td')].some((td) => td.textContent.includes('Acme')) && document.querySelector('table').innerText")
+        ok(row && row.includes('12/05/2026') && row.includes('10:00 AM') && !row.includes('12/04/2026') && !row.includes('12/06/2026'), `the list shows the day 12/05/2026 and the time 10:00 AM (Moscow) to a viewer in ${tz} (${String(row).replace(/\s+/g, ' ').slice(0, 200)})`)
+        await p.close()
+      }
+      // The form: the day and the time typed as the app writes them, in Tokyo; the server gets the day and 09:30 Moscow.
+      const f = await open('/visits', 'Asia/Tokyo')
+      const typed = await f.until(`(() => { ${SET} const form = [...document.querySelectorAll('form')].find((x) => x.querySelector('input[type=time]')); const sel = form && form.querySelector('select'); if (!form || !sel || sel.options.length < 2) return null; const days = [...form.querySelectorAll('input[type=text]')].filter((i) => i.placeholder === 'MM/DD/YYYY'); if (days.length < 2) return null; set(days[0], '12/06/2026'); set(days[1], '12/06/2026'); set(form.querySelector('input[type=time]'), '09:30'); set(sel, sel.options[1].value); form.requestSubmit(); return days.length })()`)
+      await f.until("![...document.querySelectorAll('form')].some((x) => [...x.querySelectorAll('input[type=text]')].some((i) => i.value === '12/06/2026'))", 5000)
+      await f.close()
+      const list = await admin('GET', '/visits')
+      const made = (list.body?.rows ?? list.body ?? []).find?.((v) => String(v.day).startsWith('2026-12-06'))
+      ok(typed && made?.at === '2026-12-06T06:30:00.000Z', `typed in the form as 12/06/2026 and 09:30 by a viewer in Tokyo, the visit is 6 December, 09:30 in Moscow (${JSON.stringify(made ?? list.body).slice(0, 300)})`)
+      // The invoice card: "Record payment" reloads the payments on the card, so nobody is offered to pay again.
+      const c = await open(`/invoices/${doc2.body?.id}`, 'America/Toronto')
+      const before = await c.until("[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Mark paid') && document.body.innerText")
+      const recorded = await c.until(`(() => { ${SET} const btn = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Record payment'); const form = btn && btn.closest('form'); if (!form) return null; set(form.querySelector('input'), '90'); form.requestSubmit(); return true })()`)
+      const settled = await c.until("![...document.querySelectorAll('button')].some((b) => ['Mark paid', 'Record payment'].includes(b.textContent.trim())) && document.body.innerText")
+      await c.close()
+      ok(linked.status === 200 && !!before && recorded && !!settled && /\bpaid\b/.test(settled), `after Record payment the card shows the payment and no longer offers Mark paid or Record payment (${String(settled || before).replace(/\s+/g, ' ').slice(-300)})`)
+    } finally {
+      await cdp.close()
+    }
+  }
+  await stopServer()
+
+  // An app made before: crmrails upgrade brings the days and times, the reload after an action and the time zone to it.
+  const kitPath = x.file('app/ui/kit.tsx')
+  const legacy = readFileSync(join(ROOT, 'src', 'lib', 'legacy', 'kit-0.9.tsx'), 'utf8')
+  const part = (name) => legacy.split(`// ---- ${name} ----\n`)[1].split('// ---- ')[0]
+  const kitNow = readFileSync(kitPath, 'utf8')
+  const fresh = readFileSync(join(ROOT, 'template', 'base', 'app', 'ui', 'kit.tsx'), 'utf8')
+  const piece = (from, to) => fresh.slice(fresh.indexOf(from), fresh.indexOf(to, fresh.indexOf(from)))
+  writeFileSync(kitPath, kitNow.replace(piece('// ---- days and times ----', '/** A stored file:'), part('times')).replace(piece('/** A text field; type="date"', 'export function Select('), part('input')).replace(piece('/** What useQuery reloads after an action', '/**\n * primary: the one main action'), part('queries')))
+  writeFileSync(x.file('app/ui/main.tsx'), readFileSync(join(ROOT, 'src', 'lib', 'legacy', 'main-0.9.tsx'), 'utf8'))
+  edit(x.file('app/api/health.ts'), ', tz: process.env.APP_TZ || undefined })', ' })')
+  rmSync(x.file('app/api/_events.ts'))
+  const old = readFileSync(kitPath, 'utf8')
+  const up = run('upgrade')
+  const green = x.checkOf()
+  ok(
+    !old.includes('DayInput') && up.status === 0 && up.stdout.includes('days and times of crmrails') && readFileSync(kitPath, 'utf8') === kitNow && readFileSync(x.file('app/ui/main.tsx'), 'utf8').includes('loadTimeZone') && readFileSync(x.file('app/api/health.ts'), 'utf8').includes('APP_TZ') && existsSync(x.file('app/api/_events.ts')) && green.ok,
+    `crmrails upgrade gives an app made before these days and times in APP_TZ, the date input, the reload after an action (${up.stdout.split('\n').filter((l) => l.includes('days and times') || l.includes('by hand')).join(' | ')}) ${x.brief(green)}`,
+  )
 }
 
 // ---- --jobs N: the sections split over N worker processes ----

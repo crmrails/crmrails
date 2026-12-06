@@ -1,8 +1,9 @@
-// What the last changes to the app did, in plain words, for admins (the Changes page), and Undo for the latest one.
-// crmrails writes the list to .crmrails/changes.json after every generator, `crmrails changes` and `crmrails undo`; this
-// file only reads it. Undo runs `crmrails undo` on this computer: only under bun run dev on the app's own database (never
-// in production, nor on the in-memory database of crmrails check and the tests), only for the change the admin saw, and
-// it refuses when data entered since would be lost. ADMIN_ONLY in app/rights.ts lists this router; check calls it as
+// What every change to the app since it was created did, in plain words, for admins (the Changes page), and Undo for the
+// latest one. crmrails writes the list to .crmrails/changes.json after every generator, `crmrails changes` and `crmrails
+// undo`; when a file of app/ is newer than the list (a change made by hand), this file has crmrails write it again. Undo
+// runs `crmrails undo` on this computer: only under bun run dev on the app's own database (never in production, nor on the
+// in-memory database of crmrails check and the tests), only for the change the admin saw, and it refuses when data
+// entered since would be lost. ADMIN_ONLY in app/rights.ts lists this router; check calls it as
 // every other role, account and visitor, from another computer and under another host name.
 // Both the list and Undo answer only the app's own operator: an admin on this computer (the check of the Point button,
 // app/dev/selection.ts), and in an app with organizations, where anyone can sign up as the admin of one, only the app's
@@ -10,7 +11,8 @@
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { createMiddleware } from 'hono/factory'
 import { asc, eq } from 'drizzle-orm'
 import { body } from './_validate'
@@ -19,8 +21,8 @@ import { db } from '../db/client'
 import { users } from '../db/schema'
 
 type Item = { group: string; risk: 'risky' | 'attention' | 'info'; text: string }
-type Entry = { snapshot: string; at: string; note: string; items: Item[] }
-type Log = { cli?: string; entries?: Entry[] }
+type Entry = { snapshot: string; at: string; note: string; items: Item[]; created?: boolean }
+type Log = { cli?: string; updatedAt?: string; latest?: string; entries?: Entry[] }
 
 const LOG = '.crmrails/changes.json'
 const readLog = (): Log | null => {
@@ -31,6 +33,25 @@ const readLog = (): Log | null => {
   }
 }
 const production = () => process.env.NODE_ENV === 'production'
+
+/** The newest change to the app's own files (app/, crmrails.json), in ms. */
+function newestEdit() {
+  let newest = existsSync('crmrails.json') ? statSync('crmrails.json').mtimeMs : 0
+  for (const e of readdirSync('app', { withFileTypes: true, recursive: true })) {
+    if (e.isFile()) newest = Math.max(newest, statSync(join(e.parentPath, e.name)).mtimeMs)
+  }
+  return newest
+}
+
+/** The list, written again by crmrails first when a file of the app changed after it (bun run dev or start, on this computer). */
+function freshLog(): Log | null {
+  const log = readLog()
+  if (!log?.cli || !existsSync(log.cli) || process.env.DATABASE_PATH === ':memory:' || process.env.DATABASE_URL === 'pglite:memory') return log
+  if (log.updatedAt && newestEdit() <= Date.parse(log.updatedAt)) return log
+  const node = Bun.which('node') ?? process.execPath
+  Bun.spawnSync([node, log.cli, 'changes', '--json'], { cwd: process.cwd(), stdout: 'ignore', stderr: 'ignore', timeout: 30_000 })
+  return readLog()
+}
 /** Undo works only here: bun run dev on the app's own database. */
 const undoHere = () => !production() && process.env.DATABASE_PATH !== ':memory:' && process.env.DATABASE_URL !== 'pglite:memory'
 
@@ -72,9 +93,11 @@ export const changesRoutes = new Hono<Env>()
   .use('*', requireRole('admin'))
   .use('*', operatorOnly)
   .get('/', (c) => {
-    const log = production() ? null : readLog()
+    // Also under bun run start on this computer; a deployed app has no list (.crmrails stays where the app is built).
+    const log = freshLog()
     const entries = Array.isArray(log?.entries) ? log.entries : []
-    return c.json({ entries, undo: undoHere() && !!log?.cli && entries.length ? entries[0].snapshot : null })
+    const latest = entries[0]
+    return c.json({ entries, undo: undoHere() && !!log?.cli && latest && !latest.created && (!log.latest || latest.snapshot === log.latest) ? latest.snapshot : null })
   })
   .post('/undo', body(z.object({ snapshot: z.string().regex(/^\d{4}-\d\d-\d\dT[\d-]+Z$/) })), (c) => {
     const log = readLog()

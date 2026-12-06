@@ -1,8 +1,8 @@
 // UI building blocks. Use these instead of writing new styled components; their look is app/ui/crmrails.css (cr- classes),
 // changed with `crmrails theme`. More blocks (PageHeader, EmptyState, Alert, toast, Dialog, Menu, Icon…) are in ./blocks.
-import { useCallback, useEffect, useState, type ComponentType, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type ButtonHTMLAttributes } from 'react'
+import { useCallback, useEffect, useState, type ChangeEvent, type ComponentType, type ReactNode, type InputHTMLAttributes, type SelectHTMLAttributes, type ButtonHTMLAttributes } from 'react'
 import type { Role } from '../db/auth'
-import { CURRENCY, LOCALE, t } from '../i18n'
+import { CURRENCY, LANG, LOCALE, t } from '../i18n'
 import { EmptyState, Icon, Skeleton, type IconName, type Tone } from './blocks'
 
 export * from './blocks'
@@ -44,7 +44,19 @@ export function link(path: string, params: Record<string, string | number> = {})
   return '#' + path.replace(/:([A-Za-z0-9_]+)/g, (_, name: string) => encodeURIComponent(String(params[name] ?? '')))
 }
 
-/** Load data once (and again when deps change). `reload()` refetches. */
+/** What useQuery reloads after an action changed data (see changed()). */
+const loaded = new Set<() => void>()
+
+/**
+ * Every list and record on the screen loads again: useAction calls it after an action succeeds, so a row changed by a
+ * button (Mark paid, Done, Record payment…) never stays on the screen as it was. Call it yourself after a change made
+ * outside useAction.
+ */
+export function changed() {
+  for (const reload of [...loaded]) reload()
+}
+
+/** Load data once (and again when deps change, and after any action: changed()). `reload()` refetches. */
 export function useQuery<T>(load: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
@@ -61,10 +73,16 @@ export function useQuery<T>(load: () => Promise<T>, deps: unknown[] = []) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   useEffect(reload, [reload])
+  useEffect(() => {
+    loaded.add(reload)
+    return () => {
+      loaded.delete(reload)
+    }
+  }, [reload])
   return { data, error, loading, reload }
 }
 
-/** Run an action (form submit, button) and keep its error to show. */
+/** Run an action (form submit, button) and keep its error to show; when it succeeds, what is on the screen loads again. */
 export function useAction<A extends unknown[]>(fn: (...args: A) => Promise<unknown>) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -73,6 +91,7 @@ export function useAction<A extends unknown[]>(fn: (...args: A) => Promise<unkno
     setError(null)
     try {
       await fn(...args)
+      changed()
       return true
     } catch (e) {
       setError((e as Error).message)
@@ -98,7 +117,9 @@ export function Button({ variant = 'primary', size = 'md', icon, busy, children,
   )
 }
 
+/** A text field; type="date" and type="datetime-local" become DayInput (the app's own date format, APP_TZ). */
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
+  if (props.type === 'date' || props.type === 'datetime-local') return <DayInput {...props} />
   return <input {...props} className={`cr-input ${props.className ?? ''}`} />
 }
 
@@ -301,27 +322,143 @@ export function money(cents: number, currency = DEFAULT_CURRENCY) {
   return new Intl.NumberFormat(LOCALE, { style: 'currency', currency }).format(cents / 100)
 }
 
-/** A day: date(row.createdAt) → '5/1/2026' (en) or '01.05.2026' (ru). */
+// ---- days and times ----
+// A date field is a day with no time and no zone: 'YYYY-MM-DD' (the server keeps it as UTC midnight of that day), shown and
+// written the same everywhere. A moment (datetime, createdAt) is shown and entered in the business's time zone, APP_TZ in
+// .env (main.tsx reads it from /api/health before the first render); without APP_TZ, in the viewer's own zone.
+let ZONE: string | undefined
+
+/** Read APP_TZ from the server once, before the first render (main.tsx). */
+export async function loadTimeZone() {
+  try {
+    const health = (await (await fetch('/api/health')).json()) as { tz?: string }
+    if (health.tz) {
+      new Intl.DateTimeFormat('en-US', { timeZone: health.tz })
+      ZONE = health.tz
+    }
+  } catch {}
+}
+
+/** The time zone times are shown in: APP_TZ, or the viewer's when the app has none. */
+export const timeZone = () => ZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+
+/** One way of writing a day in the whole app (tables, forms, print): LOCALE's numeric date, e.g. 12/05/2026 or 05.12.2026. */
+const DAY: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit' }
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** 'YYYY-MM-DD' of a date field (a day, or the UTC midnight the server keeps it as); null for a moment. */
+export function dayOnly(d: string | number | Date | null | undefined): string | null {
+  if (d == null || d === '' || Number.isNaN(new Date(d).getTime())) return null
+  const text = typeof d === 'string' ? d : new Date(d).toISOString()
+  return /^\d{4}-\d{2}-\d{2}(T00:00:00(\.000)?Z)?$/.test(text) ? text.slice(0, 10) : null
+}
+
+/** Wall-clock parts of a moment in the app's time zone. */
+function wall(at: Date) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: ZONE, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(at).map((p) => [p.type, p.value]))
+  return { y: Number(parts.year), m: Number(parts.month), d: Number(parts.day), h: Number(parts.hour) % 24, min: Number(parts.minute) }
+}
+
+/** A day: date(row.dueOn) → '12/05/2026' (en) or '05.12.2026' (ru); a moment (createdAt) → its day in APP_TZ. */
 export function date(d: string | number | Date) {
-  return new Date(d).toLocaleDateString(LOCALE)
+  const day = dayOnly(d)
+  if (day) return new Intl.DateTimeFormat(LOCALE, { ...DAY, timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`))
+  return Number.isNaN(new Date(d).getTime()) ? '' : new Intl.DateTimeFormat(LOCALE, { ...DAY, timeZone: ZONE }).format(new Date(d))
 }
 
-/** A day and time, in the viewer's time zone: dateTime(row.startsAt). */
+/** A day and time in the app's time zone (APP_TZ): dateTime(row.startsAt) → '12/05/2026, 10:00 AM'. */
 export function dateTime(d: string | number | Date) {
-  return new Date(d).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })
+  return Number.isNaN(new Date(d).getTime()) ? '' : new Intl.DateTimeFormat(LOCALE, { ...DAY, hour: '2-digit', minute: '2-digit', timeZone: ZONE }).format(new Date(d))
 }
 
-/** A Date (or ISO string) as the value of <input type="datetime-local">, in local time. */
+/** A Date (or ISO string) as the value of a datetime-local input, 'YYYY-MM-DDTHH:mm', in the app's time zone. */
 export function toLocalInput(d: string | number | Date | null | undefined) {
-  if (d == null || d === '') return ''
-  const x = new Date(d)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T${pad(x.getHours())}:${pad(x.getMinutes())}`
+  if (d == null || d === '' || Number.isNaN(new Date(d).getTime())) return ''
+  const w = wall(new Date(d))
+  return `${w.y}-${pad(w.m)}-${pad(w.d)}T${pad(w.h)}:${pad(w.min)}`
 }
 
-/** The value of <input type="datetime-local"> (local time) as an ISO string for the server. */
+/** The value of a datetime-local input ('YYYY-MM-DDTHH:mm', the app's time zone) as an ISO string for the server. */
 export function fromLocalInput(value: string) {
-  return new Date(value).toISOString()
+  const [y, m, d, h = 0, min = 0] = value.split(/[-T:]/).map(Number)
+  const local = Date.UTC(y, m - 1, d, h, min)
+  // The zone's offset at that moment (twice: a guess near a daylight-saving change can be an hour off).
+  const offset = (at: number) => {
+    const w = wall(new Date(at))
+    return Date.UTC(w.y, w.m - 1, w.d, w.h, w.min) - Math.floor(at / 60_000) * 60_000
+  }
+  let at = local - offset(local)
+  at = local - offset(at)
+  return new Date(at).toISOString()
+}
+
+/** The order of day, month and year in LOCALE, and what separates them (from a sample day). */
+function dayPattern() {
+  const parts = new Intl.DateTimeFormat(LOCALE, { ...DAY, timeZone: 'UTC' }).formatToParts(new Date(Date.UTC(2026, 11, 31)))
+  return parts.filter((p) => p.type === 'day' || p.type === 'month' || p.type === 'year').map((p) => p.type as string)
+}
+
+/** How a day is written, in letters of the app's language: MM/DD/YYYY, ДД.ММ.ГГГГ, TT.MM.JJJJ… (the hint of an empty field). */
+const LETTERS: Record<string, [string, string, string]> = { en: ['DD', 'MM', 'YYYY'], ru: ['ДД', 'ММ', 'ГГГГ'], es: ['dd', 'mm', 'aaaa'], de: ['TT', 'MM', 'JJJJ'], pt: ['dd', 'mm', 'aaaa'], fr: ['jj', 'mm', 'aaaa'] }
+export function dayHint() {
+  const [d, m, y] = LETTERS[LANG] ?? LETTERS.en
+  return new Intl.DateTimeFormat(LOCALE, { ...DAY, timeZone: 'UTC' })
+    .formatToParts(new Date(Date.UTC(2026, 11, 31)))
+    .map((p) => (p.type === 'day' ? d : p.type === 'month' ? m : p.type === 'year' ? y : p.value))
+    .join('')
+}
+
+/** A day typed as the app writes it (12/31/2026, 31.12.2026; also 2026-12-31) → 'YYYY-MM-DD'; '' when empty, null when not a day. */
+export function parseDay(text: string): string | null {
+  const s = text.trim()
+  if (!s) return ''
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s)
+  const nums = iso ? null : s.split(/\D+/).filter(Boolean).map(Number)
+  if (!iso && nums?.length !== 3) return null
+  const at = (type: string) => nums![dayPattern().indexOf(type)]
+  let [y, m, d] = iso ? [Number(iso[1]), Number(iso[2]), Number(iso[3])] : [at('year'), at('month'), at('day')]
+  if (y < 100) y += 2000
+  const x = new Date(Date.UTC(y, m - 1, d))
+  if (x.getUTCFullYear() !== y || x.getUTCMonth() !== m - 1 || x.getUTCDate() !== d) return null
+  return `${y}-${pad(m)}-${pad(d)}`
+}
+
+/**
+ * A date field in the app's own format (the one tables use), with a calendar button. value and onChange carry
+ * 'YYYY-MM-DD' (type="date") or 'YYYY-MM-DDTHH:mm' in APP_TZ (type="datetime-local"), as a native input would.
+ */
+export function DayInput({ type, value, onChange, min, max, step, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  const withTime = type === 'datetime-local'
+  const full = String(value ?? '')
+  const day = full.slice(0, 10)
+  const time = withTime ? full.slice(11, 16) : ''
+  const [text, setText] = useState(day ? date(day) : '')
+  const [native, setNative] = useState<HTMLInputElement | null>(null)
+  // A value set from outside (a reset form, an edit that opens) shows in the field.
+  useEffect(() => {
+    if (parseDay(text) !== day) setText(day ? date(day) : '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day])
+  const send = (nextDay: string, nextTime: string) => {
+    const v = withTime ? (nextDay ? `${nextDay}T${nextTime || '00:00'}` : '') : nextDay
+    onChange?.({ target: { value: v }, currentTarget: { value: v } } as unknown as ChangeEvent<HTMLInputElement>)
+  }
+  const typed = (e: ChangeEvent<HTMLInputElement>) => {
+    setText(e.target.value)
+    const parsed = parseDay(e.target.value)
+    e.target.setCustomValidity(parsed === null ? t('Write a date like {example}', { example: date('2026-12-31') }) : '')
+    if (parsed !== null) send(parsed, time)
+  }
+  return (
+    <span style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-1)', alignItems: 'center', width: '100%', minWidth: 0 }}>
+      <span style={{ display: 'flex', gap: 'var(--space-1)', alignItems: 'center', flex: '1 1 9em', minWidth: 0, position: 'relative' }}>
+        <input {...props} type="text" inputMode="numeric" autoComplete="off" placeholder={props.placeholder ?? dayHint()} value={text} onChange={typed} className={`cr-input ${props.className ?? ''}`} style={{ flex: '1 1 auto', width: 'auto', ...props.style }} />
+        <input ref={setNative} type="date" tabIndex={-1} aria-hidden="true" value={day} min={typeof min === 'string' ? min.slice(0, 10) : undefined} max={typeof max === 'string' ? max.slice(0, 10) : undefined} onChange={(e) => send(e.target.value, time)} style={{ position: 'absolute', left: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none', border: 0, padding: 0 }} />
+        <Button type="button" variant="ghost" size="sm" icon="calendar" aria-label={t('Pick a date')} title={t('Pick a date')} disabled={props.disabled} onClick={() => (native?.showPicker ? native.showPicker() : native?.focus())} />
+      </span>
+      {withTime && <input type="time" className="cr-input" style={{ flex: '1 1 6em', width: 'auto' }} value={time} disabled={props.disabled} required={props.required} aria-label={t('Time')} onChange={(e) => send(day, e.target.value)} />}
+    </span>
+  )
 }
 
 /** A stored file: an image shows as a small preview, anything else as a link with its name. href is the API route that checks access. */

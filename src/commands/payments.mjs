@@ -75,6 +75,10 @@ export const RU = {
   'only a paid payment can be refunded': 'Вернуть можно только оплаченный платёж',
   'the row this charge was for is gone': 'Записи, за которую этот платёж, больше нет',
   'row deleted': 'запись удалена',
+  'Payment recorded: {amount} for {what}': 'Оплата записана: {amount} за {what}',
+  'Payment refunded: {amount} for {what}': 'Оплата возвращена: {amount} за {what}',
+  'Payment recorded for {what}': 'Оплата записана: {what}',
+  'Payment refunded for {what}': 'Оплата возвращена: {what}',
 }
 
 function parseArgs(argv) {
