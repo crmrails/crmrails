@@ -7,7 +7,7 @@ import { findRoot } from '../lib/project.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { FRAMEWORK_ROOT } from '../lib/paths.mjs'
 import { importConfigProblems, isImportConfig, lineOfKey } from '../import/config.mjs'
-import { snapshotHasDatabase, takeSnapshot } from './snapshot.mjs'
+import { markImported, snapshotHasDatabase, takeSnapshot } from './snapshot.mjs'
 
 const EXAMPLES_DIR = join(FRAMEWORK_ROOT, 'imports', 'examples')
 const EXAMPLES = existsSync(EXAMPLES_DIR) ? readdirSync(EXAMPLES_DIR).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort().join(', ') : ''
@@ -134,6 +134,8 @@ export async function importData(argv) {
     rmSync(join(root, SNAP_DIR, snapshot), { recursive: true, force: true })
     kept = null
   }
+  // The data as this import left it: undo then refuses when rows were entered or changed after it (not the imported ones).
+  if (kept && !a.dryRun) markImported(root, kept)
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const reportRel = `${IMPORT_DIR}/${stamp}-${config.source}-${a.entity}${a.dryRun ? '-dry-run' : ''}.json`

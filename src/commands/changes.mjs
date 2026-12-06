@@ -63,7 +63,7 @@ function snapshotNamed(root, spec) {
 }
 
 /** crmrails changes */
-export async function changes({ since = null, lang = null, json = false } = {}) {
+export async function changes({ since = null, lang = null, json = false, trustRef = false } = {}) {
   const root = findRoot()
   const appLang = loadConfig(root).lang ?? 'en'
   const l = lang ?? appLang
@@ -86,7 +86,7 @@ export async function changes({ since = null, lang = null, json = false } = {}) 
     if (!before) throw new Error(`the code in snapshot ${snap} does not load, so it cannot be compared; name an older one with --since`)
     from = { kind: 'snapshot', id: snap, at: snapshotTime(snap).toISOString(), note: noteOf(root, snap) }
   } else {
-    before = gitModel(root, since)
+    before = gitModel(root, since, { trust: trustRef })
     after = modelsOf(root).current
     from = { kind: 'git', ref: since }
   }

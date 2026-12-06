@@ -684,5 +684,9 @@
  "Payment recorded for {what}": "Paiement enregistré pour {what}",
  "Payment refunded for {what}": "Paiement remboursé pour {what}",
  "Price changed on {what}: {line}": "Prix modifié dans {what} : {line}",
- "person not found": "Personne introuvable"
+ "person not found": "Personne introuvable",
+ "Invited {name} as {role}": "Invitation envoyée à {name} comme {role}",
+ "Removed {name} from the team": "{name} a été retiré de l’équipe",
+ "only an admin changes roles": "seul un administrateur change les rôles",
+ "only an admin removes people": "seul un administrateur retire des personnes"
 }

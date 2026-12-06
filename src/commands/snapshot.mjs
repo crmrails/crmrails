@@ -19,7 +19,7 @@ const PGLITE_COPY = '.db/data.pglite.tgz'
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-')
 // What a snapshot keeps about itself next to the app's files; never copied back by undo.
-const META = new Set(['.note', '.no-database', '.code.json', '.env-keys.json'])
+const META = new Set(['.note', '.no-database', '.code.json', '.env-keys.json', '.after-import.json'])
 
 /**
  * The app's local database file (DATABASE_PATH, default data.db), or null when it is in memory. A Postgres app has no file
@@ -185,45 +185,94 @@ function fingerprint(root, source, cols) {
 }
 
 /**
+ * The fingerprint of the app's database as it is now (only the columns `cols` of each table, when given); null when the
+ * app has no database of a kind `kind` names ('sqlite', 'pglite', 'url'; any when not given). tmp: a scratch folder.
+ */
+function fingerprintNow(root, tmp, cols, kind = null) {
+  if (dialectOf(root) !== 'postgres') {
+    const db = databasePath(root)
+    if ((kind && kind !== 'sqlite') || !db || !existsSync(db)) return null
+    return fingerprint(root, { sqlite: db }, cols)
+  }
+  const src = postgresSource(root)
+  if (src.folder && (!kind || kind === 'pglite')) {
+    // A copy of the folder: the running app may hold the folder itself open.
+    mkdirSync(tmp, { recursive: true })
+    const copy = run('cp', ['-R', src.folder, join(tmp, 'now')])
+    if (copy.status !== 0) throw new Error(`could not copy the database: ${copy.stderr.trim()}`)
+    return fingerprint(root, { pglite: join(tmp, 'now') }, cols)
+  }
+  if (src.url && (!kind || kind === 'url')) return fingerprint(root, { url: src.url }, cols)
+  return null
+}
+
+/** Rows of `now` added or changed against `then`, per table: [{ table, added, changed }]. */
+function rowsSince(then, now) {
+  const out = []
+  for (const [table, t] of Object.entries(now)) {
+    const was = then[table]
+    const ids = Object.keys(t.rows)
+    const added = was ? ids.filter((id) => !(id in was.rows)).length : ids.length
+    const changed = was && !t.partial ? ids.filter((id) => id in was.rows && was.rows[id] !== t.rows[id]).length : 0
+    if (added || changed) out.push({ table, added, changed })
+  }
+  return out
+}
+
+/** Where an import keeps the fingerprint of the data it left (in the snapshot taken before it). */
+const AFTER_IMPORT = '.after-import.json'
+
+/**
+ * After an import wrote rows: the fingerprint of the data as the import left it, kept in the snapshot taken before it, so
+ * undo can tell rows entered after the import from the rows the import wrote. Never throws (undo then does not compare).
+ */
+export function markImported(root, id) {
+  const snap = join(root, SNAP_DIR, id)
+  const tmp = join(root, '.crmrails', 'tmp', `import-${stamp()}`)
+  try {
+    if (!existsSync(snap)) return
+    const now = fingerprintNow(root, tmp)
+    if (now) writeFileSync(join(snap, AFTER_IMPORT), JSON.stringify(now))
+  } catch {
+    rmSync(join(snap, AFTER_IMPORT), { force: true })
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+/**
  * What putting snapshot `snap` back would lose: rows added or changed since it was taken, per table (by the table's
- * SQL name): [{ table, added, changed }]. Empty when the snapshot has no database or nothing was entered since.
+ * SQL name): [{ table, added, changed }]. Empty when the snapshot has no database or nothing was entered since. A
+ * snapshot taken before an import is compared with the data as the import left it: the rows it wrote are the change.
  */
 export function dataSince(root, snap) {
   const tmp = join(root, '.crmrails', 'tmp', `undo-${stamp()}`)
   try {
     let then
     let now
-    if (existsSync(join(snap, DB_COPY))) {
-      const db = databasePath(root)
-      if (!db || !existsSync(db)) return []
+    if (existsSync(join(snap, AFTER_IMPORT))) {
+      then = JSON.parse(readFileSync(join(snap, AFTER_IMPORT), 'utf8'))
+      now = fingerprintNow(root, join(tmp, 'n'), colsOf(then))
+      if (!now) return []
+    } else if (existsSync(join(snap, DB_COPY))) {
       then = fingerprint(root, { sqlite: join(snap, DB_COPY) })
-      now = fingerprint(root, { sqlite: db }, colsOf(then))
+      now = fingerprintNow(root, join(tmp, 'n'), colsOf(then), 'sqlite')
+      if (!now) return []
     } else if (existsSync(join(snap, PGLITE_COPY))) {
-      const src = postgresSource(root)
-      if (!src.folder) return []
+      if (!postgresSource(root).folder) return []
       mkdirSync(join(tmp, 'then'), { recursive: true })
       const untar = run('tar', ['-xzf', join(snap, PGLITE_COPY), '-C', join(tmp, 'then')])
       if (untar.status !== 0) throw new Error(`could not unpack the snapshot's database: ${untar.stderr.trim()}`)
-      // A copy of the folder: the running app may hold the folder itself open.
-      const copy = run('cp', ['-R', src.folder, join(tmp, 'now')])
-      if (copy.status !== 0) throw new Error(`could not copy the database: ${copy.stderr.trim()}`)
       then = fingerprint(root, { pglite: join(tmp, 'then') })
-      now = fingerprint(root, { pglite: join(tmp, 'now') }, colsOf(then))
+      now = fingerprintNow(root, join(tmp, 'n'), colsOf(then), 'pglite')
+      if (!now) return []
     } else if (existsSync(join(snap, PG_DUMP))) {
-      const src = postgresSource(root)
-      if (!src.url) return []
+      if (!postgresSource(root).url) return []
       then = fingerprint(root, { dump: join(snap, PG_DUMP) })
-      now = fingerprint(root, { url: src.url }, colsOf(then))
+      now = fingerprintNow(root, join(tmp, 'n'), colsOf(then), 'url')
+      if (!now) return []
     } else return []
-    const out = []
-    for (const [table, t] of Object.entries(now)) {
-      const was = then[table]
-      const ids = Object.keys(t.rows)
-      const added = was ? ids.filter((id) => !(id in was.rows)).length : ids.length
-      const changed = was && !t.partial ? ids.filter((id) => id in was.rows && was.rows[id] !== t.rows[id]).length : 0
-      if (added || changed) out.push({ table, added, changed })
-    }
-    return out
+    return rowsSince(then, now)
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
@@ -251,9 +300,11 @@ export async function undo({ code = false, force = false, check = false, expect 
   const id = snaps.at(-1)
   if (expect && expect !== id) return say({ ok: false, stale: true, snapshot: id, text: `the latest change is another one now (${id}); look at the list again` })
   const src = join(dir, id)
-  // A snapshot taken before an import: the rows it wrote are the change itself, so putting them back is the point.
+  // A snapshot taken before an import: the rows it wrote are the change itself, so putting them back is the point; rows
+  // entered after the import are not (dataSince compares with the data as the import left it). An import that left no
+  // such record (made by an earlier crmrails) is not compared.
   const importing = /^before import /.test(existsSync(join(src, '.note')) ? readFileSync(join(src, '.note'), 'utf8') : '')
-  if (!code && !force && !importing) {
+  if (!code && !force && (!importing || existsSync(join(src, AFTER_IMPORT)))) {
     const lost = dataSince(root, src)
     if (lost.length) {
       const words = lossWords(root, lost)

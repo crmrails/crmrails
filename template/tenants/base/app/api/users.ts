@@ -13,7 +13,7 @@ import { inOrg } from './_owned'
 import { sendMail } from './_mail'
 import { INVITE_MS, appLink, newToken } from './_signin'
 import { t } from '../i18n'
-import { logEvent } from './_events'
+import { logEvent, onlyFor } from './_events'
 
 const publicFields = { id: users.id, email: users.email, name: users.name, role: users.role, twoFactor: users.totpOn, createdAt: users.createdAt }
 const inviteFields = { id: invites.id, email: invites.email, name: invites.name, role: invites.role, expiresAt: invites.expiresAt, createdAt: invites.createdAt }
@@ -56,7 +56,8 @@ export const teamRoutes = new Hono<Env>()
       subject: t('You are invited to {app}', { app: organization }),
       text: t('Hello, {name}. {who} invited you to {organization}. To set your password and sign in, open this link within 7 days: {link}', { name: data.name, who: me.name, organization, link }),
     })
-    await logEvent(me, 'user', invite.id, 'created', t('Invited {name} ({email}) as {role}', { name: data.name, email: data.email, role: t(data.role) }))
+    // The e-mail only for readers who may see the team's e-mails (onlyFor in ./_events).
+    await logEvent(me, 'invite', invite.id, 'created', onlyFor('users', t('Invited {name} ({email}) as {role}', { name: data.name, email: data.email, role: t(data.role) }), t('Invited {name} as {role}', { name: data.name, role: t(data.role) })))
     return c.json({ ...invite, link })
   })
   .delete('/invites/:id', async (c) => {
@@ -67,31 +68,42 @@ export const teamRoutes = new Hono<Env>()
     if (!removed) throw new HTTPException(404, { message: 'invite not found' })
     return c.json({ ok: true })
   })
-  // Change a person's role: never one's own (another admin does it), so the app always keeps an admin.
+  // Change a person's role: never one's own (another admin does it). The check that the one changing it is still an admin
+  // and the change are one transaction, which runs alone: two admins demoting each other at once leave one admin, so the
+  // organization always keeps one.
   .patch('/:id', body(z.object({ role: z.enum(ROLES) })), async (c) => {
     const me = c.get('user')
     const id = Number(c.req.param('id'))
     const { role } = c.req.valid('json')
     if (id === me.id) throw new HTTPException(400, { message: 'you cannot change your own role' })
-    const [person] = await db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and(eq(users.id, id), inOrg(me, users.orgId)))
-    if (!person) throw new HTTPException(404, { message: 'person not found' })
-    if (person.role !== role) {
-      await db.update(users).set({ role }).where(and(eq(users.id, id), inOrg(me, users.orgId)))
-      await logEvent(me, 'user', id, 'updated', t('Changed the role of {name}: {from} → {to}', { name: person.name, from: t(person.role), to: t(role) }))
-    }
+    const person = await db.transaction(async (tx) => {
+      const [still] = await tx.select({ role: users.role }).from(users).where(and(eq(users.id, me.id), inOrg(me, users.orgId)))
+      if (still?.role !== 'admin') throw new HTTPException(403, { message: 'only an admin changes roles' })
+      const [found] = await tx.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and(eq(users.id, id), inOrg(me, users.orgId)))
+      if (!found) throw new HTTPException(404, { message: 'person not found' })
+      if (found.role !== role) await tx.update(users).set({ role }).where(and(eq(users.id, id), inOrg(me, users.orgId)))
+      return found
+    })
+    if (person.role !== role) await logEvent(me, 'user', id, 'updated', t('Changed the role of {name}: {from} → {to}', { name: person.name, from: t(person.role), to: t(role) }))
     return c.json({ ...person, role })
   })
   .delete('/:id', async (c) => {
+    const me = c.get('user')
     const id = Number(c.req.param('id'))
-    if (id === c.get('user').id) throw new HTTPException(400, { message: 'you cannot remove yourself' })
+    if (id === me.id) throw new HTTPException(400, { message: 'you cannot remove yourself' })
     let removed
     try {
-      ;[removed] = await db.delete(users).where(and(eq(users.id, id), inOrg(c.get('user'), users.orgId))).returning({ id: users.id, name: users.name, email: users.email })
+      // As with roles: the one removing is still an admin when the row goes (two admins removing each other leave one).
+      removed = await db.transaction(async (tx) => {
+        const [still] = await tx.select({ role: users.role }).from(users).where(and(eq(users.id, me.id), inOrg(me, users.orgId)))
+        if (still?.role !== 'admin') throw new HTTPException(403, { message: 'only an admin removes people' })
+        return (await tx.delete(users).where(and(eq(users.id, id), inOrg(me, users.orgId))).returning({ id: users.id, name: users.name, email: users.email }))[0]
+      })
     } catch (e) {
       if (isForeignKeyError(e)) throw new HTTPException(409, { message: 'this person still owns records; reassign them first' })
       throw e
     }
     if (!removed) throw new HTTPException(404, { message: 'person not found' })
-    await logEvent(c.get('user'), 'user', id, 'deleted', t('Removed {name} ({email}) from the team', { name: removed.name, email: removed.email }))
+    await logEvent(c.get('user'), 'user', id, 'deleted', onlyFor('users', t('Removed {name} ({email}) from the team', { name: removed.name, email: removed.email }), t('Removed {name} from the team', { name: removed.name })))
     return c.json({ ok: true })
   })

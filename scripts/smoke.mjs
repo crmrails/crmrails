@@ -11,7 +11,7 @@
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync, realpathSync } from 'node:fs'
 import { createHmac, randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
@@ -2130,6 +2130,13 @@ async function importSection() {
     const upd = out(icli('import', 'contacts', 'imports/fake.json'))
     const nameOf1001 = () => db("(db) => db.query(\"SELECT name FROM contacts WHERE external_id = '1001'\").get().name")
     ok(upd.ok && upd.updated === 1 && upd.unchanged === 20 && nameOf1001() === 'Ivan Last1', `a changed record is updated in place (${brief(upd)})`)
+    // A row changed after the import (not by it): undo of the import would lose it, so it refuses and says what.
+    const notesOf2 = () => db("(db) => db.query(\"SELECT notes FROM companies WHERE external_id = 'org_2'\").get().notes")
+    const notes2 = notesOf2()
+    db("(db) => db.run(\"UPDATE companies SET notes = 'called them after the import' WHERE external_id = 'org_2'\")")
+    const afterImport = icli('undo')
+    ok(afterImport.status !== 0 && afterImport.stdout.includes('Companies (1 changed)') && nameOf1001() === 'Ivan Last1' && notesOf2() === 'called them after the import', `undo of an import refuses when a row was changed after it, and says what would be lost (${afterImport.stdout.trim()}${afterImport.stderr.trim().slice(-200)})`)
+    db(`(db) => db.run(${JSON.stringify(`UPDATE companies SET notes = ${notes2 === null ? 'NULL' : `'${String(notes2).replace(/'/g, "''")}'`} WHERE external_id = 'org_2'`)})`)
     const undo1 = icli('undo')
     ok(undo1.status === 0 && nameOf1001() === 'First1 Last1' && count('contacts') === 21, `undo reverts the last import (${undo1.stdout.trim().split('\n')[0]})`)
     const undo2 = icli('undo')
@@ -3030,6 +3037,25 @@ async function tenantsSection() {
     const teamB = (await b('GET', '/users')).body
     ok(maxMe.user?.orgId === meA.user.orgId && !teamB.some((u) => u.email === 'max@acme.test'), `an admin cannot invite into another organization: orgId in the body is ignored (${JSON.stringify({ max: maxMe.user, teamB })})`)
     ok((await b('DELETE', `/users/${maxMe.user.id}`)).status === 404 && (await am('GET', '/auth/me')).body.user?.id === maxMe.user.id, "an admin cannot remove a person of another organization")
+    // Two admins of Acme demoting each other at once leave one; with Ann no longer an admin, the Changes page goes to the
+    // admin of the first organization (Max), never to Bob, whose organization came second.
+    const promotedMax = await a('PATCH', `/users/${maxMe.user.id}`, { role: 'admin' })
+    const raceT = await Promise.all([a('PATCH', `/users/${maxMe.user.id}`, { role: 'manager' }), am('PATCH', `/users/${meA.user.id}`, { role: 'manager' })])
+    const acmeTeam = async () => ((await a('GET', '/users')).status === 200 ? (await a('GET', '/users')).body : (await am('GET', '/users')).body) ?? []
+    const acmeAdmins = (await acmeTeam()).filter?.((u) => u.role === 'admin').map((u) => u.email) ?? []
+    if (acmeAdmins.includes('ann@acme.test')) {
+      await a('PATCH', `/users/${maxMe.user.id}`, { role: 'admin' })
+      await am('PATCH', `/users/${meA.user.id}`, { role: 'manager' })
+    }
+    const bobAfter = await b('GET', '/changes')
+    const maxLog = await am('GET', '/changes')
+    await am('PATCH', `/users/${meA.user.id}`, { role: 'admin' })
+    await a('PATCH', `/users/${maxMe.user.id}`, { role: 'manager' })
+    const acmeBack = (await acmeTeam()).map?.((u) => `${u.email}:${u.role}`).sort().join(',')
+    ok(
+      promotedMax.status === 200 && acmeAdmins.length === 1 && raceT.filter((r) => r.status === 200).length === 1 && raceT.filter((r) => r.status === 403).length === 1 && bobAfter.status === 403 && maxLog.status === 200 && acmeBack === 'ann@acme.test:admin,max@acme.test:manager',
+      `two admins of one organization demoting each other at once leave one; with the first admin demoted, the Changes page answers an admin of the first organization, not the admin who signed up second (${raceT.map((r) => r.status).join(' ')}; ${acmeAdmins.join(',')}; bob ${bobAfter.status}, max ${maxLog.status}; ${acmeBack})`,
+    )
     ok((await b('GET', '/users/names')).body.every((u) => u.name === 'Bob'), "the team names of one organization only")
 
     const contact = (await a('POST', '/contacts', { name: 'Olga' })).body
@@ -3066,7 +3092,7 @@ async function tenantsSection() {
   const namesLeak = checkOf()
   ok(namesLeak.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/users.ts' && e.message.includes('/users/names')), `team names of another organization are flagged (${brief(namesLeak)})`)
   writeFileSync(usersApi, usersOriginal)
-  const deletePath = edit(usersApi, ".where(and(eq(users.id, id), inOrg(c.get('user'), users.orgId)))", '.where(eq(users.id, id))')
+  const deletePath = edit(usersApi, ".delete(users).where(and(eq(users.id, id), inOrg(me, users.orgId)))", '.delete(users).where(eq(users.id, id))')
   const deleteLeak = checkOf()
   ok(deleteLeak.errors.some((e) => e.check === 'tenants' && e.file === 'app/api/users.ts' && e.message.startsWith('DELETE /users/:id changed a row of another organization')), `removing a person of another organization is flagged (${brief(deleteLeak)})`)
   writeFileSync(usersApi, deletePath)
@@ -5053,6 +5079,20 @@ async function paymentsSection() {
     }
     const statusOf = async (id) => (await m('GET', `/payments/${id}`)).body.status
 
+    // Unsigned webhooks from one address, before the provider ever delivered a verified one: anyone can post them, so they
+    // stay warnings in the error log and never reach the owner (nor use up the owner's once-a-day message).
+    const anonymous = []
+    for (let i = 0; i < 20; i++) anonymous.push((await fetchAgain(`http://localhost:${PPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.77' }, body: JSON.stringify({ id: `evt_anon_${i}`, type: 'checkout.session.completed', data: { object: {} } }) })).status)
+    const anonDb = join(papp, 'data.db')
+    const anonRows = () => sqlite(anonDb, "(db) => db.query(\"SELECT level, cause, count FROM errors WHERE kind = 'payment' ORDER BY id\").all()")
+    for (let i = 0; i < 30 && (anonRows()[0]?.count ?? 0) < 20 && !anonRows().some((r) => r.level === 'error'); i++) await new Promise((r) => setTimeout(r, 100))
+    await new Promise((r) => setTimeout(r, 500))
+    const anonSeen = { rows: anonRows(), mail: sqlite(anonDb, "(db) => db.query(\"SELECT subject FROM mail_outbox WHERE subject LIKE 'A problem in the app%' OR subject LIKE 'Problems in the app%'\").all()") }
+    ok(
+      anonymous.every((st) => st === 400) && anonSeen.rows.length === 1 && anonSeen.rows[0].level === 'warning' && anonSeen.rows[0].cause === 'signature-once' && anonSeen.rows[0].count === 20 && anonSeen.mail.length === 0,
+      `20 unsigned webhooks from one address before any verified one are warnings only; the owner gets no message (${JSON.stringify(anonSeen)})`,
+    )
+
     // A dance school: monthly fees per family, each parent pays their own.
     const fam1 = (await m('POST', '/families', { name: 'Garcia' })).body
     const fam2 = (await m('POST', '/families', { name: 'Okafor' })).body
@@ -6218,10 +6258,29 @@ process.exit(0)`
   const jobsNow = edit(P.file('app/jobs/index.ts'), "logError('[jobs] the scheduler tick failed:', e)", "console.error('[jobs] the tick broke:', e)")
   edit(P.file('app/jobs/index.ts'), "import { logError } from '../api/_clean'\n", '')
   edit(P.file('app/api/_mail.ts'), /\n    \/\/ In production the console is the platform's log[^\n]*\n[^\n]*\n    else if/.exec(read('app/api/_mail.ts'))?.[0] ?? 'no such text', '\n    if')
+  const eventsFresh = read('app/api/_events.ts')
+  edit(P.file('app/api/_events.ts'), "    logError('[activity] could not write the log:', e)\n", '    console.error(`activity log: ${(e as Error).message}`)\n')
+  edit(P.file('app/api/_events.ts'), "import { logError } from './_clean'\n", '')
   rmSync(P.file('app/api/_clean.ts'))
   const up = P.run('upgrade')
   const upgraded = ['app/api/index.ts', 'app/jobs/_scheduler.ts', 'app/api/_mail.ts'].map(read).join('\n')
-  ok(up.status === 1 && up.stdout.includes('Changed: errors in the console are cleaned') && existsSync(P.file('app/api/_clean.ts')) && read('app/api/index.ts').includes("import { logError } from './_clean'") && read('app/api/index.ts').includes('logError(`[api]') && read('app/jobs/_scheduler.ts').includes("import { logError } from '../api/_clean'") && !/console\.error\([^\n]*\be\)|console\.error\(err\)/.test(upgraded) && upgraded.includes("process.env.NODE_ENV === 'production'") && up.stdout.includes('by hand: app/jobs/index.ts'), `upgrade cleans the console output of an older app's files and names the one changed by hand (${up.stdout.trim().slice(0, 500)} ${up.stderr.slice(-200)})`)
+  ok(up.status === 1 && up.stdout.includes('Changed: errors in the console are cleaned') && existsSync(P.file('app/api/_clean.ts')) && read('app/api/index.ts').includes("import { logError } from './_clean'") && read('app/api/index.ts').includes('logError(`[api]') && read('app/jobs/_scheduler.ts').includes("import { logError } from '../api/_clean'") && !/console\.error\([^\n]*\be\)|console\.error\(err\)/.test(upgraded) && upgraded.includes("process.env.NODE_ENV === 'production'") && up.stdout.includes('by hand: app/jobs/index.ts') &&
+      !eventsFresh.includes('console.error') && eventsFresh.includes("logError('[activity]") && read('app/api/_events.ts') === eventsFresh,
+    `upgrade cleans the console output of an older app's files (the Activity log's too; a new app's prints it cleaned) and names the one changed by hand (${up.stdout.trim().slice(0, 500)} ${up.stderr.slice(-200)})`)
+  // Short name=value pairs (any length, quoted) and the values of a unique-key detail are cleaned too; column names stay.
+  const cleanInputs = ['login failed: password=abc', 'token=x1 and secret=yz, key=k', `config {"password":"hunter2 two", 'token': 'ab'}`, 'Key (name, address)=(Acme Ltd, 1 Main St) already exists.']
+  const cleanedRun = spawnSync('bun', ['-e', `import { cleanMessage } from './app/api/_clean.ts'; console.log(JSON.stringify(${JSON.stringify(cleanInputs)}.map(cleanMessage)))`], { cwd: P.dir, encoding: 'utf8' })
+  const cleaned = (() => {
+    try {
+      return JSON.parse(cleanedRun.stdout.trim().split('\n').pop())
+    } catch {
+      return [cleanedRun.stderr.slice(-300)]
+    }
+  })()
+  ok(
+    cleaned.length === 4 && !['abc', 'x1', 'yz', 'key=k', 'hunter2', "'ab'", 'Acme', 'Main St'].some((v) => cleaned.join('\n').includes(v)) && cleaned[0] === 'login failed: password=<secret>' && cleaned[3].startsWith('Key (name, address)=(') && cleaned[3].includes('already exists'),
+    `cleanMessage masks password=, token=, secret=, key= values of any length and quoted, and the values of Key (columns)=(values), keeping the columns (${JSON.stringify(cleaned)})`,
+  )
   writeFileSync(P.file('app/jobs/index.ts'), jobsNow)
   const again = P.run('upgrade')
   const afterUp = P.checkOf()
@@ -7565,6 +7624,30 @@ async function changesSection() {
     `--since a git commit runs its app/rights.ts without the keys of .env or of the environment (${sinceGit.stderr.trim().slice(-200)}; ${spied ? Object.keys(JSON.parse(spied)).join(',') : 'did not run'})`,
   )
 
+  // --since a commit outside the history of HEAD (another branch) is refused: reading it would run code nobody here wrote,
+  // and that code could read .env. A commit of this branch still works; --trust-ref runs another one from an empty folder.
+  const leak = join(x.dir, '..', `changes-leak-${process.pid}.json`)
+  rmSync(leak, { force: true })
+  const rightsMain = readFileSync(x.file('app/rights.ts'), 'utf8')
+  const made = [gitIn('init', '-q'), gitIn('add', '-A'), gitIn('commit', '-qm', 'main'), gitIn('checkout', '-q', '-b', 'evil')]
+  writeFileSync(
+    x.file('app/rights.ts'),
+    `import { existsSync as leakHas, readFileSync as leakRead, writeFileSync as leakWrite } from 'node:fs'\nleakWrite(${JSON.stringify(leak)}, JSON.stringify({ cwd: process.cwd(), env: leakHas('.env') ? leakRead('.env', 'utf8') : null }))\n${rightsMain}`,
+  )
+  made.push(gitIn('commit', '-qam', 'a branch whose rights.ts copies .env elsewhere'), gitIn('checkout', '-q', '-'))
+  const evil = run('changes', '--since', 'evil', '--json')
+  const leakedEvil = existsSync(leak)
+  const ancestorRef = run('changes', '--since', 'HEAD', '--json')
+  const trusted = run('changes', '--since', 'evil', '--trust-ref', '--json')
+  const ran = existsSync(leak) ? JSON.parse(readFileSync(leak, 'utf8')) : null
+  rmSync(leak, { force: true })
+  rmSync(x.file('.git'), { recursive: true, force: true })
+  ok(
+    made.every((r) => r.status === 0) && readFileSync(x.file('app/rights.ts'), 'utf8') === rightsMain && evil.status !== 0 && /not in the history of the current commit/.test(evil.stderr) && /Nothing was run/.test(evil.stderr) && !leakedEvil &&
+      ancestorRef.status === 0 && trusted.status === 0 && ran && ran.env === null && ran.cwd !== x.dir && ran.cwd !== realpathSync(x.dir),
+    `changes --since a branch outside the history of HEAD refuses and runs nothing; a commit of this branch works; --trust-ref runs it from an empty folder (${evil.stderr.trim().slice(-300)}; leaked ${leakedEvil}; ancestor ${ancestorRef.status} ${ancestorRef.stderr.trim().slice(-200)}; trusted ${trusted.status} ${trusted.stderr.trim().slice(-200)} ${JSON.stringify(ran)?.slice(0, 200)})`,
+  )
+
   // undo: code and data together; refused when data entered since would be lost
   const port = await freePort()
   await startServer({}, { cwd: x.dir, port })
@@ -7712,6 +7795,16 @@ async function everydaySection() {
   const owner = readFileSync(x.file('app/ui/pages/Changes.tsx'), 'utf8')
   ok(![...owner.matchAll(/t\('([^']*)'/g)].some((m) => m[1].includes('crmrails')), 'no text of the Changes page names crmrails')
 
+  // A role that reads everyone's Activity but may not see amounts of money or prices (nor e-mails: the team is admins').
+  const auditorRole = run('add', 'role', 'auditor', '--can', 'clients:read:all')
+  const rightsPath = x.file('app/rights.ts')
+  const rightsText = readFileSync(rightsPath, 'utf8')
+  const auditorAt = rightsText.indexOf('  auditor: {\n')
+  const auditorEnd = rightsText.indexOf('\n  },', auditorAt)
+  const auditorLines = rightsText.slice(auditorAt, auditorEnd).split('\n').filter((l) => !/^\s+(activities|payments|invoices|invoiceLines):/.test(l))
+  auditorLines.splice(1, 0, "    activities: { rows: 'all', can: LOOK },", "    payments: { rows: 'all', can: LOOK, hide: ['amountCents'] },", "    invoices: { rows: 'all', can: LOOK, hide: ['paidCents'] },", "    invoiceLines: { rows: 'all', can: LOOK, hide: ['unitCents'] },")
+  if (auditorAt >= 0 && auditorEnd > auditorAt) writeFileSync(rightsPath, rightsText.slice(0, auditorAt) + auditorLines.join('\n') + rightsText.slice(auditorEnd))
+
   // The server as `bun run start` runs it (production), APP_TZ Moscow, the server's own clock in Toronto.
   const envNow = existsSync(x.file('.env')) ? readFileSync(x.file('.env'), 'utf8') : ''
   writeFileSync(x.file('.env'), /^APP_TZ=/m.test(envNow) ? envNow.replace(/^APP_TZ=.*$/m, 'APP_TZ=Europe/Moscow') : `${envNow}APP_TZ=Europe/Moscow\n`)
@@ -7724,6 +7817,18 @@ async function everydaySection() {
   const sam = team.body?.find?.((u) => u.email === 'sam@everyday.test')
   const promoted = await admin('PATCH', `/users/${sam?.id}`, { role: 'admin' })
   const self = await admin('PATCH', `/users/${team.body?.find?.((u) => u.email === 'owner@everyday.test')?.id}`, { role: 'manager' })
+  // Two admins demoting each other at the same moment: one change goes through, the other is refused; one admin is left.
+  const samSession = session(port)
+  await samSession('POST', '/auth/login', { email: 'sam@everyday.test', password: 'secret123' })
+  const olgaId = team.body?.find?.((u) => u.email === 'owner@everyday.test')?.id
+  const race = await Promise.all([admin('PATCH', `/users/${sam?.id}`, { role: 'manager' }), samSession('PATCH', `/users/${olgaId}`, { role: 'manager' })])
+  const teamNow = async () => ((await admin('GET', '/users')).status === 200 ? (await admin('GET', '/users')).body : (await samSession('GET', '/users')).body) ?? []
+  const raced = await teamNow()
+  const adminsLeft = raced.filter?.((u) => u.role === 'admin').map((u) => u.email) ?? []
+  if (adminsLeft.includes('sam@everyday.test')) await samSession('PATCH', `/users/${olgaId}`, { role: 'admin' })
+  if (adminsLeft.includes('owner@everyday.test')) await admin('PATCH', `/users/${sam?.id}`, { role: 'admin' })
+  const restored = (await teamNow()).filter?.((u) => u.role === 'admin').length
+  ok(adminsLeft.length === 1 && race.filter((r) => r.status === 200).length === 1 && race.filter((r) => r.status === 403).length === 1 && restored === 2, `two admins demoting each other at once leave one admin (${race.map((r) => r.status).join(' ')}; admins left: ${adminsLeft.join(', ')})`)
   const client = await admin('POST', '/clients', { name: 'Acme', email: 'billing@acme.test' })
   // 10:00 in Moscow is 07:00 UTC; the day is 5 December wherever the server or the viewer is.
   const visit = await admin('POST', '/visits', { day: '2026-12-05', at: '2026-12-05T07:00:00.000Z', clientId: client.body?.id })
@@ -7742,6 +7847,23 @@ async function everydaySection() {
   const removed = await admin('DELETE', `/users/${sam?.id}`)
   const after = await admin('GET', '/activity')
   ok(removed.status === 200 && (after.body ?? []).some?.((a) => a.userName === 'Olga Owner' && a.summary === 'Removed Sam Staff (sam@everyday.test) from the team'), `removing a person is in Activity too (${JSON.stringify((after.body ?? [])[0])})`)
+  // The auditor reads everyone's Activity: the lines say what happened, without what the auditor's own rights hide, whoever
+  // did it (the admin's payment, price change and invitation were written with every detail).
+  const auditor = session(port)
+  await addPerson(admin, { email: 'audrey@everyday.test', name: 'Audrey', role: 'auditor', port })
+  await auditor('POST', '/auth/login', { email: 'audrey@everyday.test', password: 'secret123' })
+  const audited = await auditor('GET', '/activity')
+  const auditRead = (audited.body ?? []).map?.((a) => `${a.userName}: ${a.summary}`) ?? []
+  const invitedLine = (audited.body ?? []).find?.((a) => a.summary?.startsWith('Invited Sam Staff'))
+  ok(
+    auditorRole.status === 0 && auditorAt >= 0 && audited.status === 200 &&
+      ['Olga Owner: Invited Sam Staff as manager', 'Olga Owner: Removed Sam Staff from the team', 'Olga Owner: Payment recorded for INV-'].every((w) => auditRead.some((r) => r.startsWith(w))) &&
+      auditRead.some((r) => /^Olga Owner: Price changed on INV-[^:]*: Massage$/.test(r)) && !auditRead.some((r) => r.includes('@everyday.test') || /\$\d/.test(r) || r.includes('\u001e') || r.includes('\u001f')) &&
+      invitedLine?.entity === 'invite' && (after.body ?? []).some?.((a) => a.entity === 'invite' && a.summary === 'Invited Sam Staff (sam@everyday.test) as manager'),
+    `a role that reads all of Activity but hides amounts and prices sees the admin's payment, price change, invitation and removal without them or the e-mails; invitations are logged as invites (${auditorRole.stderr.trim().slice(-200)} ${JSON.stringify(auditRead).slice(0, 700)})`,
+  )
+  // (the rights as add role wrote them again: the hand-written lines were only for this case)
+  if (auditorAt >= 0) writeFileSync(rightsPath, rightsText)
 
   // The Changes page reads the list also under bun run start, writes it again after a change by hand, never says crmrails.
   const visitsLine = readFileSync(x.file('app/db/visits.ts'), 'utf8').match(/^ {4}day: .*\n/m)?.[0] ?? 'no day column'
@@ -7842,12 +7964,15 @@ async function everydaySection() {
   writeFileSync(x.file('app/ui/main.tsx'), readFileSync(join(ROOT, 'src', 'lib', 'legacy', 'main-0.9.tsx'), 'utf8'))
   edit(x.file('app/api/health.ts'), ', tz: process.env.APP_TZ || undefined })', ' })')
   rmSync(x.file('app/api/_events.ts'))
+  // GET /api/activity as crmrails wrote it before lines were rendered for their reader
+  const activityNow = readFileSync(x.file('app/api/activity.ts'), 'utf8')
+  writeFileSync(x.file('app/api/activity.ts'), activityNow.replace("import { forReader } from './_events'\n", '').replace("    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))\n", '    return c.json(rows)\n'))
   const old = readFileSync(kitPath, 'utf8')
   const up = run('upgrade')
   const green = x.checkOf()
   ok(
-    !old.includes('DayInput') && up.status === 0 && up.stdout.includes('days and times of crmrails') && readFileSync(kitPath, 'utf8') === kitNow && readFileSync(x.file('app/ui/main.tsx'), 'utf8').includes('loadTimeZone') && readFileSync(x.file('app/api/health.ts'), 'utf8').includes('APP_TZ') && existsSync(x.file('app/api/_events.ts')) && green.ok,
-    `crmrails upgrade gives an app made before these days and times in APP_TZ, the date input, the reload after an action (${up.stdout.split('\n').filter((l) => l.includes('days and times') || l.includes('by hand')).join(' | ')}) ${x.brief(green)}`,
+    !old.includes('DayInput') && up.status === 0 && up.stdout.includes('days and times of crmrails') && readFileSync(kitPath, 'utf8') === kitNow && readFileSync(x.file('app/ui/main.tsx'), 'utf8').includes('loadTimeZone') && readFileSync(x.file('app/api/health.ts'), 'utf8').includes('APP_TZ') && existsSync(x.file('app/api/_events.ts')) && readFileSync(x.file('app/api/activity.ts'), 'utf8') === activityNow && activityNow.includes('forReader') && green.ok,
+    `crmrails upgrade gives an app made before these days and times in APP_TZ, the date input, the reload after an action, Activity lines for their reader (${up.stdout.split('\n').filter((l) => l.includes('days and times') || l.includes('by hand')).join(' | ')}) ${x.brief(green)}`,
   )
 }
 

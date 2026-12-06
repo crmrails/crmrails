@@ -3,8 +3,9 @@
 // targets. Built from the app's code (app/rights.ts and app/db through src/status/read.ts, pages.ts and app/api as text) and
 // crmrails.json; the same function reads a snapshot (.crmrails/snapshots/<id>) or a git ref, so two models can be compared
 // (crmrails changes, src/lib/changes.mjs). MODEL_VERSION changes only when a field changes meaning or goes away.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { FRAMEWORK_ROOT } from './paths.mjs'
 import { run } from './run.mjs'
@@ -39,20 +40,31 @@ const pick = (env, keys) => Object.fromEntries(keys.filter((k) => env[k] !== und
 
 /**
  * Run src/status/read.ts once for several folders of the app (the app, snapshots, unpacked git refs): their rights and
- * tables. Throws when bun is missing; a folder whose code does not load gets { error }.
+ * tables. Throws when bun is missing; a folder whose code does not load gets { error }. cwd: where it runs (the app root,
+ * or an empty temporary folder for a git ref the person trusted with --trust-ref); it needs node_modules there.
  */
-export function readCode(root, dirs) {
+export function readCode(root, dirs, { cwd = root } = {}) {
   const r = spawnSync('bun', ['--no-env-file', join(FRAMEWORK_ROOT, 'src', 'status', 'read.ts'), ...dirs], {
-    cwd: root,
+    cwd,
     encoding: 'utf8',
-    // The code is only imported, and it may be another version's (a snapshot, or a git ref someone else wrote): it gets no
-    // database of the app and no secrets: only the paths of this environment, and bun does not load .env (--no-env-file).
+    // The two files are imported, that is run, with the file access of this user: whatever they open by path, they can
+    // read. What they do not get: the variables of this environment (only the paths below; DATABASE_* point at nothing)
+    // and the values of .env (bun does not load it: --no-env-file). So only code that is the app's own runs here: the app,
+    // its snapshots, and git commits already in the history of HEAD (gitModel refuses others unless --trust-ref).
     env: { ...pick(process.env, ['PATH', 'HOME', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'TEMP', 'TMP']), DATABASE_PATH: ':memory:', DATABASE_URL: 'pglite:memory', NODE_ENV: 'test' },
     maxBuffer: 64 * 1024 * 1024,
   })
   if (r.error?.code === 'ENOENT') throw new Error('bun is needed to read the app (https://bun.sh)')
   if (r.status !== 0) throw new Error(`could not read the app: ${(r.stderr || r.stdout).trim().split('\n').pop()}`)
   return JSON.parse(r.stdout.trim().split('\n').pop())
+}
+
+/** The node_modules folder the app's drizzle-orm comes from (the app's own, or one of a folder above it). */
+function modulesOf(root) {
+  for (let d = root; ; d = dirname(d)) {
+    if (existsSync(join(d, 'node_modules', 'drizzle-orm'))) return join(d, 'node_modules')
+    if (dirname(d) === d) throw new Error('drizzle-orm is not installed in this app: run "bun install" first')
+  }
 }
 
 /** Names of the keys set (non-empty) in .env and .env.production; values are never read into the model. */
@@ -331,26 +343,46 @@ export function modelsOf(root, { snapshots = [], current = true } = {}) {
   }
 }
 
-/** The model of the app at a git commit (any ref git knows), read from a copy under .crmrails/tmp. */
-export function gitModel(root, ref) {
+/**
+ * The model of the app at a git commit. Reading it runs that commit's app/rights.ts and app/db/schema.ts, so only a commit
+ * already in the history of HEAD (an ancestor: code that was the app's own) is read as is, under .crmrails/tmp. Any other
+ * (another branch, a fetched commit, someone else's tag) is refused unless the person says they trust it (`trust`,
+ * --trust-ref); then its files are unpacked into an empty temporary folder outside the app, which is also where it runs.
+ */
+export function gitModel(root, ref, { trust = false } = {}) {
   const top = run('git', ['-C', root, 'rev-parse', '--show-toplevel'])
   if (top.status !== 0) throw new Error(`"${ref}" is not a snapshot (crmrails snapshot lists them in ${SNAP_DIR}) and this app is not in a git repository`)
   const prefix = relative(top.stdout.trim(), root).split('\\').join('/')
   const sha = run('git', ['-C', root, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`])
   if (sha.status !== 0) throw new Error(`"${ref}" is neither a snapshot of ${SNAP_DIR} nor a git commit`)
-  const dir = join(root, '.crmrails', 'tmp', `git-${sha.stdout.trim().slice(0, 12)}`)
+  const commit = sha.stdout.trim()
+  const ancestor = run('git', ['-C', root, 'merge-base', '--is-ancestor', commit, 'HEAD']).status === 0
+  if (!ancestor && !trust) {
+    throw new Error(
+      `"${ref}" is not in the history of the current commit (HEAD), so its code is not this app's yet. Reading it would run its app/rights.ts and app/db/schema.ts on this computer, and code from a branch or a commit someone else wrote can read any file here, .env included. Nothing was run. Compare with a commit of this branch, or check out ${ref} and run crmrails changes there; if you have read its app/rights.ts and app/db/schema.ts and trust them, add --trust-ref.`,
+    )
+  }
+  const base = ancestor ? join(root, '.crmrails', 'tmp') : mkdtempSync(join(tmpdir(), 'crmrails-ref-'))
+  const dir = join(base, `git-${commit.slice(0, 12)}`)
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   try {
-    const tree = prefix ? `${sha.stdout.trim()}:${prefix}` : sha.stdout.trim()
+    const tree = prefix ? `${commit}:${prefix}` : commit
     const archive = spawnSync('git', ['-C', root, 'archive', '--format=tar', tree], { maxBuffer: 512 * 1024 * 1024 })
     if (archive.status !== 0) throw new Error(`git archive ${ref}: ${String(archive.stderr).trim().split('\n').pop()}`)
     const untar = spawnSync('tar', ['-xf', '-', '-C', dir], { input: archive.stdout })
     if (untar.status !== 0) throw new Error(`could not unpack ${ref}: ${String(untar.stderr).trim()}`)
     if (!existsSync(join(dir, 'crmrails.json'))) throw new Error(`${ref} has no crmrails.json in ${prefix || 'the repository root'}: the app did not exist there yet`)
-    const [code] = readCode(root, [dir])
+    if (ancestor) {
+      const [code] = readCode(root, [dir])
+      return buildModel(dir, code, { env: null })
+    }
+    // A trusted commit from elsewhere: the temporary folder is its working folder, with only a link to the app's packages.
+    rmSync(join(base, 'node_modules'), { recursive: true, force: true })
+    symlinkSync(modulesOf(root), join(base, 'node_modules'), 'junction')
+    const [code] = readCode(root, [dir], { cwd: base })
     return buildModel(dir, code, { env: null })
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(ancestor ? dir : base, { recursive: true, force: true })
   }
 }

@@ -13,7 +13,7 @@ import { notFound, visibleTo } from './_owned'
 import { activeProvider } from './_payments'
 import { PAYABLE } from './_payable'
 import { chargeFor, markPaid, markRefunded, newPayLink, payableOf, payableRow, returnUrl, startPayment } from './_billing'
-import { amount, logEvent } from './_events'
+import { amount, logEvent, onlyFor } from './_events'
 import { t } from '../i18n'
 import { rightOf } from './_rights'
 
@@ -66,12 +66,13 @@ async function livePayment(user: SessionUser, id: number) {
 /** The paid row, if this user may see it. */
 const rowFor = (user: SessionUser, table: string, id: number) => payableRow(table, id, visibleTo(user, payableOf(table).owner))
 
-/** The Activity line of a payment: the amount only for a role app/rights.ts does not hide it from. */
-function paidLine(user: SessionUser, p: { amountCents: number; currency: string; paidTable: string; paidId: number; period: string }, refunded = false) {
+/** The Activity line of a payment: the amount only for readers app/rights.ts lets see it (onlyFor in ./_events). */
+function paidLine(p: { amountCents: number; currency: string; paidTable: string; paidId: number; period: string }, refunded = false) {
   const what = paidWhat(p)
-  if (rightOf(user.role, 'payments')?.hide?.includes('amountCents')) return refunded ? t('Payment refunded for {what}', { what }) : t('Payment recorded for {what}', { what })
   const sum = amount(p.amountCents, p.currency)
-  return refunded ? t('Payment refunded: {amount} for {what}', { amount: sum, what }) : t('Payment recorded: {amount} for {what}', { amount: sum, what })
+  return refunded
+    ? onlyFor('payments.amountCents', t('Payment refunded: {amount} for {what}', { amount: sum, what }), t('Payment refunded for {what}', { what }))
+    : onlyFor('payments.amountCents', t('Payment recorded: {amount} for {what}', { amount: sum, what }), t('Payment recorded for {what}', { what }))
 }
 /** What a charge was for, as people read it: 'Fees #3, 2026-05'. */
 const paidWhat = (p: { paidTable: string; paidId: number; period: string }) => `${t(p.paidTable.charAt(0).toUpperCase() + p.paidTable.slice(1))} #${p.paidId}${p.period ? `, ${p.period}` : ''}`
@@ -124,7 +125,7 @@ export const paymentRoutes = new Hono<Env>()
     const payment = await livePayment(user, Number(c.req.param('id')))
     const done = await markPaid(payment, user.id)
     if (!done) throw new HTTPException(409, { message: 'this is paid already' })
-    await logEvent(user, 'payment', done.id, 'updated', paidLine(user, done))
+    await logEvent(user, 'payment', done.id, 'updated', paidLine(done))
     return c.json(done)
   })
   .post('/:id/mark-refunded', async (c) => {
@@ -132,6 +133,6 @@ export const paymentRoutes = new Hono<Env>()
     const payment = await visiblePayment(user, Number(c.req.param('id')))
     const done = await markRefunded(payment, user.id)
     if (!done) throw new HTTPException(409, { message: 'only a paid payment can be refunded' })
-    await logEvent(user, 'payment', done.id, 'updated', paidLine(user, done, true))
+    await logEvent(user, 'payment', done.id, 'updated', paidLine(done, true))
     return c.json(done)
   })

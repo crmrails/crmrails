@@ -532,6 +532,7 @@ const CLEAN_LOGS = [
   { rel: 'app/jobs/index.ts', from: '../api/_clean', lines: [["console.error('[jobs] the scheduler tick failed:', e)", "logError('[jobs] the scheduler tick failed:', e)"]] },
   { rel: 'app/api/pay.ts', from: './_clean', lines: [['console.error(`[pay] ${name} webhook:`, e)', 'logError(`[pay] ${name} webhook:`, e)']] },
   { rel: 'app/api/_errors.ts', from: './_clean', lines: ['could not record a problem:', 'could not tell the owner:', 'a background task failed:', 'the app stopped on an error:'].map((w) => [`console.error('[errors] ${w}', e)`, `logError('[errors] ${w}', e)`]) },
+  { rel: 'app/api/_events.ts', from: './_clean', lines: [['    console.error(`activity log: ${(e as Error).message}`)\n', "    logError('[activity] could not write the log:', e)\n"]] },
 ]
 const QUIET_MAIL = [
   ['app/api/_mail.ts', "    if (process.env.NODE_ENV !== 'test') console.log(`[mail] not sent (MAIL_PROVIDER is not set): to ${mail.to} — ${mail.subject}`)\n", "    // In production the console is the platform's log: the message's number only, never its address or subject.\n    if (process.env.NODE_ENV === 'production') console.log(`[mail] message ${row.id} not sent: MAIL_PROVIDER is not set`)\n    else if (process.env.NODE_ENV !== 'test') console.log(`[mail] not sent (MAIL_PROVIDER is not set): to ${mail.to} — ${mail.subject}`)\n"],
@@ -607,6 +608,7 @@ export function ensureDates(root) {
   const kitPath = join(ui, 'kit.tsx')
   if (!existsSync(kitPath)) return out
   if (existsSync(join(root, 'app', 'api', '_guard.ts'))) out.changed.push(...ensureTemplateFiles(root, ['app/api/_events.ts']))
+  ensureActivityReader(root, out)
   let kit = readFileSync(kitPath, 'utf8')
   if (!kit.includes('export function DayInput(')) {
     const was = legacyKit()
@@ -654,6 +656,30 @@ export function ensureDates(root) {
   }
   if (out.changed.length) ensureTexts(root, DATE_TEXTS)
   return out
+}
+
+/**
+ * GET /api/activity of an older app showed every line as written. Lines of payments, prices and the team now keep the
+ * amount or e-mail in a part only some readers see (onlyFor in app/api/_events.ts), so the route renders each line for
+ * the reader (forReader). Patched where the file is as crmrails wrote it; otherwise a by-hand line.
+ */
+function ensureActivityReader(root, out) {
+  const path = join(root, 'app', 'api', 'activity.ts')
+  const events = join(root, 'app', 'api', '_events.ts')
+  if (!existsSync(path) || !existsSync(events)) return
+  const text = readFileSync(path, 'utf8')
+  if (text.includes('forReader') || !text.includes('activities.summary')) return
+  const why = 'parts of a line only some readers may see (an amount, an e-mail) are shown as the reader\'s rights allow'
+  if (!readFileSync(events, 'utf8').includes('export function forReader(')) {
+    out.byHand.push(`app/api/_events.ts: take onlyFor and forReader from a new app's _events.ts, then in app/api/activity.ts answer rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })): ${why}`)
+    return
+  }
+  const imp = "import { visibleTo } from './_owned'\n"
+  const ret = '    return c.json(rows)\n'
+  if (text.includes(imp) && text.split(ret).length === 2) {
+    writeFileSync(path, text.replace(imp, `${imp}import { forReader } from './_events'\n`).replace(ret, "    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))\n"))
+    out.changed.push('app/api/activity.ts (each line as its reader may read it)')
+  } else out.byHand.push(`app/api/activity.ts: answer rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })) with forReader from './_events': ${why}`)
 }
 
 /** The texts of DayInput, for the dictionary of an app not in English. */

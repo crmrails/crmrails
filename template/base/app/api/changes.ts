@@ -6,15 +6,15 @@
 // entered since would be lost. ADMIN_ONLY in app/rights.ts lists this router; check calls it as
 // every other role, account and visitor, from another computer and under another host name.
 // Both the list and Undo answer only the app's own operator: an admin on this computer (the check of the Point button,
-// app/dev/selection.ts), and in an app with organizations, where anyone can sign up as the admin of one, only the app's
-// first admin. Everyone else gets 403 before anything is read or run.
+// app/dev/selection.ts), and in an app with organizations, where anyone can sign up as the admin of one, only an admin
+// of the app's first organization. Everyone else gets 403 before anything is read or run.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { createMiddleware } from 'hono/factory'
-import { asc, eq } from 'drizzle-orm'
+import { asc } from 'drizzle-orm'
 import { body } from './_validate'
 import { requireRole, type Env } from './_guard'
 import { db } from '../db/client'
@@ -78,12 +78,16 @@ const onlyHere = createMiddleware<Env>(async (c, next) => {
   await next()
 })
 
-/** With organizations: only the app's first admin (its operator), not the admin of an organization that signed up. */
+/**
+ * With organizations: only the app's operator, an admin of its first organization (the one of the app's first user), never
+ * the admin of an organization that signed up, whatever happens to the first admin's role.
+ */
 const operatorOnly = createMiddleware<Env>(async (c, next) => {
   const user = c.get('user')
   if ('orgId' in user) {
-    const [first] = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin')).orderBy(asc(users.id)).limit(1)
-    if (first?.id !== user.id) throw new HTTPException(403, { message: 'only the first admin of the app sees its changes' })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const [first] = await db.select({ orgId: (users as any).orgId }).from(users).orderBy(asc(users.id)).limit(1)
+    if (first?.orgId == null || first.orgId !== (user as { orgId: unknown }).orgId) throw new HTTPException(403, { message: 'only the first admin of the app sees its changes' })
   }
   await next()
 })

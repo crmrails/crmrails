@@ -331,5 +331,9 @@ export default {
   'you cannot change your own role': 'свою роль поменять нельзя',
   'person': 'сотрудник',
   'person not found': 'Сотрудник не найден',
+  'Invited {name} as {role}': 'Отправлено приглашение: {name}, роль: {role}',
+  'Removed {name} from the team': 'Из команды удалён сотрудник {name}',
+  'only an admin changes roles': 'роли меняет только администратор',
+  'only an admin removes people': 'удалять сотрудников может только администратор',
   // crmrails:locales
 } satisfies Record<string, string>

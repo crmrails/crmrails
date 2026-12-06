@@ -7,13 +7,20 @@
 /** Settings whose values never go into the log. */
 const SECRET_KEYS = /KEY|TOKEN|SECRET|PASSWORD|PASS|DATABASE_URL|DSN/i
 
-/** The message without people's data and secrets: e-mails, phone and card numbers, tokens, passwords in URLs. */
+/**
+ * The message without people's data and secrets: e-mails, phone and card numbers, tokens, passwords in URLs, the value
+ * after password=, token=, secret=, key= (also quoted, and "name": "value"), the values of a Key (columns)=(values) detail.
+ */
 export function cleanMessage(text: string): string {
   // drizzle: 'Failed query: <sql>\nparams: <values>' keeps the query's shape only.
   const failed = /^Failed query: ([\s\S]*?)\nparams: [\s\S]*$/.exec(text)
   let out = failed ? `Failed query: ${sqlShape(failed[1])}` : text
   for (const [k, v] of Object.entries(process.env)) if (v && v.length >= 6 && SECRET_KEYS.test(k)) out = out.split(v).join('<secret>')
   return out
+    // drizzle / Postgres: 'Key (name, address)=(Acme, 1 Main St) already exists': the columns stay, the values go.
+    .replace(/\bKey \(([^()]*)\)=\((?:[^()]|\([^()]*\))*\)/g, 'Key ($1)=(<value>)')
+    // password=…, token: …, "secret":"…", api_key='…': the value after such a name, of any length, quoted or not.
+    .replace(/\b([\w-]*(?:password|passwd|pwd|token|secret|key))(["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&)}\]]+)/gi, '$1$2<secret>')
     .replace(/:\/\/[^/\s:@]+:[^@\s/]+@/g, '://<secret>@')
     .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<email>')
     .replace(/\b(bearer|basic|token)\s+[\w.~+/=-]+/gi, '$1 <secret>')

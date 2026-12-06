@@ -72,6 +72,18 @@
 - Untouched `deploy/backup.ts`, `deploy/restore.ts` and `deploy/start.ts` of older apps are replaced by `upgrade` and `ship`.
 - Smoke: a copied database's session rows sign nobody in, check catches sessions stored as the cookie, upgrade hashes them (also in an app made by 0.9.2, with its Telegram outbox and the kind `problems`); backups are mode 600 and named by time; single-quoted `BACKUP_S3_*` values reach the fake bucket, a broken endpoint gives a warning with the real error; `ship status` lists the bucket; a restore of another version is refused and `--force` puts it back; an admin routes problems to Telegram and a manager cannot; the outbox keeps the fake Telegram's message id.
 
+### Review before release
+
+- `crmrails changes --since <git ref>` reads only commits in the history of the current one (HEAD), whose code is already the app's own; another branch or commit is refused in plain words and nothing of it runs. `--trust-ref` reads it anyway, unpacked into an empty temporary folder that is also where it runs. The help and `crmrails help changes` say what reading a commit does (its `app/rights.ts` and schema run as code, without the values of `.env` or of the environment).
+- Activity lines keep an amount or an e-mail in a part only some readers see (`onlyFor` in `app/api/_events.ts`); `GET /api/activity` shows each reader the words their own role allows (`forReader`), whoever did it: payments, refunds and invoice prices without the amount for a role that does not see it, invitations and removals without the e-mail for anyone but those who see the team. Invitations are logged as `invite`, not `user`. `upgrade` changes `app/api/activity.ts` where it is as crmrails wrote it.
+- A payment webhook that fails the check stays a warning however often it comes, unless addresses the provider's verified webhooks came from start failing (3 in an hour), or the provider has no secret in `.env`; the owner's daily message is never spent on the others.
+- `crmrails undo` of an import compares with the data as the import left it and refuses, saying what would be lost, when rows were added or changed after it (`--force` as before).
+- The Activity log prints a failed write through `logError` (cleaned); `upgrade` changes it where it is as crmrails wrote it. Cleaned messages also hide the value after `password=`, `token=`, `secret=`, `key=` (of any length, quoted or not, also `"name": "value"`) and the values of a `Key (columns)=(values)` detail, keeping the column names.
+- Changing a person's role and removing a person check, in the same transaction, that the one doing it is still an admin: two admins demoting or removing each other at once leave one (in an app with organizations, in that organization).
+- With organizations, the Changes page answers an admin of the app's first organization (the one of its first user), not whichever admin has the lowest id.
+- Texts in all six languages (4 new in each catalog).
+- Smoke: `changes --since` another branch refuses and runs none of its code, a commit of HEAD still works, `--trust-ref` runs it from another folder; a role that reads all of Activity but hides amounts and prices sees the admin's lines without them or e-mails; 20 unsigned webhooks from one address before any verified one leave warnings only and no message; the undo of an import refuses after a row changed; the console-cleaning case covers the Activity log, short and quoted secrets and key details; two admins demoting each other at once, also in an organization, where the Changes page then goes to the first organization's other admin.
+
 ## 0.9.2 — 2026-12-05
 
 Fixes from the security review of 0.9.1. Upgrade with `bun add -d crmrails@latest` and `bunx crmrails upgrade`.
