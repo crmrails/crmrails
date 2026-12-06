@@ -187,6 +187,8 @@ Visitors' addresses (rate limits of sign-in and public forms): the `Dockerfile` 
 docker run -d --name clinic -p 127.0.0.1:3000:3000 -e TRUST_PROXY=172.16.0.0/12 -v clinic-data:/data --env-file .env.production --restart unless-stopped clinic
 ```
 
+nginx must write the header itself (`proxy_set_header X-Forwarded-For $remote_addr;`), or the visitor's own header passes through; Caddy does this by default. Other containers on the same bridge are in that range too: with neighbours you do not control, trust the gateway alone (`TRUST_PROXY=172.17.0.1`, or your network's gateway). A container published straight on a public port keeps `TRUST_PROXY` unset, whatever the Problems page suggests.
+
 Keep one instance (each would have its own database and run the jobs again). Those hosts redeploy by themselves, so `ship`'s rollback does not apply there: run `crmrails check` before you push, and use the host's own rollback. The daily backup runs inside the app (and goes to the bucket when one is set up); `DAILY_BACKUP=off` turns it off.
 
 ## What crmrails does not manage

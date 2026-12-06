@@ -85,7 +85,10 @@ The app's `Dockerfile` runs anywhere: one instance, a persistent volume mounted 
     docker run -d --name acme -p 127.0.0.1:3000:3000 -e TRUST_PROXY=172.16.0.0/12 -v acme-data:/data --env-file .env.production --restart unless-stopped acme
 
 The proxy reaches the container through Docker's gateway (172.17.0.1, in 172.16.0.0/12); `-p 127.0.0.1:` keeps
-everyone else out, so only it is trusted. Straight on a public port, with no proxy, leave `TRUST_PROXY` unset:
+everyone else out, so only it is trusted. nginx must write the header itself (`proxy_set_header X-Forwarded-For
+$remote_addr;`), or the visitor's own header passes through; Caddy does this by default. Other containers on the
+same bridge are in that range too: with neighbours you do not control, trust the gateway alone (`TRUST_PROXY=172.17.0.1`,
+or your network's gateway). Straight on a public port, with no proxy, leave `TRUST_PROXY` unset:
 
     docker run -d --name acme -p 3000:3000 -v acme-data:/data --env-file .env.production --restart unless-stopped acme
 
