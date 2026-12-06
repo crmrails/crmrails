@@ -622,7 +622,9 @@ export async function addInvoices(argv, { root = findRoot() } = {}) {
     for (const [table, x] of fromRows) if (addAccountTableRight(root, accountsKind, table, `{ rows: '${x.link}', can: LOOK }`)) out.push(`  rights ACCOUNT_RIGHTS.${accountsKind}.${table}: ${accountsKind} accounts see the ${words(table)} of their own ${N.cWord} (named on their invoices)`)
   }
   // Rows that take their owner from a customer move with it to a new owner (bulk hand-over, --assign).
-  const moved = addFollowerMoves(root, { adds: ['invoices', 'invoiceLines'] }).map((m) => m.file)
+  const follow = addFollowerMoves(root, { adds: ['invoices', 'invoiceLines'] })
+  const moved = follow.map((m) => m.file)
+  for (const h of follow.byHand) out.push(`  by hand: ${h}`)
 
   const todo = addTexts(root, { known: { ...PAYMENTS_RU, ...INVOICES_RU }, names: [N.cTitle, ...(source?.texts ?? []), ...(source ? [source.title] : []), ...(monthly?.texts ?? [])] })
 
