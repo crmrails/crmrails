@@ -75,4 +75,4 @@ Each row was produced on a real app on {{released}} (the outputs are on [Trouble
 
 - `bun run dev` is for the person to look at the app.
 - `bunx crmrails ship init …` and `bunx crmrails ship`: [Deploy](https://crmrails.com/docs/deploy).
-- Next change: same loop. Every generator snapshots first; `bunx crmrails undo` takes it back.
+- Next change: same loop. Every generator snapshots first; after each change the agent shows the person what `bunx crmrails changes` says ({{since: 0.10.0}}): who may now see or change what, money, messages, public pages, deleted data, in the app's language, the risky lines marked `!`. Admins see the same list on the app's Changes page; `bunx crmrails undo` takes the change back, code and data together, and refuses when data entered since would be lost ([`crmrails help changes`](https://crmrails.com/docs/recipes/changes)).

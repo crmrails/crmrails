@@ -4,6 +4,7 @@ import { t } from '../i18n'
 import { Home } from './pages/Home'
 import { Team } from './pages/Team'
 import { Account } from './pages/Account'
+import { Changes } from './pages/Changes'
 import { AcceptInvite, ForgotPassword, ResetPassword } from './pages/Password'
 import { VerifyEmail } from './pages/VerifyEmail'
 // crmrails:page-imports
@@ -13,6 +14,8 @@ export const pages: Page[] = [
   // crmrails:pages
   // crmrails:pages-end
   { path: '/team', title: t('Team'), component: Team, role: 'admin' },
+  // Not in the menu: organization admins never open it; the app's first admin, on this computer, opens /#/changes.
+  { path: '/changes', title: t('Changes'), component: Changes, role: 'admin', icon: 'history', hidden: true },
   { path: '/account', title: t('My account'), component: Account, hidden: true },
   // Sign-in pages for people who are not signed in: links from e-mails land here.
   { path: '/forgot', title: t('Forgot password'), component: ForgotPassword, public: true },
