@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.10.0 — unreleased
+## 0.10.0 — 2026-12-06
+
+Trust for a person who does not program: errors visible in production, what each change did in plain words with undo, a first look built for non-programmers, and the first runs against real services. Upgrade with `bun add -d crmrails@latest` and `bunx crmrails upgrade`.
+
+Known limits: the first run of the non-programmer journey (backlog item 53) on this version found places where generated code and `check` fall short; known leaks found by internal testing will be fixed in the next versions.
+
 
 ### What changed, in plain words, and undo (backlog item 51; the first part of item 31)
 

@@ -47,7 +47,7 @@ Since 0.8 who may do what is one file per app, `app/rights.ts`: for each role an
 
 `check` then calls every staff route as a person of each role (managers included) and holds the answers to that table:
 
-- every planted row's text has a tag of its own (`crmrails-canary-deals.title-t12`), so a marker anywhere in an answer names the row and the column, and the table says whether the person may see it; PDFs are inflated, ZIP and `.xlsx` files unpacked before the search; hidden number columns get numbers of their own, and (0.10.0, not released yet) a GET answer that moves when a hidden column of the role's own rows changes is a sum of it;
+- every planted row's text has a tag of its own (`crmrails-canary-deals.title-t12`), so a marker anywhere in an answer names the row and the column, and the table says whether the person may see it; PDFs are inflated, ZIP and `.xlsx` files unpacked before the search; hidden number columns get numbers of their own, and (0.10.0) a GET answer that moves when a hidden column of the role's own rows changes is a sum of it;
 - every staff GET route without an id is compared before and after manager A adds rows the person may not see: a count that moves is a leak;
 - a route that sets `ownerId` (a handover, a transfer, a bulk owner change) must move the rows that belong to the moved ones, found in the code and by running it on planted rows; `OWNER_STAYS` lists tables that stay;
 - totals with `--min`/`--max` are tried with deletes and edits of their rows by every route that takes an id;
@@ -112,7 +112,7 @@ A page that scrolls sideways, a console error or a failed request fails `try`. E
 
 ## What a change did: `changes` and `status`
 
-{{readme: `crmrails changes` / `crmrails status`: what a change did, in plain words (0.10, not released yet)}}
+{{readme: `crmrails changes` / `crmrails status`: what a change did, in plain words (0.10)}}
 
 ## The rules in full
 
