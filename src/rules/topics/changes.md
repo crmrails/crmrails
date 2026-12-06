@@ -8,7 +8,7 @@ The person you work for rarely reads code. After every change, show them what `b
     bunx crmrails changes --since main       # since a git commit, branch or tag in the history of HEAD (runs its app/rights.ts and schema)
     bunx crmrails changes --lang ru --json   # another language; items as JSON: group, risk, code, text
 
-Reading a git commit runs its `app/rights.ts` and `app/db/schema.ts`, with your file access (only the values of `.env` and the environment are kept from them). So a commit outside the history of HEAD (another branch, someone else's) is refused; read those two files first, and only if you trust them add `--trust-ref` (it then runs in an empty temporary folder).
+Reading a git commit runs its `app/rights.ts` and `app/db/schema.ts`, with your file access (only the values of `.env` and the environment are kept from them). So a commit outside the history of HEAD (another branch, someone else's) is refused; read those two files first, and only if you trust them add `--trust-ref`: it runs that commit's code with your file access (from an empty temporary folder, without `.env`).
 
 It compares two models of the app (`crmrails status --json`) and says, in the app's language (en, ru, es, de, pt, fr), most important first:
 - who may now see or change what: a role or an outside account that now sees a table, a field (`hide` dropped, or a new field of a table it reads), more rows, or may add, change, delete, download or hand over rows; visitors who now see a table; new roles and kinds of accounts;

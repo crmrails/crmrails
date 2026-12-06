@@ -906,7 +906,7 @@ function commentRoutes(e) {
   R.push(`      .where(eq(${C}.${K}, id))`)
   R.push(`    // Every change to the ${words(e.singular)}, by anyone (the activity log page shows a manager only their own actions).`)
   R.push(`    const changes = await db`)
-  R.push(`      .select({ id: activities.id, at: activities.createdAt, action: activities.action, summary: activities.summary, who: users.name })`)
+  R.push(`      .select({ id: activities.id, at: activities.createdAt, action: activities.action, summary: activities.summary, by: activities.userId, who: users.name })`)
   R.push(`      .from(activities)`)
   R.push(`      .leftJoin(users, eq(users.id, activities.userId))`)
   R.push(`      .where(and(eq(activities.entity, '${e.singular}'), eq(activities.entityId, id)))`)
@@ -914,7 +914,8 @@ function commentRoutes(e) {
   R.push(`      .limit(200)`)
   R.push(`    const items = [`)
   R.push(`      ...comments.map((n) => ({ key: \`c\${n.id}\`, kind: 'comment' as const, commentId: n.id as number | null, at: n.at, who: n.who, text: n.body, removable: n.by === user.id || user.role === 'admin' })),`)
-  R.push(`      ...changes.map((a) => ({ key: \`a\${a.id}\`, kind: a.action, commentId: null, at: a.at, who: a.who, text: a.summary, removable: false })),`)
+  R.push(`      // Parts of a line only some readers may see (an amount, an e-mail: onlyFor in ./_events), as this reader's rights allow.`)
+  R.push(`      ...changes.map((a) => ({ key: \`a\${a.id}\`, kind: a.action, commentId: null, at: a.at, who: a.who, text: forReader(user, a.summary, a.by), removable: false })),`)
   R.push(`    ].sort((x, y) => y.at.getTime() - x.at.getTime())`)
   R.push(`    return c.json({ items })`)
   R.push(`  })`)
@@ -944,6 +945,7 @@ function commentRoutes(e) {
     ['./_validate', ['body']],
     ['../db/schema', [C, 'activities', 'users']],
     ['./_owned', ['notFound']],
+    ['./_events', ['forReader']],
   ]
   return { routes: R, consts, imports }
 }

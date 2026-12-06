@@ -359,7 +359,7 @@ export function gitModel(root, ref, { trust = false } = {}) {
   const ancestor = run('git', ['-C', root, 'merge-base', '--is-ancestor', commit, 'HEAD']).status === 0
   if (!ancestor && !trust) {
     throw new Error(
-      `"${ref}" is not in the history of the current commit (HEAD), so its code is not this app's yet. Reading it would run its app/rights.ts and app/db/schema.ts on this computer, and code from a branch or a commit someone else wrote can read any file here, .env included. Nothing was run. Compare with a commit of this branch, or check out ${ref} and run crmrails changes there; if you have read its app/rights.ts and app/db/schema.ts and trust them, add --trust-ref.`,
+      `"${ref}" is not in the history of the current commit (HEAD), so its code is not this app's yet. Reading it would run its app/rights.ts and app/db/schema.ts on this computer, and code from a branch or a commit someone else wrote can read any file here, .env included. Nothing was run. Compare with a commit of this branch, or check out ${ref} and run crmrails changes there; if you have read its app/rights.ts and app/db/schema.ts and trust them, add --trust-ref, which runs that commit's code with your file access.`,
     )
   }
   const base = ancestor ? join(root, '.crmrails', 'tmp') : mkdtempSync(join(tmpdir(), 'crmrails-ref-'))

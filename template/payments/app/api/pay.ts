@@ -3,41 +3,68 @@
 // its provider verified it (verifyWebhook in app/api/_payments.ts); applyWebhook counts each event once.
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
+import { desc, eq } from 'drizzle-orm'
+import { db } from '../db/client'
+import { paymentEvents } from '../db/schema'
 import { clientIp, rateLimit } from './_guard'
 import { recordError } from './_errors'
 import { logError } from './_clean'
 import { activeProvider, manual, providers } from './_payments'
 import { applyWebhook, paymentByLink, publicCharge, returnUrl, startPayment } from './_billing'
 
-// A webhook that fails the check. Anyone can post to this address, so a refused one is noise: a warning in the error log,
-// never a message to the owner, however many come. The owner hears (one problem, cause 'signature') only when the check
-// stops passing for the provider the app uses: 3 refused in an hour from addresses that delivered a verified webhook of
-// it before (the secret changed at the provider), or at once when the provider cannot check at all (no secret in .env).
+// A webhook that fails the check. Anyone can post to this address, so a refused one is a warning in the error log. The
+// owner hears (one problem, cause 'signature') only when the check stops passing for the provider the app uses:
+//  - at once when the provider cannot check at all (no secret in .env);
+//  - 3 refused in an hour from addresses that delivered a verified webhook of it before (the secret changed there);
+//  - 5 refused in an hour, from any address, when not one webhook of it was verified in that hour. A wrong secret refuses
+//    every webhook, also after a restart (when no address is known yet); the time of the last verified one is kept in
+//    payment_events, so posts from strangers stay warnings while the provider's webhooks keep passing.
 const HOUR = 3600_000
 const refusedAt = new Map<string, number[]>()
+const knownRefusedAt = new Map<string, number[]>()
 /** Provider → the addresses its verified webhooks came from (the last 50). */
 const verifiedFrom = new Map<string, string[]>()
-function refused(name: string, failure: unknown, ip: string) {
+/** Provider → when a webhook of it last passed in this process (ignored events too, which payment_events does not keep). */
+const verifiedAt = new Map<string, number>()
+/** Whether a webhook of this provider passed since `since`: in this process, or as the newest row of payment_events. */
+async function verifiedSince(name: string, since: number) {
+  if ((verifiedAt.get(name) ?? 0) >= since) return true
+  try {
+    const [last] = await db.select({ at: paymentEvents.createdAt }).from(paymentEvents).where(eq(paymentEvents.provider, name)).orderBy(desc(paymentEvents.id)).limit(1)
+    return !!last && last.at.getTime() >= since
+  } catch {
+    return false
+  }
+}
+async function refused(name: string, failure: unknown, ip: string) {
   // Manual payments have no webhooks: nothing could be verified, so there is nothing to record.
   if (providers[name] === manual) return
   const now = Date.now()
-  const known = verifiedFrom.get(name)?.includes(ip) ?? false
-  const recent = (refusedAt.get(name) ?? []).filter((at) => now - at < HOUR)
-  if (known) recent.push(now)
-  refusedAt.set(name, recent.slice(-20))
+  const within = (list: Map<string, number[]>, add: boolean) => {
+    const recent = (list.get(name) ?? []).filter((at) => now - at < HOUR)
+    if (add) recent.push(now)
+    list.set(name, recent.slice(-20))
+    return recent.length
+  }
+  const known = within(knownRefusedAt, verifiedFrom.get(name)?.includes(ip) ?? false)
+  const fromAnyone = within(refusedAt, true)
   let inUse = verifiedFrom.has(name)
   try {
     inUse ||= activeProvider().name === name
   } catch {}
   const noSecret = failure !== null && /not set/.test(String((failure as Error)?.message))
-  const alarm = inUse && (noSecret || recent.length >= 3)
-  if (alarm) refusedAt.delete(name)
+  const alarm = inUse && (noSecret || known >= 3 || (fromAnyone >= 5 && !(await verifiedSince(name, now - HOUR))))
+  if (alarm) {
+    knownRefusedAt.delete(name)
+    refusedAt.delete(name)
+  }
   const message = failure ? undefined : alarm ? 'webhooks not verified, again and again' : 'a webhook not verified'
   void recordError({ kind: 'payment', place: name, error: failure ?? undefined, message, level: alarm ? 'error' : 'warning', cause: alarm ? 'signature' : 'signature-once', status: 400 })
 }
 function passed(name: string, ip: string) {
   const from = (verifiedFrom.get(name) ?? []).filter((a) => a !== ip)
   verifiedFrom.set(name, [...from, ip].slice(-50))
+  verifiedAt.set(name, Date.now())
 }
 
 export const payRoutes = new Hono()
@@ -65,7 +92,7 @@ export const payRoutes = new Hono()
     }
     if (!result) {
       // A wrong webhook secret leaves every payment unpaid: the error log, and the owner when it keeps failing (refused above).
-      refused(name, failure, clientIp(c))
+      await refused(name, failure, clientIp(c))
       throw new HTTPException(400, { message: 'webhook not verified' })
     }
     passed(name, clientIp(c))

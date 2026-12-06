@@ -22,6 +22,7 @@ export const activityRoutes = new Hono<Env>()
         entityId: activities.entityId,
         action: activities.action,
         summary: activities.summary,
+        by: activities.userId,
         createdAt: activities.createdAt,
         userName: users.name,
       })
@@ -36,5 +37,5 @@ export const activityRoutes = new Hono<Env>()
       )
       .orderBy(desc(activities.id))
       .limit(200)
-    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))
+    return c.json(rows.map(({ by, ...r }) => ({ ...r, summary: forReader(c.get('user'), r.summary, by) })))
   })

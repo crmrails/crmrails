@@ -30,7 +30,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureCleanLogs, ensureDates, ensureDeployFiles, ensureErrorLog, ensureFirstLook, ensureHashedSessions, ensureI18n, ensureInspector, ensureNotify, ensureNotifyKinds, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureCleanLogs, ensureDates, ensureDeployFiles, ensureErrorLog, ensureFirstLook, ensureHashedSessions, ensureI18n, ensureInspector, ensureNotify, ensureNotifyKinds, ensureReviewFixes, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -157,8 +157,9 @@ Usage:
                                      snapshot), in plain words for the person: who may now see or change what, money,
                                      messages, public pages, deleted data (crmrails help changes);
                                      --since a git commit runs that version's app/rights.ts and schema as code, with
-                                     this user's file access: only commits in the history of HEAD; another branch's
-                                     only with --trust-ref, from an empty temporary folder
+                                     this user's file access: only commits in the history of HEAD; --trust-ref reads
+                                     another branch's too: it runs that commit's code with your file access (from an
+                                     empty temporary folder, without .env), so only for code you have read
   crmrails status [--json]           the app as crmrails knows it: tables, rights, public pages, jobs, payments,
                                      settings with keys (names only), deploy targets
   crmrails ship fly [--app name] [--region ams] [--domain d] [--memory 512mb]
@@ -371,6 +372,13 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of hashed.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.10: the review before release: clientIp takes the proxy's address; the history of a record shows lines per reader.
+  const review = ensureReviewFixes(root)
+  if (review.changed.length) {
+    console.log(`Changed: fixes of crmrails ${VERSION}: ${review.changed.join('; ')}`)
+    rights.other = true
+  }
+  for (const h of review.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   // 0.10: an admin routes the problems of the app to Telegram or SMS; the outbox keeps the service's id of a message.
   const kinds = ensureNotifyKinds(root)
   if (kinds.changed.length) {
