@@ -32,9 +32,6 @@ export const ACCOUNT_RIGHTS: Record<string, { record: string; rights: Rights }> 
   // crmrails:account-rights
 }
 
-/** Routers only admins open (app/api/<name>.ts, and its page): check calls each route as every other role, account and visitor. */
-export const ADMIN_ONLY: string[] = ['changes']
-
 /** Tables whose rows keep their owner when a row they link to is handed to another person (ask the user first). */
 export const OWNER_STAYS: string[] = [
   // crmrails:owner-stays
@@ -44,6 +41,12 @@ export const OWNER_STAYS: string[] = [
 export const GLOBAL_UNIQUE: string[] = [
   // crmrails:global-unique
 ]
+
+/**
+ * Only admins: routers (app/api/<name>.ts and its page; 'changes': the Changes page and its Undo) and tables, whatever RIGHTS
+ * gives another role ('appErrors': the error log, the Problems page). check calls them as every other role, account and visitor.
+ */
+export const ADMIN_ONLY: string[] = ['changes', 'appErrors']
 
 /** Whether a staff page opens for this role: admins and managers see every page, other roles Home and the tables they may read. */
 export function pageOpens(role: Role, path: string) {

@@ -4,10 +4,21 @@ import index from './app/ui/index.html'
 import { api } from './app/api'
 import { runMigrations } from './app/db/client'
 import { retryFailedMail } from './app/api/_mail'
+import { recordError, watchErrors } from './app/api/_errors'
+import { logError } from './app/api/_clean'
 import { saveSelection } from './app/dev/selection'
 // crmrails:server-imports
 
-await runMigrations()
+try {
+  await runMigrations()
+} catch (e) {
+  // A migration that fails stops the start (ship rolls the release back); the error log keeps why.
+  await recordError({ kind: 'start', place: 'migrations', error: e })
+  logError('[start] the migrations failed:', e)
+  process.exit(1)
+}
+// The error log (app/api/_errors.ts): slow queries, crashes, the message to the owner about new problems.
+watchErrors()
 void retryFailedMail()
 // crmrails:server-start
 

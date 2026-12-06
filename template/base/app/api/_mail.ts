@@ -4,11 +4,14 @@
 //   - NODE_ENV=test, or MAIL_PROVIDER not set: status 'logged', nothing leaves the machine (one console line in dev).
 //   - MAIL_PROVIDER=resend (RESEND_API_KEY) or postmark (POSTMARK_TOKEN), from MAIL_FROM: delivered with fetch
 //     after the response is sent; status becomes 'sent' or 'failed'.
-// A failed message is retried at most 5 times: at server start and on the next sendMail once it is older than 60 s.
+// A failed message is retried at most 5 times: at server start and on the next sendMail once it is older than 60 s. One
+// that failed its last try goes to the error log (app/api/_errors.ts: the owner hears of it, crmrails logs shows it).
+// RESEND_API_URL / POSTMARK_API_URL point at another address of the same API (a test server); unset: the provider's own.
 // No queue service and no SDK: one fetch per message.
 import { and, eq, lt } from 'drizzle-orm'
 import { db } from '../db/client'
 import { mailOutbox } from '../db/schema'
+import { deliveryCause, recordError } from './_errors'
 
 export type Mail = { to: string; subject: string; text: string; html?: string; replyTo?: string; headers?: Record<string, string> }
 type Row = typeof mailOutbox.$inferSelect
@@ -23,7 +26,7 @@ type Provider = (row: Row, from: string) => Promise<void>
 
 const providers: Record<string, Provider> = {
   resend: async (row, from) => {
-    const res = await mailer.fetch('https://api.resend.com/emails', {
+    const res = await mailer.fetch(`${process.env.RESEND_API_URL ?? 'https://api.resend.com'}/emails`, {
       method: 'POST',
       headers: { authorization: `Bearer ${process.env.RESEND_API_KEY ?? ''}`, 'content-type': 'application/json' },
       body: JSON.stringify({ from, to: row.to, subject: row.subject, text: row.text, html: row.html ?? undefined, reply_to: row.replyTo ?? undefined, headers: row.headers ?? undefined }),
@@ -31,7 +34,7 @@ const providers: Record<string, Provider> = {
     if (!res.ok) throw new Error(`resend answered ${res.status}: ${(await res.text()).slice(0, 200)}`)
   },
   postmark: async (row, from) => {
-    const res = await mailer.fetch('https://api.postmarkapp.com/email', {
+    const res = await mailer.fetch(`${process.env.POSTMARK_API_URL ?? 'https://api.postmarkapp.com'}/email`, {
       method: 'POST',
       headers: { 'x-postmark-server-token': process.env.POSTMARK_TOKEN ?? '', accept: 'application/json', 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -63,10 +66,9 @@ async function deliver(id: number) {
     await provider(row, process.env.MAIL_FROM ?? 'no-reply@localhost')
     await db.update(mailOutbox).set({ status: 'sent', attempts, error: null, sentAt: new Date() }).where(eq(mailOutbox.id, id))
   } catch (e) {
-    await db
-      .update(mailOutbox)
-      .set({ status: 'failed', attempts, error: String((e as Error)?.message ?? e).slice(0, 500) })
-      .where(eq(mailOutbox.id, id))
+    const error = String((e as Error)?.message ?? e).slice(0, 500)
+    await db.update(mailOutbox).set({ status: 'failed', attempts, error }).where(eq(mailOutbox.id, id))
+    if (attempts >= MAIL_MAX_ATTEMPTS) void recordError({ kind: 'mail', place: 'email', error: e, cause: deliveryCause(error), detail: { provider: process.env.MAIL_PROVIDER ?? '', attempts } })
   }
 }
 
@@ -78,7 +80,9 @@ export async function sendMail(mail: Mail): Promise<Row> {
     .values({ ...mail, status: provider ? 'queued' : 'logged' })
     .returning()
   if (!provider) {
-    if (process.env.NODE_ENV !== 'test') console.log(`[mail] not sent (MAIL_PROVIDER is not set): to ${mail.to} — ${mail.subject}`)
+    // In production the console is the platform's log: the message's number only, never its address or subject.
+    if (process.env.NODE_ENV === 'production') console.log(`[mail] message ${row.id} not sent: MAIL_PROVIDER is not set`)
+    else if (process.env.NODE_ENV !== 'test') console.log(`[mail] not sent (MAIL_PROVIDER is not set): to ${mail.to} — ${mail.subject}`)
     return row
   }
   void deliver(row.id)

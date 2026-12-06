@@ -3,7 +3,8 @@
 //
 // Once only: a job run is claimed by a row of job_runs (job, moment) and a reminder by a row of reminders_sent (reminder,
 // row id, date) before the work, under unique indexes (app/db/jobs.ts). A second tick, a restart or a second app process
-// finds the row and skips. A run() that throws keeps its row with the error; that moment is not run again.
+// finds the row and skips. A run() that throws keeps its row with the error; that moment is not run again, and the error
+// goes to the error log (app/api/_errors.ts), as does a reminder that fails.
 // Missed moments: if the app was off, a job runs once for the latest moment it missed, not once for each.
 // Times are local to APP_TZ (app/api/_zone.ts); moments are stored as UTC.
 import { eq } from 'drizzle-orm'
@@ -11,6 +12,8 @@ import { db } from '../db/client'
 import { jobRuns, remindersSent } from '../db/schema'
 import type { Mail } from '../api/_mail'
 import { notify } from '../api/_notify'
+import { recordError } from '../api/_errors'
+import { logError } from '../api/_clean'
 import { shownDay } from '../i18n'
 import { addDays, localDate, localTime, weekday, zonedTime } from '../api/_zone'
 
@@ -107,7 +110,8 @@ export async function runJobs(list: Job[], now = new Date()): Promise<number> {
         .update(jobRuns)
         .set({ finishedAt: new Date(), error: String((e as Error)?.message ?? e).slice(0, 500) })
         .where(eq(jobRuns.id, claimed.id))
-      console.error(`[jobs] ${job.name} failed for ${slot.toISOString()}:`, e)
+      logError(`[jobs] ${job.name} failed for ${slot.toISOString()}:`, e)
+      void recordError({ kind: 'job', place: job.name, error: e, detail: { slot: slot.toISOString() } })
     }
   }
   return ran
@@ -120,16 +124,22 @@ export async function runJobs(list: Job[], now = new Date()): Promise<number> {
 export async function sendReminders(list: Reminder[], now = new Date()): Promise<number> {
   let sent = 0
   for (const reminder of list) {
-    for (const item of await reminder.due(now)) {
-      const mail = item.mail
-      if (!mail) continue
-      await db.transaction(async (tx) => {
-        const [claimed] = await tx.insert(remindersSent).values({ reminder: reminder.name, rowId: item.rowId, dueAt: item.dueAt, sentAt: now }).onConflictDoNothing().returning({ id: remindersSent.id })
-        if (!claimed) return
-        const row = await notify(mail.to, { kind: reminder.kind ?? 'reminder', ...mail })
-        if (row) await tx.update(remindersSent).set({ mailId: row.id }).where(eq(remindersSent.id, claimed.id))
-        sent++
-      })
+    try {
+      for (const item of await reminder.due(now)) {
+        const mail = item.mail
+        if (!mail) continue
+        await db.transaction(async (tx) => {
+          const [claimed] = await tx.insert(remindersSent).values({ reminder: reminder.name, rowId: item.rowId, dueAt: item.dueAt, sentAt: now }).onConflictDoNothing().returning({ id: remindersSent.id })
+          if (!claimed) return
+          const row = await notify(mail.to, { kind: reminder.kind ?? 'reminder', ...mail })
+          if (row) await tx.update(remindersSent).set({ mailId: row.id }).where(eq(remindersSent.id, claimed.id))
+          sent++
+        })
+      }
+    } catch (e) {
+      // One reminder that fails does not stop the others; it is tried again at the next tick.
+      logError(`[jobs] reminder ${reminder.name} failed:`, e)
+      void recordError({ kind: 'reminder', place: reminder.name, error: e })
     }
   }
   return sent

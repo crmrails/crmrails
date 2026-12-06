@@ -6,8 +6,10 @@
 // image folder and /data the volume folder. What it answers, as flyctl does (the subset ship uses):
 //   version | auth whoami | apps create | status --json | volumes list --json | volumes create | volumes snapshots create
 //   secrets import --stage | certs add | deploy (build or --image; waits for fly.toml's health check path, else fails)
-//   ssh console --command | ssh sftp get
-// FAKE_FLY_AUTH=0 answers whoami as signed out. `node fake-flyctl.mjs _stop` stops every machine. Every call is logged to
+//   ssh console --command | ssh sftp get | machine list --json | machine start <id>
+// FAKE_FLY_AUTH=0 answers whoami as signed out. FAKE_FLY_IMAGE_STOPPED=1: a deploy of an existing image (--image, as a
+// rollback does) answers 0 but leaves the machine stopped, as Fly does when the failed deploy before it still holds the
+// machine; `machine start` starts it. `node fake-flyctl.mjs _stop` stops every machine. Every call is logged to
 // FAKE_FLY_DIR/calls.log (arguments only; stdin is never logged).
 import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -104,6 +106,16 @@ function stopMachine(app) {
   if (alive(pid)) process.kill(-pid, 'SIGKILL')
 }
 
+/** Start the machine's process again with what its last deploy gave it (machine start). */
+function launch(name, app) {
+  const { command, env, dir } = app.machine.launch
+  const log = openSync(join(DIR, `${name}.log`), 'a')
+  const child = spawn(command[0], command.slice(1), { cwd: dir, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', log, log] })
+  child.unref()
+  app.machine.pid = child.pid
+  return child
+}
+
 const [cmd, sub] = argv
 if (cmd === '_stop') {
   const s = load()
@@ -132,6 +144,20 @@ if (cmd === 'status') {
   const { name, app } = appOf()
   const m = app.machine
   console.log(JSON.stringify({ ID: name, Name: name, Hostname: `127.0.0.1:${app.port}`, Machines: m ? [{ id: 'm1', state: alive(m.pid) ? 'started' : 'stopped', config: { image: m.image } }] : [] }))
+  process.exit(0)
+}
+if ((cmd === 'machine' || cmd === 'machines') && (sub === 'list' || sub === 'ls')) {
+  const { app } = appOf()
+  const m = app.machine
+  console.log(JSON.stringify(m ? [{ id: 'm1', state: alive(m.pid) ? 'started' : 'stopped', config: { image: m.image } }] : []))
+  process.exit(0)
+}
+if ((cmd === 'machine' || cmd === 'machines') && sub === 'start') {
+  const { s, name, app } = appOf()
+  if (!app.machine || argv[2] !== 'm1') die(`machine ${argv[2]} not found`)
+  if (!alive(app.machine.pid)) launch(name, app)
+  save(s)
+  console.log(`m1 has been started`)
   process.exit(0)
 }
 if (cmd === 'volumes' && sub === 'list') {
@@ -210,10 +236,14 @@ if (cmd === 'deploy') {
   for (const e of flags('--env')) env[e.split('=')[0]] = e.slice(e.indexOf('=') + 1)
   env.PORT = String(app.port)
   stopMachine(app)
-  const log = openSync(join(DIR, `${name}.log`), 'a')
-  const child = spawn(command[0], command.slice(1), { cwd: image, env, detached: true, stdio: ['ignore', log, log] })
-  child.unref()
-  app.machine = { pid: child.pid, image: ref, env: Object.fromEntries(Object.entries(env).filter(([k]) => !(k in process.env) || k === 'PORT')), dir: image }
+  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => process.env[k] !== v))
+  app.machine = { pid: null, image: ref, env: Object.fromEntries(Object.entries(env).filter(([k]) => !(k in process.env) || k === 'PORT')), dir: image, launch: { command, env: own, dir: image } }
+  if (flag('--image') && process.env.FAKE_FLY_IMAGE_STOPPED === '1') {
+    save(s)
+    console.log(`Visit your newly deployed app at https://${name}.fly.dev/`)
+    process.exit(0)
+  }
+  const child = launch(name, app)
   save(s)
   const path = conf['http_service.checks']?.[0]?.path ?? '/'
   const seconds = Number(process.env.FAKE_FLY_HEALTH_S ?? 30)

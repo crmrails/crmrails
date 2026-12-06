@@ -4,7 +4,7 @@
 //        node scripts/smoke.mjs --jobs [N]   (or SMOKE_JOBS=N): the sections in N worker processes, each with its own temp
 // folder, port range, Postgres cluster; N defaults to min(4, cpus - 2). Output: one block per section, then the same last
 // line as a sequential run. SMOKE_TIMES=1 prints each section's seconds to stderr (the table SECTION_SECONDS below).
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual|changes runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|problems|move|theme|rights|leaks|langs|visual|changes runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -12,6 +12,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
 import { availableParallelism, tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { crc32, deflateRawSync } from 'node:zlib'
@@ -23,9 +24,9 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'problems', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
 // Every section in the order a sequential run takes them.
-const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'problems', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
 // Set by --jobs for its worker processes: the comma-separated sections this worker runs (SMOKE_ONLY is applied by the coordinator).
 const WORKER = process.env.SMOKE_WORKER_SECTIONS
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (WORKER !== undefined ? WORKER.split(',').includes(section) : !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
@@ -68,6 +69,7 @@ const SECTION_SECONDS = {
   payments: [31, 61],
   invoices: [30, 90],
   notifications: [25, 47],
+  problems: [60, 100],
   move: [12, 9],
   theme: [13, 22],
   rights: [121, 378],
@@ -311,6 +313,7 @@ const SECTION_RUN = {
   payments: paymentsSection,
   invoices: invoicesSection,
   notifications: notificationsSection,
+  problems: problemsSection,
   move: moveSection,
   theme: themeSection,
   rights: rightsSection,
@@ -353,7 +356,7 @@ try {
 console.log(failures ? `\n${failures} failed` : '\nall passed')
 process.exit(failures ? 1 : 0)
 
-/** An app as crmrails before 0.10 made it: no Changes page (app/api/changes.ts, its page, mount, menu entry, ADMIN_ONLY). */
+/** An app as crmrails before 0.10 made it, but for the error log: no Changes page (app/api/changes.ts, its page, mount, menu entry, 'changes' in ADMIN_ONLY). */
 function dropChangesPage(dir) {
   rmSync(join(dir, 'app', 'api', 'changes.ts'))
   rmSync(join(dir, 'app', 'ui', 'pages', 'Changes.tsx'))
@@ -362,7 +365,7 @@ function dropChangesPage(dir) {
   edit(join(dir, 'app', 'ui', 'pages.ts'), "import { Changes } from './pages/Changes'\n", '')
   edit(join(dir, 'app', 'ui', 'pages.ts'), "  { path: '/changes', title: t('Changes'), component: Changes, role: 'admin', icon: 'history' },\n", '')
   const rights = join(dir, 'app', 'rights.ts')
-  writeFileSync(rights, readFileSync(rights, 'utf8').replace(/\/\*\* Routers only admins open[^\n]*\nexport const ADMIN_ONLY: string\[\] = \['changes'\]\n\n/, ''))
+  edit(rights, "export const ADMIN_ONLY: string[] = ['changes', 'appErrors']", "export const ADMIN_ONLY: string[] = ['appErrors']")
 }
 
 /** Replace `from` in a file; fails loudly when the generated code no longer has it, so a test never breaks nothing. */
@@ -379,12 +382,12 @@ async function mainSection() {
   ok(created.status === 0, 'create app')
   const tables = readdirSync(join(app, 'app', 'db')).sort().join()
   const pages = readdirSync(join(app, 'app', 'ui', 'pages')).sort().join()
-  ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Account.tsx,Changes.tsx,Home.tsx,Password.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages, only sign-in, the team and the changes (${tables}; ${pages})`)
+  ok(tables === 'auth.ts,client.ts,errors.ts,mail.ts,schema.ts' && pages === 'Account.tsx,Changes.tsx,Home.tsx,Password.tsx,Problems.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages, only sign-in, the team and the changes (${tables}; ${pages})`)
   const agents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm|orgId|help tenants/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain or organization rules`)
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
   const helpBad = spawnSync('node', [CLI, 'help', 'nope'], { encoding: 'utf8' })
-  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help check|database|deploy|import|lists|owners|public|rights|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
+  ok(helpRun.status === 0 && helpRun.stdout.includes('imports/<service>.json') && helpBad.status !== 0 && helpBad.stderr.includes('deploy') && agents.includes('crmrails help check|database|deploy|import|lists|owners|problems|public|rights|tests'), 'crmrails help <topic> prints a recipe; AGENTS.md points to the topics; an unknown topic lists them')
   // The Agent Skills (0.9): one in every app (src/rules/skill.md), one in the repository's Claude Code plugin.
   const skillPath = join(app, SKILL_REL)
   const skill = existsSync(skillPath) ? readFileSync(skillPath, 'utf8') : ''
@@ -415,7 +418,7 @@ async function mainSection() {
   const check = JSON.parse(raw)
   const checkSeconds = (Date.now() - t0) / 1000
   ok(check.ok && raw.trim().split('\n').length === 1, `fresh app passes check, one line of JSON ${check.ok ? '' : JSON.stringify(check.errors)}`)
-  ok(check.probe?.ran && check.probe.seeded.length === 0 && check.tests.files === 1 && check.tests.failed === 0 && check.tests.passed >= 8 && ['forgot', 'reset', 'invite', 'password', 'two-factor'].every((x) => check.probe.signin?.includes(x)), `check ran the route probe (sign-in misuse included) and the sign-in tests; nothing to seed (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
+  ok(check.probe?.ran && check.probe.seeded.length === 0 && check.tests.files === 2 && check.tests.failed === 0 && check.tests.passed >= 8 && ['forgot', 'reset', 'invite', 'password', 'two-factor'].every((x) => check.probe.signin?.includes(x)), `check ran the route probe (sign-in misuse included) and the sign-in tests; nothing to seed (${JSON.stringify({ probe: check.probe, tests: check.tests })})`)
   ok(checkSeconds < 20, `check on a fresh app takes under 20 s (${checkSeconds.toFixed(1)} s)`)
   const freshTry = cli('try')
   ok(freshTry.status === 0 && /^✓ team: /m.test(freshTry.stdout) && /^✓ pages: /m.test(freshTry.stdout) && freshTry.stdout.trim().endsWith('all passed') && !existsSync(join(app, 'data.db')), `try passes on a fresh app and leaves data.db alone (${(freshTry.stdout + freshTry.stderr).trim()})`)
@@ -1239,7 +1242,11 @@ async function flySection() {
     await live('POST', '/auth/setup', { email: 'boss@fly.test', password: 'secret123', name: 'Boss' })
     for (const name of ['One', 'Two', 'Three']) await live('POST', '/contacts', { name })
 
-    const r2 = sh(fcli({}, 'ship'))
+    // --memory: the default stays 512mb; given, it changes fly.toml's memory line; a size Fly has not is refused.
+    const badMemory = fcli({}, 'ship', 'fly', '--memory', '3gb')
+    const r2 = sh(fcli({}, 'ship', 'fly', '--memory', '1gb'))
+    const toml2 = readFileSync(join(fapp, 'fly.toml'), 'utf8')
+    ok(toml.includes('memory = "512mb"') && badMemory.status === 1 && /--memory: one of 256mb, 512mb, 1gb, 2gb/.test(badMemory.stderr + badMemory.stdout) && toml2.includes('memory = "1gb"') && !toml2.includes('512mb'), `ship fly --memory sets the machine's memory in fly.toml (default 512mb; 3gb is refused) (${(badMemory.stderr + badMemory.stdout).trim().slice(0, 200)})`)
     const vol = app.volumes[0].path
     ok(r2.ok && r2.previous === r1.release && r2.backup === `pre-${r2.release}.${ext}` && existsSync(join(vol, 'backups', `pre-${r2.release}.${ext}`)) && r2.volumeSnapshot && r2.offsite?.includes('copied to s3://smoke-backups/') && existsSync(join(store, 'smoke-backups', 'app', `pre-${r2.release}.${ext}`)), `a second ship backs up inside the machine (volume, snapshot, bucket) before the release (${JSON.stringify(r2).slice(0, 400)})`)
     ok((await health()).release === r2.release && (await live('GET', '/contacts')).body.total === 3, 'the new release runs with the data')
@@ -1269,6 +1276,11 @@ async function flySection() {
     const r4 = sh(fcli({}, 'ship'))
     writeFileSync(healthPath, healthOriginal)
     ok(r4.ok === false && r4.step === 'health' && r4.rolledBack === true && /migrations applied/.test(r4.error) && (await health()).release === r2.release, `a release Fly calls healthy but crmrails' check does not is rolled back too (${JSON.stringify(r4).slice(0, 300)})`)
+    // Fly can leave the machine stopped after the rollback's deploy (the failed deploy still held it): ship starts it.
+    writeFileSync(healthPath, healthOriginal.replace("console.log(JSON.stringify({ health, root:", "console.log(JSON.stringify({ health: health && { ...health, migrations: health.migrations - 1 }, root:"))
+    const r4b = sh(fcli({ FAKE_FLY_IMAGE_STOPPED: '1' }, 'ship'))
+    writeFileSync(healthPath, healthOriginal)
+    ok(r4b.ok === false && r4b.step === 'health' && r4b.rolledBack === true && r4b.warnings?.some((w) => w.includes('crmrails started it')) && calls().some((c) => c[0] === 'machine' && c[1] === 'start') && (await health()).release === r2.release, `a rollback whose deploy leaves the machine stopped starts it, waits, and reports the rollback as done (${JSON.stringify(r4b).slice(0, 500)})`)
 
     const status = sh(fcli({}, 'ship', 'status'))
     ok(status.ok && status.current === r2.release && status.previous === r1.release && status.running === true && status.health?.release === r2.release, `ship status on Fly (${JSON.stringify(status).slice(0, 300)})`)
@@ -1282,8 +1294,11 @@ async function flySection() {
     const rs = sh(fcli({}, 'ship', 'restore', `db-${day}.${ext}`))
     ok(rs.ok && rs.release === r2.release && rs.restored?.startsWith(`restore: the database from db-${day}.${ext}`) && contactNames((await live('GET', '/contacts')).body) === before, `ship restore on Fly brings the backup from the bucket back (${JSON.stringify(rs).slice(0, 300)})`)
 
-    const back = sh(fcli({}, 'ship', 'rollback'))
-    ok(back.ok && back.release === r1.release && back.from === r2.release && (await health()).release === r1.release && contactNames((await live('GET', '/contacts')).body) === before, `ship rollback on Fly: the previous image, the data kept (${JSON.stringify(back)})`)
+    const wentBack = new Date(Date.now() - 1000)
+    const back = sh(fcli({ FAKE_FLY_IMAGE_STOPPED: '1' }, 'ship', 'rollback'))
+    ok(back.ok && back.release === r1.release && back.from === r2.release && back.warnings?.some((w) => w.includes('crmrails started it')) && (await health()).release === r1.release && contactNames((await live('GET', '/contacts')).body) === before, `ship rollback on Fly: the previous image (started again when Fly leaves it stopped), the data kept (${JSON.stringify(back)})`)
+    const backStatus = sh(fcli({}, 'ship', 'status'))
+    ok(backStatus.current === r1.release && new Date(backStatus.problems?.since ?? 0) >= wentBack, `after ship rollback on Fly, status counts problems since the rollback, not since ${r1.release} (${JSON.stringify(backStatus.problems)})`)
 
     // The app crashed (its process is gone): a new deploy is not blocked; it goes on after a volume snapshot.
     process.kill(-fstate().apps['smoke-crm'].machine.pid, 'SIGKILL')
@@ -4709,7 +4724,7 @@ async function paymentsSection() {
   await new Promise((r) => stripeApi.listen(SP, '127.0.0.1', r))
   const PPORT = await freePort()
   const WHSEC = 'whsec_smoke_test'
-  await startServer({ PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}` }, { cwd: papp, port: PPORT })
+  await startServer({ PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}`, PROBLEMS_QUIET: 'off' }, { cwd: papp, port: PPORT })
   const hook = async (event, { secret = WHSEC, signature } = {}) => {
     const body = JSON.stringify(event)
     const t = Math.floor(Date.now() / 1000)
@@ -4797,8 +4812,25 @@ async function paymentsSection() {
     const linkSession = `cs_test_${sessions.length}`
     await visitor('GET', `/pay/link/${token}?status=paid&session_id=${linkSession}`)
     const event = completed(linkSession, invCharge.id, 25000)
+    // The error log: one refused webhook (anyone can post one) is a warning; the owner hears only when they repeat, once.
+    const payDb = join(papp, 'data.db')
+    const signatureRows = () => sqlite(payDb, "(db) => db.query(\"SELECT level, cause, count FROM errors WHERE kind = 'payment' ORDER BY id\").all()")
+    const signatureMail = () => sqlite(payDb, "(db) => db.query(\"SELECT subject FROM mail_outbox WHERE subject LIKE 'A problem in the app%' OR subject LIKE 'Problems in the app%'\").all()")
+    const settle = async (cond) => {
+      for (let i = 0; i < 30 && !cond(); i++) await new Promise((r) => setTimeout(r, 100))
+    }
     const forged = await hook(event, { secret: 'whsec_not_the_one' })
+    await settle(() => signatureRows().length > 0)
+    await new Promise((r) => setTimeout(r, 300))
+    const once = { rows: signatureRows(), mail: signatureMail() }
+    ok(forged === 400 && once.rows.length === 1 && once.rows[0].level === 'warning' && once.rows[0].cause === 'signature-once' && once.mail.length === 0, `one webhook with a wrong signature is a warning in the error log; the owner is not told (${JSON.stringify(once)})`)
     const unsigned = await hook(event, { signature: '' })
+    const flood = []
+    for (let i = 0; i < 5; i++) flood.push(await hook(event, { secret: 'whsec_not_the_one' }))
+    await settle(() => signatureMail().length > 0)
+    await new Promise((r) => setTimeout(r, 300))
+    const repeated = { rows: signatureRows(), mail: signatureMail() }
+    ok(flood.every((s) => s === 400) && repeated.rows.some((r) => r.level === 'error' && r.cause === 'signature') && repeated.mail.length === 1 && repeated.mail[0].subject.includes('signature does not match'), `refused webhooks that repeat for the provider in use are one error; the owner is told once (${JSON.stringify(repeated)})`)
     const cheap = await hook(completed(linkSession, invCharge.id, 100))
     ok(forged === 400 && unsigned === 400 && cheap === 200 && (await statusOf(invCharge.id)) === 'pending' && (await m('GET', `/payments/${invCharge.id}`)).body.problem?.includes('1 USD'), `the return address, a forged and an unsigned webhook change nothing; a genuine one with another amount leaves it unpaid with a note (${forged}, ${unsigned}, ${cheap})`)
     ok((await hook(event)) === 200 && (await visitor('GET', `/pay/link/${token}`)).body.status === 'paid' && (await m2('GET', `/payments/${invCharge.id}`)).status === 404 && !(await m2('GET', '/payments')).body.rows.length, 'the genuine webhook marks the invoice paid; the link shows it; manager B sees none of these payments')
@@ -5494,6 +5526,286 @@ async function notificationsSection() {
 }
 
 // ---- crmrails theme: the knobs, the accent family, contrast warnings, dark tokens; pages still build; an older app upgraded ----
+// ---- the error log (backlog item 29): a route that throws, a job that fails and a message out of tries each become one
+// problem with its count and plain words; the owner hears once; only admins read it; crmrails logs here, over ship's
+// channel to a server and to Fly; ship flags a release that records new problems and status counts them ----
+async function problemsSection() {
+  const P = scratchApp('problems')
+  const papp = P.dir
+  const read = (rel) => readFileSync(P.file(rel), 'utf8')
+  const json = (r) => {
+    try {
+      return lastJson(r.stdout)
+    } catch {
+      return { parseError: (r.stdout + r.stderr).slice(-800) }
+    }
+  }
+  const shipEnv = PG ? { ...process.env, PATH: `${PG_BIN}:${process.env.PATH}` } : process.env
+  const pcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: papp, encoding: 'utf8', env: shipEnv })
+  ok(P.created, 'create an app for the error log')
+  // A folder where the app has not run: logs says so in plain words and makes no database.
+  const fresh = pcli('logs')
+  const freshJson = json(pcli('logs', '--json'))
+  const madeDb = ['data.db', 'data.pglite'].filter((f) => existsSync(P.file(f)))
+  ok(fresh.status === 0 && fresh.stdout.includes('no problems recorded yet') && !/Failed query/.test(fresh.stdout + fresh.stderr) && freshJson.ok && freshJson.note?.startsWith('no problems recorded yet') && !madeDb.length, `crmrails logs in a fresh folder says no problems are recorded yet and creates no database (${(fresh.stdout + fresh.stderr).trim().slice(0, 300)} ${JSON.stringify(freshJson).slice(0, 200)} made: ${madeDb})`)
+  const agents = read('AGENTS.md')
+  const help = pcli('help', 'problems')
+  ok(
+    help.status === 0 && ['crmrails logs --json --since 1h', 'ADMIN_ONLY', 'PROBLEMS_QUIET', 'newProblems', 'SLOW_QUERY_MS'].every((x) => help.stdout.includes(x)) && agents.includes('|problems|') && agents.includes('`logs --target prod`') && Buffer.byteLength(agents) <= AGENTS_MAX_BYTES,
+    `crmrails help problems prints the recipe; AGENTS.md names logs and the topic in ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES})`,
+  )
+  // A route that throws when asked to (x-smoke-crash), with the e-mail of the body in its message; a job that fails
+  // whenever it runs in the server (its own test runs under NODE_ENV=test and stays green); a client account kind.
+  const made = [
+    P.run('add', 'entity', 'clients', 'name:text:required', 'email:email'),
+    P.run('add', 'entity', 'orders', 'title:text:required', 'client:ref:clients:required'),
+    P.run('add', 'accounts', 'client', '--record', 'clients', '--sees', 'orders'),
+    P.run('add', 'job', 'nightly', '--every', '15m'),
+  ]
+  ok(made.every((r) => r.status === 0), `an entity, client accounts and a job (${made.map((r) => r.stderr.trim()).join(' ')})`)
+  writeFileSync(
+    P.file('app/api/boom.ts'),
+    "// A route that fails on purpose, for the self-test of the error log.\nimport { Hono } from 'hono'\nimport { requireUser, type Env } from './_guard'\n\nexport const boomRoutes = new Hono<Env>().use('*', requireUser).post('/', async (c) => {\n  const body = (await c.req.json().catch(() => ({}))) as { email?: string; phone?: string }\n  if (c.req.header('x-smoke-crash')) throw new TypeError(`could not total the order of ${body.email} (${body.phone}) with ${process.env.QUOTE_API_KEY}`)\n  return c.json({ ok: true })\n})\n",
+  )
+  edit(P.file('app/api/index.ts'), '// crmrails:imports', "import { boomRoutes } from './boom'\n// crmrails:imports")
+  edit(P.file('app/api/index.ts'), '  // crmrails:routes', "  .route('/boom', boomRoutes)\n  // crmrails:routes")
+  const jobText = read('app/jobs/nightly.ts')
+  writeFileSync(
+    P.file('app/jobs/nightly.ts'),
+    jobText.replace(/startsAt: new Date\('[^']+'\)/, `startsAt: new Date('${new Date(Date.now() - 3600_000).toISOString()}')`).replace('  async run({ now, slot }) {\n', "  async run({ now, slot }) {\n    if (process.env.NODE_ENV !== 'test') throw new Error(`nightly sync of ann@example.com (+1 555 123 4567, ${process.env.QUOTE_API_KEY}) failed at ${slot.toISOString()}`)\n"),
+  )
+  const green = P.checkOf()
+  ok(green.ok && green.probe?.adminOnly?.includes('errors'), `check is green and keeps the error log to admins (${P.brief(green)} ${JSON.stringify(green.probe?.adminOnly)})`)
+
+  // Deliberately opened copies: the Problems API for any signed-in person, and the log in the client cabinet.
+  const problemsPath = P.file('app/api/problems.ts')
+  const stock = edit(problemsPath, ".use('*', requireRole('admin'))", ".use('*', requireUser)")
+  edit(problemsPath, 'import { requireRole, type Env }', 'import { requireUser, type Env }')
+  const openToStaff = P.checkOf()
+  writeFileSync(problemsPath, stock)
+  ok(openToStaff.errors.some((e) => e.check === 'rights' && e.file === 'app/api/problems.ts' && e.message.includes('to a manager') && e.message.includes('ADMIN_ONLY')), `Problems open to every signed-in person fails check (${P.brief(openToStaff)})`)
+  ok(openToStaff.errors.some((e) => e.check === 'rights' && e.file === 'app/api/problems.ts' && e.message.startsWith('POST /problems/:id/fixed changed a row of appErrors') && e.message.includes('called by a manager')), `marking a problem fixed behind requireUser instead of requireRole('admin') fails check (${P.brief(openToStaff)})`)
+  // With organizations: the admin of another organization may not mark this one's problem fixed (inScope in the where).
+  const O = scratchApp('problems-orgs', '--tenants')
+  const orgGreen = O.checkOf()
+  ok(O.created && orgGreen.ok && orgGreen.probe?.adminOnly?.includes('errors'), `the untouched Problems API of an app with organizations passes check (${O.brief(orgGreen)})`)
+  const orgPath = O.file('app/api/problems.ts')
+  const orgStock = edit(orgPath, ".where(and(eq(appErrors.id, id), inScope(c.get('user'))))", '.where(eq(appErrors.id, id))')
+  const unscoped = O.checkOf()
+  writeFileSync(orgPath, orgStock)
+  ok(unscoped.errors.some((e) => e.check === 'rights' && e.file === 'app/api/problems.ts' && e.message.startsWith('POST /problems/:id/fixed changed a row of appErrors') && e.message.includes('another organization')), `marking fixed without inScope (another organization's admin marks this one's problem) fails check (${O.brief(unscoped)})`)
+  writeFileSync(
+    P.file('app/api/client-errors.ts'),
+    "// crmrails:account client\n// A copy of the error log in the client cabinet, made to fail the check.\nimport { Hono } from 'hono'\nimport { db } from '../db/client'\nimport { appErrors } from '../db/schema'\nimport { requireAccount, type AccountEnv } from './_client'\n\nexport const clientErrorRoutes = new Hono<AccountEnv>().use('*', requireAccount).get('/', async (c) => c.json(await db.select().from(appErrors)))\n",
+  )
+  const indexText = edit(P.file('app/api/index.ts'), '// crmrails:imports', "import { clientErrorRoutes } from './client-errors'\n// crmrails:imports")
+  edit(P.file('app/api/index.ts'), '  // crmrails:routes', "  .route('/client-errors', clientErrorRoutes)\n  // crmrails:routes")
+  const openToClients = P.checkOf()
+  writeFileSync(P.file('app/api/index.ts'), indexText)
+  rmSync(P.file('app/api/client-errors.ts'))
+  ok(openToClients.errors.some((e) => e.check === 'rights' && e.file === 'app/api/client-errors.ts' && e.message.includes('client accounts')), `the error log in a client cabinet fails check (${P.brief(openToClients)})`)
+
+  // The real server: a mail provider that rejects the key (a fake Resend), quiet hours off.
+  const MPORT = await freePort()
+  const mailHits = []
+  const fakeMail = createHttpServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      mailHits.push(req.url)
+      res.writeHead(401, { 'content-type': 'application/json' })
+      res.end('{"statusCode":401,"message":"API key is invalid"}')
+    })
+  })
+  await new Promise((r) => fakeMail.listen(MPORT, '127.0.0.1', r))
+  const KEY = 're_smoke_wrong_key_7f3a9c'
+  // QUOTE_API_KEY: a secret setting whose value the route and the job put into their messages.
+  const QUOTE = 'plum-orchard-42'
+  const env = { MAIL_PROVIDER: 'resend', RESEND_API_KEY: KEY, RESEND_API_URL: `http://127.0.0.1:${MPORT}`, PROBLEMS_QUIET: 'off', APP_URL: 'https://crm.example.test', QUOTE_API_KEY: QUOTE }
+  // What the server prints: the platform's log (fly logs, journalctl).
+  let printed = ''
+  const listen = () => {
+    for (const s of [server.stdout, server.stderr]) s.on('data', (d) => (printed += d))
+  }
+  const PPORT = await freePort()
+  const dbFile = P.file('data.db')
+  const rows = () => sqlite(dbFile, "(db) => db.query('SELECT * FROM errors ORDER BY id').all()")
+  const toOwner = () => sqlite(dbFile, "(db) => db.query(\"SELECT * FROM mail_outbox WHERE subject LIKE 'A problem in the app%' OR subject LIKE 'Problems in the app%'\").all()")
+  const until = async (cond) => {
+    for (let i = 0; i < 50 && !(await cond()); i++) await new Promise((r) => setTimeout(r, 100))
+  }
+  const signIn = async (email, password) => {
+    const res = await fetchAgain(`http://localhost:${PPORT}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) })
+    return (res.headers.get('set-cookie') ?? '').split(';')[0]
+  }
+  const as = (cookie) => async (method, path, body, headers = {}) => {
+    const res = await fetchAgain(`http://localhost:${PPORT}/api${path}`, { method, headers: { 'content-type': 'application/json', cookie, ...headers }, body: body === undefined ? undefined : JSON.stringify(body) })
+    const text = await res.text()
+    let parsed = text
+    try {
+      parsed = JSON.parse(text)
+    } catch {}
+    return { status: res.status, body: parsed }
+  }
+  try {
+    await startServer(env, { cwd: papp, port: PPORT })
+    listen()
+    const boss = session(PPORT)
+    await boss('POST', '/auth/setup', { email: 'boss@problems.test', password: 'secret123', name: 'Boss' })
+    const invited = await addPerson(boss, { email: 'mia@problems.test', name: 'Mia', port: PPORT })
+    const mia = as(await signIn('mia@problems.test', 'secret123'))
+    const secret = { email: 'ann@example.com', phone: '+1 555 123 4567', password: 'hunter2-secret-pw', token: 'tok_smoke_abcdefgh12345678' }
+    const crashes = []
+    for (let i = 0; i < 3; i++) crashes.push((await mia('POST', '/boom', secret, { 'x-smoke-crash': '1' })).status)
+    await until(() => rows().some((r) => r.kind === 'request' && r.count === 3) && rows().some((r) => r.kind === 'job') && toOwner().length > 0)
+    await stopServer()
+    // A message that has had 4 tries already: the next one, at the start, is its last.
+    sqlite(dbFile, PG ? "(db) => db.run(\"INSERT INTO mail_outbox (\\\"to\\\", subject, text, status, attempts, created_at) VALUES ('ann@example.com', 'Your reminder', 'hello', 'failed', 4, now() - interval '5 minutes')\")" : "(db) => db.run(\"INSERT INTO mail_outbox (\\\"to\\\", subject, text, status, attempts, created_at) VALUES ('ann@example.com', 'Your reminder', 'hello', 'failed', 4, unixepoch() - 300)\")")
+    await startServer(env, { cwd: papp, port: PPORT })
+    listen()
+    await until(() => rows().some((r) => r.kind === 'mail'))
+    await new Promise((r) => setTimeout(r, 500))
+    const all = rows()
+    const route = all.filter((r) => r.kind === 'request')
+    const job = all.filter((r) => r.kind === 'job')
+    const mail = all.filter((r) => r.kind === 'mail')
+    ok(invited.status === 200 && crashes.every((s) => s === 500) && route.length === 1 && route[0].count === 3 && route[0].place === 'POST /api/boom' && route[0].status === 500 && route[0].error_class === 'TypeError' && String(route[0].stack).includes('app/api/boom.ts') && String(route[0].roles).includes('manager'), `a route that throws three times is one problem counted three, with its route, class, stack line and role (${JSON.stringify(route)})`)
+    ok(job.length === 1 && job[0].place === 'nightly' && job[0].count >= 1 && mail.length === 1 && mail[0].count === 1 && mail[0].cause === 'key' && mailHits.length > 0, `a failing job and a message out of tries are one problem each; the provider's 401 reads as the key (${JSON.stringify({ job, mail, hits: mailHits.length })})`)
+    const kept = JSON.stringify(all)
+    ok(!['ann@example.com', 'hunter2-secret-pw', 'tok_smoke_abcdefgh12345678', KEY, QUOTE, '555 123 4567'].some((s) => kept.includes(s)) && kept.includes('<email>'), 'no request body, password, token, e-mail, phone or secret value is kept in the errors table')
+    const leaked = ['ann@example.com', '555 123 4567', QUOTE, KEY, 'hunter2-secret-pw'].filter((s) => printed.includes(s))
+    ok(printed.includes('[api] POST /api/boom failed: TypeError: could not total the order of <email> (<number>) with <secret>') && printed.includes('[jobs] nightly failed for') && printed.includes('app/api/boom.ts') && !leaked.length, `the server's console (the platform's log) gets the failing route and job cleaned: no e-mail, phone or secret value (${leaked.join(', ') || 'none leaked'}; ${printed.split('\n').filter((l) => /\[(api|jobs)\]/.test(l)).join(' | ').slice(0, 500)})`)
+    const told = toOwner()
+    ok(told.length === 1 && told[0].to === 'boss@problems.test' && told[0].text.includes('https://crm.example.test/#/problems') && !['ann@example.com', 'hunter2', KEY].some((s) => told[0].text.includes(s)), `the owner (the first admin) got one message for all of it, with the link to the page and no personal data (${JSON.stringify(told.map((m) => ({ to: m.to, subject: m.subject })))})`)
+
+    const list = await boss('GET', '/problems')
+    const byKind = (k) => list.body.rows?.find((r) => r.kind === k)
+    ok(
+      list.status === 200 && list.body.open === 3 && byKind('request')?.title === 'Saving in “Boom” failed with an error' && byKind('job')?.title === 'The scheduled job “nightly” failed' && byKind('mail')?.title === 'Messages by E-mail could not be sent: the service rejects the key' && byKind('mail')?.todo.includes('RESEND_API_KEY') && byKind('request')?.todo.includes('developer'),
+      `an admin reads each problem in plain words with what to do (${JSON.stringify(list.body.rows?.map((r) => [r.title, r.todo]))})`,
+    )
+    const visitor = session(PPORT)
+    const refused = [(await mia('GET', '/problems')).status, (await mia('POST', `/problems/${byKind('job')?.id}/fixed`)).status, (await visitor('GET', '/problems')).status]
+    ok(refused.join() === '403,403,401', `a manager and a visitor cannot read it or mark one fixed (${refused})`)
+    const fixed = await boss('POST', `/problems/${byKind('job')?.id}/fixed`)
+    const after = await boss('GET', '/problems')
+    ok(fixed.status === 200 && after.body.open === 2 && !after.body.rows.some((r) => r.kind === 'job'), 'an admin marks one fixed; it leaves the open list')
+  } finally {
+    await stopServer()
+  }
+
+  // crmrails logs in this folder: the open problems, then all of them; and the readable form.
+  const local = json(pcli('logs', '--json'))
+  const everything = json(pcli('logs', '--json', '--all', '--since', '1h'))
+  const readable = pcli('logs')
+  // Slow pages and queries are warnings; a loaded machine may add some, so only the errors are counted.
+  const errorsOf = (r) => (r.problems ?? []).filter((p) => p.level === 'error')
+  ok(local.ok && errorsOf(local).length === 2 && local.problems.some((p) => p.place === 'POST /api/boom' && p.count === 3 && p.stack.includes('app/api/boom.ts')) && errorsOf(everything).length === 3 && everything.problems.some((p) => p.fixed) && readable.status === 0 && readable.stdout.includes('POST /api/boom') && readable.stdout.includes('crmrails try') && local.next?.startsWith('reproduce it') && readable.stdout.includes('\nnext: reproduce it') && !readable.stdout.includes('next: next:'), `crmrails logs --json reads this folder's error log for the agent (${JSON.stringify(local).slice(0, 400)})`)
+  ok(pcli('logs', '--target', 'nowhere').status === 1 && pcli('logs', '--since', 'yesterday').status === 1, 'logs refuses an unknown target and a --since it cannot read')
+
+  // A slow query whose SQL carries its values inline (sql.raw): the log keeps its shape, never the values.
+  const slowScript = `const { db } = await import('./app/db/client.ts')
+const { watchErrors } = await import('./app/api/_errors.ts')
+const { users, appErrors } = await import('./app/db/schema.ts')
+const { sql, eq } = await import('drizzle-orm')
+watchErrors()
+await db.select({ id: users.id }).from(users).where(sql.raw("email = 'slow.ann@example.com' or name = 'Ann Slowpoke' or id = 987654321"))
+await new Promise((r) => setTimeout(r, 700))
+const rows = await db.select().from(appErrors).where(eq(appErrors.kind, 'slow-query'))
+console.log(JSON.stringify(rows.map((r) => ({ place: r.place, message: r.message }))))
+process.exit(0)`
+  const slow = spawnSync('bun', ['-e', slowScript], { cwd: papp, encoding: 'utf8', env: { ...shipEnv, NODE_ENV: 'development', SLOW_QUERY_MS: '0.000001', PROBLEMS_TO: 'off' } })
+  let slowRows = []
+  try {
+    slowRows = JSON.parse(slow.stdout.trim().split('\n').pop())
+  } catch {}
+  const slowText = JSON.stringify(slowRows)
+  ok(slowRows.some((r) => r.message.includes('"users"') && r.message.includes('email = ?') && r.message.includes('id = ?')) && !['slow.ann', 'example.com', 'Ann Slowpoke', '987654321'].some((s) => slowText.includes(s)), `a slow query is kept without the values written into its SQL (${slowText.slice(0, 400)} ${slow.stderr.slice(-300)})`)
+
+  // A server target (local: folder): the release whose job fails at its start is flagged, status counts, logs reads it.
+  const srv = join(dirname(papp), 'srv')
+  // The owner hears of problems (PROBLEMS_TO; quiet hours off, so the self-test runs at any hour).
+  writeFileSync(P.file('.env.production'), `PROBLEMS_TO=boss@srv.test\nPROBLEMS_QUIET=off\n${PG ? `DATABASE_URL=${pgUrl(join(srv, 'shared'))}\n` : ''}`)
+  const SPORT = await freePort()
+  const releaseTime = (id) => new Date(id.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z'))
+  try {
+    const init = pcli('ship', 'init', `local:${srv}`, '--port', String(SPORT))
+    const r1 = json(pcli('ship'))
+    ok(init.status === 0 && r1.ok && r1.newProblems?.some((p) => p.kind === 'job' && p.place === 'nightly') && r1.warnings?.some((w) => w.includes('new problem')), `a deploy whose new release records a new problem at its start is flagged and stays live (${JSON.stringify(r1).slice(0, 500)})`)
+    const live = session(SPORT)
+    await live('POST', '/auth/setup', { email: 'boss@srv.test', password: 'secret123', name: 'Boss' })
+    const crashed = await fetchAgain(`http://127.0.0.1:${SPORT}/api/boom`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-smoke-crash': '1', cookie: '' }, body: '{}' })
+    const signed = await fetchAgain(`http://127.0.0.1:${SPORT}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@srv.test', password: 'secret123' }) })
+    const cookie = (signed.headers.get('set-cookie') ?? '').split(';')[0]
+    const boom = await fetchAgain(`http://127.0.0.1:${SPORT}/api/boom`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-smoke-crash': '1', cookie }, body: JSON.stringify({ email: 'ann@example.com' }) })
+    await new Promise((r) => setTimeout(r, 500))
+    const remote = json(pcli('logs', '--json', '--target', 'prod'))
+    ok(crashed.status === 401 && boom.status === 500 && remote.ok && remote.release === r1.release && remote.problems?.some((p) => p.place === 'POST /api/boom' && p.count === 1 && p.roles.includes('admin')) && remote.problems.some((p) => p.place === 'nightly'), `crmrails logs --target prod reads the server's error log over ship's channel (${JSON.stringify(remote).slice(0, 500)})`)
+    const status = json(pcli('ship', 'status'))
+    ok(status.ok && status.problems?.sinceDeploy >= 2 && status.problems.new >= 2 && status.problems.next === 'crmrails logs --target prod', `ship status counts the problems since the deploy (${JSON.stringify(status.problems)})`)
+    const r2 = json(pcli('ship'))
+    ok(r2.ok && !r2.newProblems && !r2.ownerNotice && json(pcli('ship', 'status')).problems?.new === 0, `the next release, with nothing new, is not flagged (${JSON.stringify(r2).slice(0, 300)})`)
+    // A release with a new problem the day the owner was already told of one: the result says the message waits.
+    const weekly = P.run('add', 'job', 'weekly', '--every', '15m')
+    const weeklyText = read('app/jobs/weekly.ts')
+    writeFileSync(
+      P.file('app/jobs/weekly.ts'),
+      weeklyText.replace(/startsAt: new Date\('[^']+'\)/, `startsAt: new Date('${new Date(Date.now() - 3600_000).toISOString()}')`).replace('  async run({ now, slot }) {\n', "  async run({ now, slot }) {\n    if (process.env.NODE_ENV !== 'test') throw new RangeError('the weekly summary has no rows')\n"),
+    )
+    const r3 = json(pcli('ship'))
+    ok(weekly.status === 0 && r1.ok && !r1.ownerNotice && r3.ok && r3.newProblems?.some((p) => p.place === 'weekly') && /not been sent a message/.test(r3.ownerNotice ?? '') && r3.ownerNotice.includes('at most one message about problems a day'), `a new problem the owner is not messaged about yet (once a day) is said in plain words in the deploy's result (${JSON.stringify({ r1: r1.ownerNotice ?? null, r3: r3.ownerNotice ?? null, err: r3.error ?? null, add: weekly.stderr.trim() })})`)
+    // A manual rollback: status counts from the rollback, not from the release id of the release it went back to.
+    const back = json(pcli('ship', 'rollback'))
+    const afterBack = json(pcli('ship', 'status'))
+    const since = new Date(afterBack.problems?.since ?? 0)
+    ok(back.ok && afterBack.current === r2.release && since >= releaseTime(r3.release) && afterBack.problems?.new === 0, `after ship rollback, status counts problems since the rollback (${JSON.stringify({ current: afterBack.current, problems: afterBack.problems }).slice(0, 400)})`)
+  } finally {
+    spawnSync(join(srv, 'bin', 'svc'), ['stop'])
+  }
+
+  // Fly (the fake flyctl of the fly section): the same flag, and logs through fly ssh console.
+  const bin = join(dirname(papp), 'bin')
+  const state = join(dirname(papp), 'fly-state')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(bin, 'fly'), `#!/bin/sh\nexec node ${JSON.stringify(join(ROOT, 'scripts', 'fake-flyctl.mjs'))} "$@"\n`, { mode: 0o755 })
+  const flyEnv = { ...shipEnv, PATH: `${bin}:${shipEnv.PATH}`, FAKE_FLY_DIR: state }
+  const fcli = (...args) => spawnSync('node', [CLI, ...args], { cwd: papp, encoding: 'utf8', env: flyEnv })
+  writeFileSync(P.file('.env.production'), `DAILY_BACKUP=off\n${PG ? `DATABASE_URL=${pgUrl(join(dirname(papp), 'flydb'))}\n` : ''}`)
+  try {
+    const f1 = json(fcli('ship', 'fly', '--app', 'smoke-problems', '--name', 'fly'))
+    const port = JSON.parse(readFileSync(join(state, 'state.json'), 'utf8')).apps['smoke-problems']?.port
+    ok(f1.ok && f1.newProblems?.some((p) => p.place === 'nightly'), `on Fly too, a release that records a new problem at its start is flagged (${JSON.stringify(f1).slice(0, 400)})`)
+    const fly = session(port)
+    await fly('POST', '/auth/setup', { email: 'boss@fly.test', password: 'secret123', name: 'Boss' })
+    const signed = await fetchAgain(`http://127.0.0.1:${port}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@fly.test', password: 'secret123' }) })
+    const cookie = (signed.headers.get('set-cookie') ?? '').split(';')[0]
+    await fetchAgain(`http://127.0.0.1:${port}/api/boom`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-smoke-crash': '1', cookie }, body: '{}' })
+    await new Promise((r) => setTimeout(r, 500))
+    const remote = json(fcli('logs', '--json', '--target', 'fly'))
+    const status = json(fcli('ship', 'status', '--name', 'fly'))
+    ok(remote.ok && remote.problems?.some((p) => p.place === 'POST /api/boom') && status.ok && status.problems?.new >= 2, `crmrails logs --target fly reads the machine's log through fly ssh console; ship status counts it (${JSON.stringify({ remote, problems: status.problems }).slice(0, 500)})`)
+  } finally {
+    spawnSync('node', [join(ROOT, 'scripts', 'fake-flyctl.mjs'), '_stop'], { env: flyEnv })
+    fakeMail.close()
+  }
+
+  // An app made before 0.10 printed raw errors to the console: upgrade cleans them where the files are as crmrails wrote
+  // them and names a place changed by hand.
+  const apiNow = edit(P.file('app/api/index.ts'), "  // The console is the platform's log: the error is printed cleaned (no e-mail, phone or secret; app/api/_clean.ts).\n  logError(`[api] ${c.req.method} ${c.req.routePath} failed:`, err)\n", '  console.error(err)\n')
+  edit(P.file('app/api/index.ts'), "import { logError } from './_clean'\n", '')
+  for (const [from, to] of [["import { logError } from '../api/_clean'\n", ''], ['logError(`[jobs] ${job.name}', 'console.error(`[jobs] ${job.name}']]) edit(P.file('app/jobs/_scheduler.ts'), from, to)
+  const jobsNow = edit(P.file('app/jobs/index.ts'), "logError('[jobs] the scheduler tick failed:', e)", "console.error('[jobs] the tick broke:', e)")
+  edit(P.file('app/jobs/index.ts'), "import { logError } from '../api/_clean'\n", '')
+  edit(P.file('app/api/_mail.ts'), /\n    \/\/ In production the console is the platform's log[^\n]*\n[^\n]*\n    else if/.exec(read('app/api/_mail.ts'))?.[0] ?? 'no such text', '\n    if')
+  rmSync(P.file('app/api/_clean.ts'))
+  const up = P.run('upgrade')
+  const upgraded = ['app/api/index.ts', 'app/jobs/_scheduler.ts', 'app/api/_mail.ts'].map(read).join('\n')
+  ok(up.status === 1 && up.stdout.includes('Changed: errors in the console are cleaned') && existsSync(P.file('app/api/_clean.ts')) && read('app/api/index.ts').includes("import { logError } from './_clean'") && read('app/api/index.ts').includes('logError(`[api]') && read('app/jobs/_scheduler.ts').includes("import { logError } from '../api/_clean'") && !/console\.error\([^\n]*\be\)|console\.error\(err\)/.test(upgraded) && upgraded.includes("process.env.NODE_ENV === 'production'") && up.stdout.includes('by hand: app/jobs/index.ts'), `upgrade cleans the console output of an older app's files and names the one changed by hand (${up.stdout.trim().slice(0, 500)} ${up.stderr.slice(-200)})`)
+  writeFileSync(P.file('app/jobs/index.ts'), jobsNow)
+  const again = P.run('upgrade')
+  const afterUp = P.checkOf()
+  ok(again.status === 0 && again.stdout.includes('up to date') && read('app/api/index.ts').includes(apiNow.slice(apiNow.indexOf('export const api'))) && afterUp.ok, `once the hand-changed line is fixed, upgrade has nothing to do and the app is green (${again.stdout.trim().slice(0, 300)} ${P.brief(afterUp)})`)
+}
+
 async function themeSection() {
   const { contrast, readThemeCss } = await import(pathToFileURL(join(ROOT, 'src', 'lib', 'theme.mjs')).href)
   const base = join(work, 'theme')
@@ -5578,6 +5890,10 @@ async function themeSection() {
   for (const f of readdirSync(join(legacy, 'pages'))) writeFileSync(join(oapp, 'app', 'ui', 'pages', f), readFileSync(join(legacy, 'pages', f), 'utf8'))
   for (const f of ['crmrails.css', 'theme.css', 'blocks.tsx', 'icons.tsx', 'brand.ts']) rmSync(join(oapp, 'app', 'ui', f))
   dropChangesPage(oapp)
+  // 0.4 had no Problems page (0.10): its page goes, the error log's API stays.
+  rmSync(join(oapp, 'app', 'ui', 'pages', 'Problems.tsx'))
+  edit(join(oapp, 'app', 'ui', 'pages.ts'), "import { Problems } from './pages/Problems'\n", '')
+  edit(join(oapp, 'app', 'ui', 'pages.ts'), "  { path: '/problems', title: t('Problems'), component: Problems, role: 'admin', icon: 'triangle-alert' },\n", '')
   const oldCss = join(oapp, 'app', 'ui', 'styles.css')
   writeFileSync(oldCss, readFileSync(oldCss, 'utf8').replace('--accent: #2f6fed;', '--accent: #0f766e;') + '\n.mine { color: var(--accent-text); }\n')
   const olderCheck = JSON.parse(ocli('check').stdout)
@@ -6867,7 +7183,7 @@ async function changesSection() {
     !anywhere.ok && ['an admin on another computer', 'an admin through another host name', 'an admin from another site'].every((who) => anywhere.errors.some((e) => e.file === 'app/api/changes.ts' && e.message.includes(who))),
     `check fails a Changes router that answers an admin from another computer, under another host name or from another site ${x.brief(anywhere)}`,
   )
-  const rightsText = edit(x.file('app/rights.ts'), "export const ADMIN_ONLY: string[] = ['changes']", 'export const ADMIN_ONLY: string[] = []')
+  const rightsText = edit(x.file('app/rights.ts'), "export const ADMIN_ONLY: string[] = ['changes', 'appErrors']", "export const ADMIN_ONLY: string[] = ['appErrors']")
   const unlisted = x.checkOf()
   writeFileSync(x.file('app/rights.ts'), rightsText)
   ok(
@@ -6882,10 +7198,10 @@ async function changesSection() {
 
   // an older app gets the page from upgrade
   dropChangesPage(x.dir)
-  ok(!readFileSync(x.file('app/rights.ts'), 'utf8').includes('ADMIN_ONLY'), 'the app is made to look like one from before 0.10')
+  ok(!readFileSync(x.file('app/rights.ts'), 'utf8').includes("'changes'"), 'the app is made to look like one from before 0.10')
   const up = run('upgrade')
   const after = x.checkOf()
-  ok(up.status === 0 && up.stdout.includes('the Changes page added') && existsSync(x.file('app/api/changes.ts')) && readFileSync(x.file('app/rights.ts'), 'utf8').includes("ADMIN_ONLY: string[] = ['changes']") && after.ok && after.probe?.adminOnly?.includes('changes'), `crmrails upgrade adds the Changes page to an older app (${up.stdout.trim().slice(0, 300)}) ${x.brief(after)}`)
+  ok(up.status === 0 && up.stdout.includes('the Changes page added') && existsSync(x.file('app/api/changes.ts')) && readFileSync(x.file('app/rights.ts'), 'utf8').includes("ADMIN_ONLY: string[] = ['appErrors', 'changes']") && after.ok && after.probe?.adminOnly?.includes('changes'), `crmrails upgrade adds the Changes page to an older app (${up.stdout.trim().slice(0, 300)}) ${x.brief(after)}`)
 }
 
 // ---- --jobs N: the sections split over N worker processes ----

@@ -16,6 +16,7 @@ import { moveToPostgres } from './commands/move.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
 import { changes, refreshChangesLog, status } from './commands/changes.mjs'
 import { ship } from './commands/ship.mjs'
+import { logs } from './commands/logs.mjs'
 import { importData } from './commands/import.mjs'
 import { addExternal } from './commands/external.mjs'
 import { addTenants } from './commands/tenants.mjs'
@@ -29,7 +30,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureCleanLogs, ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -157,14 +158,20 @@ Usage:
                                      --since a git ref runs that version's app/rights.ts and schema (without .env)
   crmrails status [--json]           the app as crmrails knows it: tables, rights, public pages, jobs, payments,
                                      settings with keys (names only), deploy targets
-  crmrails ship fly [--app name] [--region ams] [--domain d]
+  crmrails ship fly [--app name] [--region ams] [--domain d] [--memory 512mb]
                                      no server needed: the app on Fly.io (the person signs in with fly auth login in a
                                      browser), a volume, HTTPS on <app>.fly.dev; then the same as ship (crmrails help deploy)
   crmrails ship init <user@host|local:/abs/path> [--domain d] [--port n] [--name prod]
   crmrails ship init --provider hetzner|digitalocean   a new server from an API token in .env, then the same setup
   crmrails ship [--dry-run] | ship rollback [--data] | ship backup [--pull] | ship restore <backup> | ship status
                                      every deploy: check, backup, release, health check, rollback on failure; backups go to
-                                     an S3 bucket (R2, B2, AWS) when BACKUP_S3_* is in .env.production
+                                     an S3 bucket (R2, B2, AWS) when BACKUP_S3_* is in .env.production; a release that
+                                     records new problems while it is checked is flagged; status counts problems since it
+  crmrails logs [--json] [--since 1h] [--all] [--target prod]
+                                     what went wrong in the app: unhandled errors of routes, failed jobs, reminders, messages
+                                     and payment webhooks, slow pages and queries, grouped, with the route, the code line and
+                                     the role; from this folder or the deployed app (ship's ssh or fly); admins see the same
+                                     on the Problems page and the owner gets a message about a new one (crmrails help problems)
   crmrails packs | add <pack> --frozen   old hand-written packs (crm, portal, helpdesk, shop), kept but not developed
 
 Agents: read AGENTS.md in the app. Run "crmrails check" after every change and "crmrails try" before you finish.`
@@ -262,6 +269,7 @@ const commands = {
   changes: () => changes({ since: optionValue('--since'), lang: optionValue('--lang'), json: flags.has('--json') }),
   status: () => status({ json: flags.has('--json') }),
   ship: () => ship(rest),
+  logs: () => logs(rest),
   help: () => help(args[0]),
   upgrade: () => upgrade(),
   version: () => console.log(VERSION),
@@ -333,6 +341,13 @@ function upgradeTheme() {
   for (const h of invoiceFixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || changesPage.changed.length || skill === 'added' || skill === 'updated') rights.other = true
   rights.skill = skill
+  // 0.10: errors printed to the console (the platform's log) are cleaned as the error log keeps them (app/api/_clean.ts).
+  const quiet = ensureCleanLogs(root)
+  if (quiet.changed.length) {
+    console.log(`Changed: errors in the console are cleaned (crmrails ${VERSION}): ${quiet.changed.join('; ')}`)
+    rights.other = true
+  }
+  for (const h of quiet.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   return rights
 }
 

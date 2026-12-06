@@ -22,7 +22,7 @@ Every role (`ROLES` in `app/db/auth.ts`) and every kind of outside account has i
 - `ACCOUNT_RIGHTS`: what each account kind (`add accounts`) sees: its record (`rows: 'id'`) and rows linked to it (`rows: '<link>'`), with `can` and `hide` as for roles; the account routes read it through `allowAccount('<table>')`.
 - `OWNER_STAYS`: tables whose rows keep their owner when the row they belong to is handed to someone else (otherwise a handover or a transfer moves them too).
 - `GLOBAL_UNIQUE`: columns unique across all owners on purpose (`'invoices.number'`); any other unique value is unique per owner.
-- `ADMIN_ONLY`: routers only admins open (`'changes'`: the Changes page and its Undo, `crmrails help changes`); start such a router with `.use('*', requireRole('admin'))`. check calls each of their routes as every other role, account and visitor (`changes` also as an admin from another computer or organization).
+- `ADMIN_ONLY`: routers only admins open (`'changes'`: the Changes page and its Undo, `crmrails help changes`); start such a router with `.use('*', requireRole('admin'))`. check calls each of their routes as every other role, account and visitor (`changes` also as an admin from another computer or organization). It also names tables only admins read (`'appErrors'`: the error log, `crmrails help problems`): check plants a row and fails when any route shows or changes it to anyone else.
 
 In code: `.use('*', requireUser, allow('deals'))` on every router of a table (403 for what the role may not do); `visibleTo(user, deals.ownerId)` in every query (it reads `rows`); `can(user, 'deals', 'reassign')` for an action the method does not say. A role check by name (`user.role === 'lead'`) in a route is the old way: put it in the table.
 

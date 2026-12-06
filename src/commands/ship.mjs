@@ -15,14 +15,15 @@ import { makeTransport, parseHost } from '../deploy/transport.mjs'
 import * as plan from '../deploy/plan.mjs'
 import { dialectOf } from '../lib/dialect.mjs'
 import { ensureDeployFiles } from '../lib/upgrade.mjs'
-import { appName, log, postgresProblem, print, productionEnv, releaseId } from '../deploy/common.mjs'
-import { backupFly, deployFly, flyTarget, initFly, isFly, restoreFly, rollbackFly, statusFly } from '../deploy/fly.mjs'
+import { appName, errorsReport, log, newProblems, ownerNotice, postgresProblem, print, problemSummary, problemsWarning, productionEnv, releaseId } from '../deploy/common.mjs'
+import { FLY_MEMORY, backupFly, deployFly, errorsFly, flyMemory, flyTarget, initFly, isFly, restoreFly, rollbackFly, statusFly } from '../deploy/fly.mjs'
 import { PROVIDER_NAMES, provisionServer } from '../deploy/providers.mjs'
 
 const USAGE = `usage:
   crmrails ship init <user@host | local:/abs/path> [--domain d] [--port n] [--name prod] [--with-postgres]
   crmrails ship init --provider hetzner|digitalocean [--region r] [--size s] [--domain d] [--name prod]
-  crmrails ship fly [--app name] [--region ams] [--org o] [--domain d] [--name prod]   (set up on first use, then deploy)
+  crmrails ship fly [--app name] [--region ams] [--org o] [--domain d] [--memory 256mb|512mb|1gb|2gb] [--name prod]
+                                     (set up on first use, then deploy; --memory: the machine's memory, default 512mb)
   crmrails ship [--name prod] [--dry-run]
   crmrails ship rollback [--data] [--name prod]
   crmrails ship backup [--pull] [--name prod]
@@ -30,7 +31,7 @@ const USAGE = `usage:
   crmrails ship status [--name prod]`
 
 function parseArgs(argv) {
-  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, domain: null, port: null, withPostgres: false, provider: null, region: null, size: null, app: null, org: null }
+  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, domain: null, port: null, withPostgres: false, provider: null, region: null, size: null, app: null, org: null, memory: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const value = () => {
@@ -50,11 +51,14 @@ function parseArgs(argv) {
     else if (a === '--size') out.size = value()
     else if (a === '--app') out.app = value()
     else if (a === '--org') out.org = value()
+    else if (a === '--memory') out.memory = value().toLowerCase()
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}\n${USAGE}`)
     else if (!out.sub && ['init', 'rollback', 'backup', 'status', 'restore', 'fly'].includes(a)) out.sub = a
     else out.args.push(a)
   }
   if (!/^[a-z][a-z0-9-]*$/.test(out.name)) throw new Error('--name: lowercase letters, digits and -, e.g. --name staging')
+  if (out.memory !== null && !FLY_MEMORY.includes(out.memory)) throw new Error(`--memory: one of ${FLY_MEMORY.join(', ')} (the Fly machine's memory; default 512mb)`)
+  if (out.memory !== null && out.sub !== 'fly') throw new Error(`--memory is for crmrails ship fly\n${USAGE}`)
   if (out.port !== null && !(Number.isInteger(out.port) && out.port > 0 && out.port < 65536)) throw new Error('--port must be a port number, e.g. --port 3000')
   return out
 }
@@ -223,6 +227,17 @@ async function deploy(root, o) {
       if (!h.ok) throw Object.assign(new Error(h.error), { step: 'health' })
       if (h.warnings.length) out.warnings = [...(out.warnings ?? []), ...h.warnings]
       out.migrations = h.health.migrations
+      // The health window: new problems the release recorded at its start (a failing job, a broken reminder) flag it.
+      const e = exec(tr, plan.errorsScript(t, ['--since', id, '--settle', '2'], { release: id }), 'errors')
+      const report = e.ok ? errorsReport(e.errors) : null
+      const fresh = newProblems(report)
+      if (fresh.length) {
+        out.newProblems = fresh
+        out.warnings = [...(out.warnings ?? []), problemsWarning(fresh, o.name)]
+      }
+      // A new problem the owner was not told about because of the once-a-day rule: said in plain words.
+      const notice = ownerNotice(report)
+      if (notice) out.ownerNotice = notice
     } else exec(tr, plan.healthScript(t, id), 'health')
   } catch (e) {
     fail(e.step ?? out.step, e.message)
@@ -354,8 +369,20 @@ async function status(root, o) {
   try {
     health = JSON.parse(r.health || 'null')
   } catch {}
-  print({ ok: true, target: o.name, host: tr.describe, current: r.current || null, previous: r.previous || null, running: r.running === 'yes', health, backups: r.backup ?? [] })
+  const problems = r.problems === undefined ? null : problemSummary(errorsReport(r.problems), o.name)
+  print({ ok: true, target: o.name, host: tr.describe, current: r.current || null, previous: r.previous || null, running: r.running === 'yes', health, backups: r.backup ?? [], ...(problems ? { problems } : {}) })
   return 0
+}
+
+/**
+ * crmrails logs --target <name>: the error log of the deployed app, as deploy/errors.ts prints it (args: its options).
+ * Returns the report ({ ok, release, since, problems } or { ok: false, error }).
+ */
+export function remoteErrors(root, name, args) {
+  if (isFly(root, name)) return errorsFly(root, flyTarget(root, name), args)
+  const t = targetOf(root, name)
+  const r = exec(makeTransport(t), plan.errorsScript(t, args), 'errors')
+  return r.ok ? errorsReport(r.errors) : { ok: false, error: r.error }
 }
 
 export async function ship(argv) {
@@ -377,7 +404,7 @@ export async function ship(argv) {
       }
       for (const s of r.steps) log(s)
       if (o.dry) return 0
-    }
+    } else if (o.memory) log(flyMemory(root, o.memory, { dry: o.dry }))
     return deploy(root, o)
   }
   if (o.args.length) throw new Error(`unexpected ${o.args.join(' ')}\n${USAGE}`)

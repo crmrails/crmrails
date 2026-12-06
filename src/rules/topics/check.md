@@ -6,7 +6,7 @@ The probe plants rows for manager A (each row's text carries a tag, `…deals.ti
 - nobody (401/403), a visitor (public routes: no staff rows, only `// crmrails:public-fields` columns), manager B (none of A's rows, also through joins, bulk edits, files and counts), another organization (`--tenants`), outside accounts (account B never gets account A's rows);
 - a person of each role in `app/rights.ts`: a router answers 403 for what the role may not do; no answer carries a row or a hidden column the role may not see, in JSON, CSV, `.xlsx`, PDF (streams inflated), ZIP, timelines or the activity log; no call changes a row it may not change;
 - account A: none of its hidden columns, no staff rows its kind is not given.
-- a manager, every other role, every kind of account and a visitor on every route of a router in `ADMIN_ONLY` (`app/rights.ts`; the Changes page always, also as an admin from another computer, host name or site and the admin of another organization): anything but 401, 403 or 404 is an error, for reads and writes alike.
+- a manager, every other role, every kind of account and a visitor on every route of a router in `ADMIN_ONLY` (`app/rights.ts`; the Changes page always, also as an admin from another computer, host name or site and the admin of another organization): anything but 401, 403 or 404 is an error, for reads and writes alike. A row planted in each table in `ADMIN_ONLY` (the error log) must not show or change on any route for them.
 
 It also:
 - compares every staff GET route without `:id` before and after A adds rows: a count that moves for someone who may not see them is a leak (dashboards, "at risk" lists);

@@ -16,7 +16,8 @@ This page explains how to put a crmrails {{version}} app online with `crmrails s
 2. Secrets (mail key, Stripe…) go in `.env.production` next to the app, typed by the person.
 3. **The agent** runs `bunx crmrails ship fly`. Once, it creates the Fly app (`--app name`; the default is the folder name plus four random characters, since names are global on Fly), a 1 GB volume (`--region ams` by default), `fly.toml` (one machine, always on, health check `/api/health`), the secrets (sent on stdin, never printed) and HTTPS on `https://<app>.fly.dev`. Then it deploys.
 4. Every update: `bunx crmrails ship`.
-5. Your own domain: `bunx crmrails ship fly --domain crm.example.com` the first time (or `fly certs add` later), then the DNS record Fly prints (`fly certs show crm.example.com`).
+5. A machine with more or less memory: `bunx crmrails ship fly --memory 1gb` (`256mb`, `512mb`, `1gb` or `2gb`; the default is `512mb`, and Fly bills by it). It changes the `memory` line of `fly.toml` and applies with that deploy.
+6. Your own domain: `bunx crmrails ship fly --domain crm.example.com` the first time (or `fly certs add` later), then the DNS record Fly prints (`fly certs show crm.example.com`).
 
 Each deploy runs the full `check` first (nothing is uploaded if it fails), copies the database inside the running machine (`/data/backups/pre-<release>.db`, or `.dump` for Postgres) and takes a volume snapshot, runs `fly deploy` with the image tagged by the release (Fly builds it), then asks the machine itself whether the new release answers with every migration applied and `GET /` serves the page. If Fly's own health check or this one fails, `ship` deploys the previous release's image again with the data from before the deploy and prints `rolledBack: true`. If the build fails before the machine was replaced, nothing was changed.
 
@@ -151,7 +152,17 @@ The app's `deploy/s3.ts` signs requests with AWS Signature V4 over `fetch` (no S
 
 - Automatic: a release that fails its health check after the switch is replaced by the previous one, and the database is restored from the pre-deploy backup (`rolledBack: true`).
 - By hand: `bunx crmrails ship rollback` goes back to the previous release, code only. `ship rollback --data` also restores the data and **loses what was entered since the deploy**: the agent must ask the person first.
-- `bunx crmrails ship status` shows the current and previous release, health and the newest backups. Five releases are kept.
+- `bunx crmrails ship status` shows the current and previous release, health, the newest backups and the problems seen since the current release went out (see below). Five releases are kept.
+
+## Errors in production {#problems}
+
+{{since: 0.10.0}}. Every app keeps an error log: a page or action that failed with an error, a scheduled job or reminder that failed, a message that could not be sent after its last try, a payment confirmation that was refused, an update of the database that failed at start; slow pages and slow queries as warnings. The same error again counts on the same row. What people typed is never stored, and messages are cleaned of e-mails, phone numbers, tokens and secret settings.
+
+- **For the owner:** the Problems page (`/#/problems`, admins only) says in plain words what happened, since when, how often, to whom and what to do ("Messages by E-mail could not be sent: the service rejects the key. Ask your developer to check the settings…"). The owner gets one message when a new problem appears, then at most one a day, never at night (`PROBLEMS_TO`, `PROBLEMS_QUIET` in `.env.production`).
+- **For the agent:** `bunx crmrails logs --json --target prod` reads the log of the deployed app over the same channel as `ship` (ssh, or `fly ssh console` on Fly): route, error, the line of code, the role, how many times. `bunx crmrails logs` without `--target` reads this computer's database.
+- **On deploy:** a release that records a new problem while it is checked (a job that fails at start) is flagged in the output (`newProblems`). It stays live, because the automatic rollback follows the health check; the agent looks and runs `ship rollback` if it matters.
+
+Recipe: [problems](https://crmrails.com/docs/recipes/problems).
 
 ## The first deploy has nothing to roll back to
 

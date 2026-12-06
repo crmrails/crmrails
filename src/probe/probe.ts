@@ -54,6 +54,8 @@
 //   lookups   — public routes given one row's e-mail, phone or number answer about it, never about its sibling's rows;
 //   admin only — every route of a router ADMIN_ONLY in app/rights.ts lists (app/api/changes.ts always) answers 401/403/404
 //               to a manager, every other role, every kind of account and a visitor, reads and writes alike;
+//               a row planted in each table it lists (the error log, appErrors) is neither shown nor changed by any
+//               route to them (with organizations, nor to another organization's admin);
 //   jobs      — reminders and jobs run on planted rows (a deactivated user owning copies when users has such a column);
 //               every message's recipient may see every planted row it names.
 // A row the probe cannot plant is an error: its table would be checked by nothing.
@@ -2414,6 +2416,70 @@ async function main() {
     }
   }
 
+  // ---- ADMIN_ONLY (app/rights.ts), its tables (the routers are below): only admins read them, the error log first. A row planted in each must not show on
+  // any GET route to a manager, another role, an outside account, a visitor, or (with organizations) another one's admin;
+  // and none of them may change it: every other route of a file that names the table is called with the row's id
+  // (POST /problems/:id/fixed), and a row that changed fails the check (it is put back).
+  if (ADMIN_ONLY.length) {
+    const OTHER_ADMIN = 'the admin of another organization'
+    const staff = [{ cookie: A.cookie as string | undefined, who: 'a manager' }, ...roleActors.filter((r) => r.actor.role !== 'manager' && r.actor.role !== 'admin').map((r) => ({ cookie: r.cookie as string | undefined, who: r.actor.label }))]
+    if (tenant) staff.push({ cookie: (await manager('admin-only-x', { role: 'admin', orgId: orgB })).cookie, who: OTHER_ADMIN })
+    const viewersOf = (f: (typeof files)[number]) =>
+      f.kind === 'staff' ? staff : f.kind === 'account' ? accountProbes.filter((p) => p.kind === f.account).map((p) => ({ cookie: p.cookieA as string | undefined, who: `${p.kind} accounts` })) : f.kind === 'public' ? [{ cookie: undefined, who: 'visitors' }] : []
+    const fixOpen = "serve it only after requireRole('admin') from ./_guard (app/api/problems.ts does); if the user wants others to see it, ask them, then take it out of ADMIN_ONLY in app/rights.ts"
+    const probed: string[] = []
+    for (const name of ADMIN_ONLY) {
+      const t = schema[name]
+      // A name that is not a table is a router (app/api/<name>.ts), checked below with the admin-only routers.
+      if (!t || !tables.some(([, tt]) => tt === t)) continue
+      let row: Record<string, unknown>
+      try {
+        // Dates that may be empty stay empty (a problem not marked fixed is what the page lists first).
+        const empty = Object.fromEntries(Object.entries(orm.getTableColumns(t) as Record<string, any>).filter(([, c]) => !c.notNull && c.dataType === 'date').map(([k]) => [k, null]))
+        row = await seed(t, empty, { canary: false })
+      } catch (e) {
+        errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('ADMIN_ONLY'), message: `could not plant a row in ${name} (ADMIN_ONLY): ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: plantFix(name) })
+        continue
+      }
+      const marks = Object.values(row).filter((v): v is string => typeof v === 'string' && /-t\d+/.test(v))
+      if (!marks.length) continue
+      for (const f of files) {
+        for (const r of routesOf(f).filter((r) => r.method === 'GET')) {
+          for (const v of viewersOf(f)) {
+            const res = await call(r.router, 'GET', fillFirst(r.path, String(row.id)), v.cookie)
+            if (res.status !== 200 || !marks.some((m) => res.text.includes(m))) continue
+            errors.push({ check: 'rights', file: f.file, line: lineOfRoute(f.text, 'GET', r.path), message: `GET ${r.shown} shows ${name} (${orm.getTableName(t)}) to ${v.who}; app/rights.ts keeps it for admins only (ADMIN_ONLY)`, fix: fixOpen })
+            break
+          }
+        }
+      }
+      // Writes: only files that name the table can change it (its export or its SQL name).
+      const sqlName = orm.getTableName(t)
+      const watched: [any, Record<string, unknown>][] = [[t, row]]
+      for (const f of files) {
+        if (!f.text.includes(name) && !new RegExp(`['"\`]${sqlName}['"\`]`).test(f.text)) continue
+        for (const r of routesOf(f).filter((r) => r.method !== 'GET' && r.method !== 'HEAD' && r.method !== 'OPTIONS')) {
+          for (const v of viewersOf(f)) {
+            const before = await snapshotOf(watched)
+            await call(r.router, r.method, fillFirst(r.path, String(row.id)), v.cookie, {})
+            if (!(await restoreChanged(watched, before)).length) continue
+            const scope = v.who === OTHER_ADMIN
+            errors.push({
+              check: 'rights',
+              file: f.file,
+              line: lineOfRoute(f.text, r.method, r.path),
+              message: `${r.method} ${r.shown} changed a row of ${name} (${sqlName}) ${scope ? 'of another organization, called by its admin' : `called by ${v.who}`}; app/rights.ts keeps it for admins only (ADMIN_ONLY)`,
+              fix: scope ? "add the organization to the where of the change: and(eq(appErrors.id, id), inScope(c.get('user'))) as app/api/problems.ts does" : fixOpen,
+            })
+            break
+          }
+        }
+      }
+      probed.push(sqlName)
+    }
+    stats.adminOnly = probed
+  }
+
   // ---- scheduled jobs and reminders: every message goes only to people who may see what it says ----
   // A deactivated user (when users has a column like disabledAt, active or accessUntil) owns copies of the planted rows.
   // Each reminder runs at several clocks (now, in an hour, a day, a week, a month) and each job once with the clock at its
@@ -2545,12 +2611,16 @@ async function main() {
         return { status: 500 }
       }
     }
+    const routers: string[] = []
     for (const name of adminOnly) {
       const f = files.find((x) => x.file === `app/api/${name}.ts`)
       if (!f) {
-        errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('ADMIN_ONLY'), message: `ADMIN_ONLY names ${name}, but there is no app/api/${name}.ts`, fix: 'name routers as their file in app/api, without .ts' })
+        // A table of ADMIN_ONLY (appErrors) was checked above.
+        if (schema[name] && tables.some(([, tt]) => tt === schema[name])) continue
+        errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('ADMIN_ONLY'), message: `ADMIN_ONLY names ${name}, which is neither a router in app/api (app/api/${name}.ts) nor a table exported from app/db/schema.ts`, fix: 'name a router as its file in app/api without .ts (changes), a table by its export name (appErrors), or take the name out' })
         continue
       }
+      routers.push(name)
       routes: for (const r of routesOf(f)) {
         for (const v of callers) {
           const res = await callHere(r.router, r.method, fill(r.path, '1'), v.cookie)
@@ -2606,7 +2676,7 @@ async function main() {
         }
       }
     }
-    stats.adminOnly = [...adminOnly]
+    stats.adminOnly = [...routers, ...(stats.adminOnly ?? [])]
   }
 
   // ---- check 2.1: effects the matrix does not see (src/probe/leaks.ts) ----
@@ -2696,7 +2766,8 @@ async function paymentsProbe(ctx: {
   }
   const everything = async () => {
     const out: (readonly [string, string])[] = []
-    for (const [exp, t] of ctx.tables) out.push([exp, JSON.stringify(await db.select().from(t))] as const)
+    // The error log (appErrors) records a refused webhook on purpose; it is not a change to a payment.
+    for (const [exp, t] of ctx.tables) if (exp !== 'appErrors') out.push([exp, JSON.stringify(await db.select().from(t))] as const)
     return out
   }
   const changedTables = async (before: (readonly [string, string])[]) => {
