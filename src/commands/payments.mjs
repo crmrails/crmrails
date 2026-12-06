@@ -6,6 +6,7 @@
 // cabinet. --kind package: a paid row adds its count to a ledger of credits (a class pack of 10) with a total that
 // cannot go below 0; --uses <table>: each new row there takes one. --kind subscription: a monthly job adds a charge per row,
 // and a card subscription at the provider pays them. What it made is recorded in crmrails.json ("payments").
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig, copyDir } from '../lib/project.mjs'
@@ -75,6 +76,8 @@ export const RU = {
   'only a paid payment can be refunded': 'Вернуть можно только оплаченный платёж',
   'the row this charge was for is gone': 'Записи, за которую этот платёж, больше нет',
   'row deleted': 'запись удалена',
+  'this is paid already; waiting for the provider to confirm it': 'Это уже оплачено; ждём подтверждения от платёжной системы',
+  'a payment of this is under way; try again in a few minutes': 'Оплата уже идёт; попробуйте снова через несколько минут',
 }
 
 function parseArgs(argv) {
@@ -167,6 +170,7 @@ function accountRoutes(k, recordKey) {
 // Every query keeps mine(c.get('account'), payments.${recordKey}) and ofTheirRows: a charge is theirs while its row is.
 // The amount comes from the row, never from the request. crmrails check calls these routes as another ${k} and fails on a leak.
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import { db } from '../db/client'
@@ -175,7 +179,7 @@ import { body } from './_validate'
 import { notFound } from './_owned'
 import { mine, requireAccount, type AccountEnv } from './_${k}'
 import { activeProvider } from './_payments'
-import { chargeFor, payableOf, payableRow, returnUrl, startPayment } from './_billing'
+import { chargeFor, payableOf, payableRow, releasePending, returnUrl, startPayment } from './_billing'
 import { PAYABLE, type Payment } from './_payable'
 
 /** The tables ${k} accounts pay for (crmrails add payments <table> --for ${k}). */
@@ -220,23 +224,31 @@ async function theirPayment(account: AccountEnv['Variables']['account'], id: num
   return row
 }
 
-/** The charge of a row of theirs carries their ${words(recordKey.replace(/Id$/, ''))}: one made before the row came to them goes over, while open. */
+/**
+ * The charge of a row of theirs carries their ${words(recordKey.replace(/Id$/, ''))}: one made before the row came to them goes over while
+ * due or failed. One the earlier ${words(recordKey.replace(/Id$/, ''))} started paying stays theirs until its checkout is closed (releasePending);
+ * if it cannot be closed (paid meanwhile), 409.
+ */
 async function toThem(account: AccountEnv['Variables']['account'], payment: Payment) {
   if (payment.${recordKey} === account.${recordKey} || payment.status === 'paid' || payment.status === 'refunded') return payment
+  const open = await releasePending(payment)
+  if (!open) throw new HTTPException(409, { message: 'a payment of this is under way; try again in a few minutes' })
   const [moved] = await db
     .update(payments)
     .set({ ${recordKey}: account.${recordKey}, linkHash: null })
-    .where(and(eq(payments.id, payment.id), inArray(payments.status, ['due', 'pending', 'failed'])))
+    .where(and(eq(payments.id, open.id), inArray(payments.status, ['due', 'failed'])))
     .returning()
-  return moved ?? payment
+  if (!moved) throw new HTTPException(409, { message: 'a payment of this is under way; try again in a few minutes' })
+  return moved
 }
 
 export const ${k}PaymentRoutes = new Hono<AccountEnv>()
   .use('*', requireAccount)
-  // Their charges, what is due, and rows they may pay that have no charge yet (not the months of a subscription).
+  // Their charges (and those they paid of rows that went to someone else since), what is due, and rows they may pay that
+  // have no charge yet (not the months of a subscription); a row paid by anyone has one.
   .get('/', async (c) => {
     const account = c.get('account')
-    const rows = await db.select(fields).from(payments).where(and(mine(account, payments.${recordKey}), ofTheirRows(account))).orderBy(desc(payments.id)).limit(200)
+    const rows = await db.select(fields).from(payments).where(and(mine(account, payments.${recordKey}), or(ofTheirRows(account), inArray(payments.status, ['paid', 'refunded'])))).orderBy(desc(payments.id)).limit(200)
     const dueCents = rows.filter((p) => p.status !== 'paid' && p.status !== 'refunded').reduce((s, p) => s + p.amountCents, 0)
     const unbilled: { table: string; id: number; amountCents: number }[] = []
     for (const table of TABLES) {
@@ -249,7 +261,7 @@ export const ${k}PaymentRoutes = new Hono<AccountEnv>()
               await db
                 .select({ id: payments.paidId })
                 .from(payments)
-                .where(and(eq(payments.paidTable, table), inArray(payments.paidId, own.map((r) => r.id)), ne(payments.status, 'refunded'), mine(account, payments.${recordKey})))
+                .where(and(eq(payments.paidTable, table), inArray(payments.paidId, own.map((r) => r.id)), ne(payments.status, 'refunded'), or(mine(account, payments.${recordKey}), eq(payments.status, 'paid'))))
             ).map((r) => r.id)
           : [],
       )
@@ -646,6 +658,8 @@ function spliceAll(text, pairs) {
 }
 
 const OPEN_SQL = "inArray(payments.status, ['due', 'pending', 'failed'])"
+// The charges a new payer takes over: not one the earlier payer is paying (pending), whose checkout stays theirs.
+const WAITING_SQL = "inArray(payments.status, ['due', 'failed'])"
 
 /** ofVisibleRows as crmrails 0.9.1 wrote it; apps of 0.9.0 get it first, then the 0.9.2 changes below. */
 const OF_VISIBLE_091 = "/** Charges whose paid row this user may see (whatever the row's status: a paid invoice too). */\nfunction ofVisibleRows(user: SessionUser) {\n  const parts = Object.entries(PAYABLE).map(([table, p]) => and(eq(payments.paidTable, table), inArray(payments.paidId, db.select({ id: p.id }).from(p.id.table).where(visibleTo(user, p.owner)))))\n  return parts.length ? or(...parts) : sql`1 = 0`\n}\n\n"
@@ -719,6 +733,76 @@ function billingUp(root, out) {
   out.changed.push(`${rel}: a charge whose table is no longer payable can still be refunded`)
 }
 
+/** SHA-256 of app/test/fake-pay.ts as crmrails 0.9.0-0.9.2 copied it. */
+const FAKE_PAY_092 = 'bbbb2065f578fb03a9813ad21f03e6c020a1f530c1e2d8587a124edce50571dd'
+
+/**
+ * 0.10 in app/api/_billing.ts and app/api/_payments.ts: one open checkout per charge (Pay again gives the open one, or
+ * closes it first), a charge paid already and paid again at the provider is noted for a refund, a pay link of a deleted
+ * row opens nothing; app/test/fake-pay.ts gets checkouts. Where the files are as crmrails 0.9.2 wrote them.
+ */
+function checkoutsUp(root, out) {
+  const dir = join(TEMPLATE_DIR, '..', 'payments', 'app')
+  const fresh = readFileSync(join(dir, 'api', '_billing.ts'), 'utf8')
+  const rel = 'app/api/_billing.ts'
+  const path = join(root, rel)
+  const text = readFileSync(path, 'utf8')
+  if (!text.includes('async function earlierCheckout(') && text.includes('export const entryOf')) {
+    const startAt = fresh.indexOf('  // One open checkout per charge')
+    const twiceAt = fresh.lastIndexOf('/**', fresh.indexOf('function paidTwice('))
+    const paidOld = "      if (payment.status === 'paid' || payment.status === 'refunded') outcome = 'paid already'\n"
+    const paidAt = fresh.indexOf("      if ((payment.status === 'paid'")
+    const refused = "  if (payment.status === 'paid' || payment.status === 'refunded') throw new HTTPException(409, { message: 'this is paid already' })\n"
+    const done = spliceAll(text, [
+      ["import { activeProvider, type WebhookResult } from './_payments'\n", "import { activeProvider, providers, type PaymentProvider, type WebhookResult } from './_payments'\n"],
+      [refused, refused + "  if (!(await rowExists(payment))) throw new HTTPException(409, { message: 'the row this charge was for is gone' })\n"],
+      [
+        "  const started = subscription ? await provider.createSubscription!(charge, returnUrl) : await provider.createPayment(charge, returnUrl)\n  if (provider.name !== 'manual') {\n    await db\n      .update(payments)\n      .set({ status: 'pending', provider: provider.name, providerId: started.paymentId, problem: null })\n      .where(and(eq(payments.id, payment.id), inArray(payments.status, [...OPEN])))\n  }\n  return { provider: provider.name, redirectUrl: started.redirectUrl }\n}\n\n",
+        fresh.slice(startAt, fresh.indexOf('export const hashToken')),
+      ],
+      ["export async function paymentByLink(token: string) {\n  const [row] = token.length >= 20 ? await db.select().from(payments).where(eq(payments.linkHash, hashToken(token))) : []\n  if (!row) throw", "/** The charge of a pay link; 404 also once the row it is for is deleted. */\nexport async function paymentByLink(token: string) {\n  const [row] = token.length >= 20 ? await db.select().from(payments).where(eq(payments.linkHash, hashToken(token))) : []\n  if (!row || !(await rowExists(row))) throw"],
+      ['/**\n * Record a verified webhook.', fresh.slice(twiceAt, fresh.indexOf('/**\n * Record a verified webhook.')) + '/**\n * Record a verified webhook.'],
+      [`${paidOld}      else if (r.amountCents`, fresh.slice(paidAt, fresh.indexOf('      } else if (r.amountCents', paidAt) + 30)],
+    ])
+    if (done) {
+      writeFileSync(path, ensureImport(done, ['isNull'], 'drizzle-orm'))
+      out.changed.push(`${rel}: Pay pressed again gives the checkout that is open; a charge paid already and paid again at the provider is noted for a refund; a pay link of a deleted row opens nothing`)
+    } else out.byHand.push(`${rel}: in startPayment, give the open checkout of a pending charge again (provider.checkout) or close it first (provider.closeCheckout), refuse a charge whose row is deleted; in paymentByLink, 404 when the row is deleted; in applyWebhook, a paid event of a charge paid already by another payment notes the overpayment in problem; as app/api/_billing.ts of a new app does`)
+  }
+  const prov = 'app/api/_payments.ts'
+  const ptext = readFileSync(join(root, prov), 'utf8')
+  const pfresh = readFileSync(join(dir, 'api', '_payments.ts'), 'utf8')
+  if (!ptext.includes('checkout?(paymentId: string)')) {
+    const slice = (from, to) => pfresh.slice(pfresh.indexOf(from), pfresh.indexOf(to))
+    const stripeAt = pfresh.indexOf('  async checkout(paymentId) {')
+    const done = spliceAll(ptext, [
+      ['export interface PaymentProvider {', slice('/** What became of a checkout', 'export interface PaymentProvider {') + 'export interface PaymentProvider {'],
+      ['  createSubscription?(charge: Charge, returnUrl: string): Promise<{ paymentId: string; redirectUrl: string | null }>\n', slice('  createSubscription?(charge', '  /**\n   * Check the request really comes')],
+      [
+        "async function stripeCall(path: string, form: URLSearchParams) {\n  // STRIPE_API_URL: another address of the same API (stripe-mock, a test double); unset in production.\n  const res = await payHttp.fetch(`${process.env.STRIPE_API_URL ?? 'https://api.stripe.com'}/v1/${path}`, {\n    method: 'POST',\n    headers: { authorization: `Bearer ${env('STRIPE_SECRET_KEY')}`, 'content-type': 'application/x-www-form-urlencoded' },\n    body: form,\n  })\n  const body = (await res.json()) as { id?: string; url?: string; error?: { message?: string } }\n  if (!res.ok || !body.id) throw new Error(`stripe: ${body.error?.message ?? res.status}`)\n  return { paymentId: body.id, redirectUrl: body.url ?? null }\n}\n",
+        slice('/** A request to the Stripe API', 'function checkoutForm(').slice(0, -1),
+      ],
+      ["  createSubscription: (charge, returnUrl) => stripeCall('checkout/sessions', checkoutForm(charge, returnUrl, 'subscription')),\n", "  createSubscription: (charge, returnUrl) => stripeCall('checkout/sessions', checkoutForm(charge, returnUrl, 'subscription')),\n" + pfresh.slice(stripeAt, pfresh.indexOf('  async verifyWebhook(req, rawBody) {'))],
+    ])
+    if (done) {
+      writeFileSync(join(root, prov), done)
+      out.changed.push(`${prov}: providers may give an open checkout again (checkout, closeCheckout); Stripe does`)
+    } else out.byHand.push(`${prov}: add checkout(paymentId) and closeCheckout(paymentId) to PaymentProvider and to stripe (GET /v1/checkout/sessions/:id, POST …/expire), as app/api/_payments.ts of a new app does; without them every Pay opens a new checkout`)
+  }
+  // The test helper: replaced only while it is word for word the one 0.9.2 copied.
+  const fake = join(root, 'app', 'test', 'fake-pay.ts')
+  if (existsSync(fake) && createHash('sha256').update(readFileSync(fake, 'utf8')).digest('hex') === FAKE_PAY_092) {
+    writeFileSync(fake, readFileSync(join(dir, 'test', 'fake-pay.ts'), 'utf8'))
+    out.changed.push('app/test/fake-pay.ts: the fake provider keeps its checkouts (fake.checkouts)')
+  }
+  addTexts(root, { known: { 'this is paid already; waiting for the provider to confirm it': RU['this is paid already; waiting for the provider to confirm it'], 'a payment of this is under way; try again in a few minutes': RU['a payment of this is under way; try again in a few minutes'] } })
+}
+
+/** toThem of app/api/<kind>-payments.ts as crmrails 0.9.2 wrote it: a charge being paid went over to the new payer too. */
+const toThem092 = (key) =>
+  `/** The charge of a row of theirs carries their ${words(key.replace(/Id$/, ''))}: one made before the row came to them goes over, while open. */\nasync function toThem(account: AccountEnv['Variables']['account'], payment: Payment) {\n  if (payment.${key} === account.${key} || payment.status === 'paid' || payment.status === 'refunded') return payment\n  const [moved] = await db\n    .update(payments)\n    .set({ ${key}: account.${key}, linkHash: null })\n    .where(and(eq(payments.id, payment.id), inArray(payments.status, ['due', 'pending', 'failed'])))\n    .returning()\n  return moved ?? payment\n}\n`
+const toThemNow = (fresh) => fresh.slice(fresh.lastIndexOf('/**', fresh.indexOf('async function toThem(')), fresh.indexOf('\n}\n', fresh.indexOf('async function toThem(')) + 3)
+
 /** The routes of accounts that pay (--for <kind>): a charge is theirs while its row is; one of their row comes over to them. */
 function accountRoutesUp(root, config, out) {
   const kinds = [...new Set(Object.values(config.payments ?? {}).filter((p) => p.for && p.for !== 'owner').map((p) => p.for))]
@@ -728,9 +812,13 @@ function accountRoutesUp(root, config, out) {
     const key = config.accounts?.[k]?.recordKey
     if (!key || !existsSync(path)) continue
     const text = readFileSync(path, 'utf8')
-    if (text.includes('function ofTheirRows(')) continue
+    if (text.includes('function ofTheirRows(')) {
+      accountRoutes010Up(root, rel, k, key, out)
+      continue
+    }
     const fresh = accountRoutes(k, key)
-    const block = fresh.slice(fresh.indexOf('/** Charges whose paid row is theirs now'), fresh.indexOf(`export const ${k}PaymentRoutes`))
+    // As 0.9.2 wrote it; accountRoutes010Up then brings it to this version.
+    const block = fresh.slice(fresh.indexOf('/** Charges whose paid row is theirs now'), fresh.indexOf(`export const ${k}PaymentRoutes`)).replace(toThemNow(fresh), () => toThem092(key))
     const oldTheir = `async function theirPayment(account: AccountEnv['Variables']['account'], id: number) {\n  const [row] = await db.select().from(payments).where(and(eq(payments.id, id), mine(account, payments.${key})))\n  if (!row) notFound('payment')\n  return row\n}\n\n`
     const pay = "    const payment = await chargeFor(table, await theirRow(c.get('account'), table, id))\n"
     const toThem = "    const payment = await toThem(c.get('account'), await chargeFor(table, await theirRow(c.get('account'), table, id)))\n"
@@ -750,7 +838,45 @@ function accountRoutesUp(root, config, out) {
     }
     writeFileSync(path, done)
     out.changed.push(`${rel}: a ${words(k)} reaches a charge only while its row is theirs; a row moved to them brings its open charges`)
+    accountRoutes010Up(root, rel, k, key, out)
   }
+}
+
+/**
+ * 0.10: a charge the earlier payer is paying stays theirs until its checkout is closed; a payer keeps seeing the charges
+ * they paid of a row that went to someone else, and a row paid by anyone is not listed as not billed.
+ */
+function accountRoutes010Up(root, rel, k, key, out) {
+  const path = join(root, rel)
+  const text = readFileSync(path, 'utf8')
+  const fresh = accountRoutes(k, key)
+  if (text.includes(toThemNow(fresh))) return
+  const listOld = `  // Their charges, what is due, and rows they may pay that have no charge yet (not the months of a subscription).\n  .get('/', async (c) => {\n    const account = c.get('account')\n    const rows = await db.select(fields).from(payments).where(and(mine(account, payments.${key}), ofTheirRows(account))).orderBy(desc(payments.id)).limit(200)\n`
+  const listAt = fresh.indexOf("  // Their charges (and those they paid")
+  const billed = `ne(payments.status, 'refunded'), mine(account, payments.${key})))`
+  const done = spliceAll(text, [
+    ["import { Hono } from 'hono'\nimport { z } from 'zod'\n", "import { Hono } from 'hono'\nimport { HTTPException } from 'hono/http-exception'\nimport { z } from 'zod'\n"],
+    ["import { chargeFor, payableOf, payableRow, returnUrl, startPayment } from './_billing'\n", "import { chargeFor, payableOf, payableRow, releasePending, returnUrl, startPayment } from './_billing'\n"],
+    [toThem092(key), toThemNow(fresh)],
+    [listOld, fresh.slice(listAt, fresh.indexOf('.limit(200)\n', listAt) + 12)],
+    [billed, `ne(payments.status, 'refunded'), or(mine(account, payments.${key}), eq(payments.status, 'paid'))))`],
+  ])
+  if (!done) {
+    out.byHand.push(`${rel}: in toThem move a charge to the new ${words(key.replace(/Id$/, ''))} only while due or failed, and one being paid (pending) only after releasePending(payment) from ./_billing closed its checkout (else 409); list the charges a ${words(k)} paid (paid, refunded) even after the row went to someone else; count a row as billed when any charge of it is paid; as app/api/${k}-payments.ts of a new app does`)
+    return
+  }
+  writeFileSync(path, done)
+  addTexts(root, { known: { 'a payment of this is under way; try again in a few minutes': RU['a payment of this is under way; try again in a few minutes'] } })
+  out.changed.push(`${rel}: a charge being paid stays with whoever started it until its checkout is closed; a ${words(k)} keeps seeing what they paid`)
+}
+
+/** The PATCH line that takes a row's charges not started yet to its new payer (--for <kind>), and the line 0.9.2 wrote. */
+function payerMove(T, p) {
+  const line = `if (data.${p.link} !== undefined) await db.update(payments).set({ ${p.payerKey}: row.${p.link}, linkHash: null }).where(and(eq(payments.paidTable, '${T}'), eq(payments.paidId, row.id), ${WAITING_SQL}))`
+  const what = words(p.link.replace(/Id$/, ''))
+  const comment = `    // Linked to another ${what}: its charges not started yet are now theirs to pay; one being paid stays with whoever started it (crmrails add payments --for ${p.for}).\n`
+  const old = line.replace(WAITING_SQL, OPEN_SQL)
+  return { line, comment, old, was: `    // Linked to another ${what}: its open charges are now theirs to pay (crmrails add payments --for ${p.for}).\n    ${old}\n` }
 }
 
 /**
@@ -764,6 +890,7 @@ export function ensureChargesFollowRows(root) {
   if (!existsSync(join(root, 'app', 'api', 'payments.ts')) || !existsSync(join(root, 'app', 'api', '_billing.ts'))) return out
   staffRoutesUp(root, out)
   billingUp(root, out)
+  checkoutsUp(root, out)
   const config = loadConfig(root)
   accountRoutesUp(root, config, out)
   // Only the charges of row moves already in a file: a move taken out by hand (OWNER_STAYS) is not written back.
@@ -774,6 +901,13 @@ export function ensureChargesFollowRows(root) {
     const api = `app/api/${T}.ts`
     if (!e || e.shared || !existsSync(join(root, api))) continue
     let routes = readFileSync(join(root, api), 'utf8')
+    const payer = p.payerKey && p.link ? payerMove(T, p) : null
+    // 0.9.2 moved a charge being paid (pending) too, so its payment was recorded under the new payer.
+    const upgradedPayer = payer && routes.includes(payer.was)
+    if (upgradedPayer) {
+      routes = routes.replace(payer.was, () => `${payer.comment}    ${payer.line}\n`)
+      writeFileSync(join(root, api), routes)
+    }
     const r = handlerRange(routes, 'patch', '/:id')
     const patch = r ? routes.slice(r[0], r[1]) : ''
     const lines = []
@@ -783,10 +917,11 @@ export function ensureChargesFollowRows(root) {
       const line = `if ('ownerId' in owner) await db.update(payments).set({ ownerId: row.ownerId }).where(and(eq(payments.paidTable, '${T}'), eq(payments.paidId, row.id)))`
       if (!routes.includes(line)) lines.push({ needs: `    const owner = data.${key} === undefined ? {} : { ownerId: await `, line: `    // Its charges (crmrails add payments) go with it to the new owner.\n    ${line}`, what: `a row moved to another ${key.replace(/Id$/, '')} takes its charges along`, hand: `when PATCH moves a row to another ${key.replace(/Id$/, '')} (a new owner), move its charges too: db.update(payments).set({ ownerId: row.ownerId }) where paidTable '${T}' and paidId row.id` })
     }
-    // A row linked to another account's record (--for <kind>): its open charges are now that account's to pay.
-    if (p.payerKey && p.link) {
-      const line = `if (data.${p.link} !== undefined) await db.update(payments).set({ ${p.payerKey}: row.${p.link}, linkHash: null }).where(and(eq(payments.paidTable, '${T}'), eq(payments.paidId, row.id), ${OPEN_SQL}))`
-      if (!routes.includes(line)) lines.push({ needs: "    const data = c.req.valid('json')\n", line: `    // Linked to another ${words(p.link.replace(/Id$/, ''))}: its open charges are now theirs to pay (crmrails add payments --for ${p.for}).\n    ${line}`, what: `a row linked to another ${words(p.link.replace(/Id$/, ''))} takes its open charges to that ${words(p.for)}`, hand: `when PATCH changes ${p.link}, set payments.${p.payerKey} = row.${p.link} (and linkHash null) on the row's open charges (paidTable '${T}', paidId row.id, status due, pending or failed)` })
+    // A row linked to another account's record (--for <kind>): its charges not started yet are now that account's to pay.
+    if (payer) {
+      if (upgradedPayer) out.changed.push(`${api}: a row linked to another ${words(p.link.replace(/Id$/, ''))} leaves a charge being paid with whoever started it`)
+      else if (routes.includes(payer.old)) out.byHand.push(`${api}: when PATCH changes ${p.link}, move only the row's charges with status due or failed (not pending: the earlier ${words(p.for)} is paying it), as app/api/${T}.ts of a new app does`)
+      else if (!routes.includes(payer.line)) lines.push({ needs: "    const data = c.req.valid('json')\n", line: `${payer.comment}    ${payer.line}`, what: `a row linked to another ${words(p.link.replace(/Id$/, ''))} takes its charges not started yet to that ${words(p.for)}`, hand: `when PATCH changes ${p.link}, set payments.${p.payerKey} = row.${p.link} (and linkHash null) on the row's charges not started yet (paidTable '${T}', paidId row.id, status due or failed)` })
     }
     if (!lines.length) continue
     // Right after the PATCH handler's own "if (!row) notFound(" line, and nowhere else; only where it has what the line reads.

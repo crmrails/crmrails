@@ -476,6 +476,8 @@
  "only a paid payment can be refunded": "Nur eine bezahlte Zahlung kann erstattet werden",
  "the row this charge was for is gone": "die Zeile dieser Zahlung gibt es nicht mehr",
  "row deleted": "Zeile gelöscht",
+ "this is paid already; waiting for the provider to confirm it": "Das ist bereits bezahlt; wir warten auf die Bestätigung des Zahlungsanbieters",
+ "a payment of this is under way; try again in a few minutes": "Eine Zahlung läuft bereits; versuchen Sie es in ein paar Minuten erneut",
  "Create an organization": "Organisation anlegen",
  "Organization": "Organisation",
  "Code for public links: {slug}": "Kennung für öffentliche Links: {slug}",

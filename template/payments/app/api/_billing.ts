@@ -8,7 +8,7 @@ import { and, desc, eq, inArray, isNull, ne, or, type SQL } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { db } from '../db/client'
 import { payments, paymentEvents } from '../db/schema'
-import { activeProvider, type WebhookResult } from './_payments'
+import { activeProvider, providers, type PaymentProvider, type WebhookResult } from './_payments'
 import { CURRENCY, PAYABLE, type Payable, type PayableRow, type Payment, type Tx } from './_payable'
 import { appLink } from './_signin'
 
@@ -170,6 +170,7 @@ export async function chargeMonth(table: string, period: string) {
 /** Start paying a charge with the active provider. The payer comes back to returnUrl; that page changes nothing. */
 export async function startPayment(payment: Payment, returnUrl: string, { subscription = false } = {}) {
   if (payment.status === 'paid' || payment.status === 'refunded') throw new HTTPException(409, { message: 'this is paid already' })
+  if (!(await rowExists(payment))) throw new HTTPException(409, { message: 'the row this charge was for is gone' })
   if (payableOf(payment.paidTable).kind === 'balance') payment = await currentCharge(payment)
   const provider = activeProvider()
   const p = payableOf(payment.paidTable)
@@ -182,14 +183,76 @@ export async function startPayment(payment: Payment, returnUrl: string, { subscr
   if (subscription && (p.kind !== 'subscription' || !provider.createSubscription)) {
     throw new HTTPException(409, { message: `${provider.name} keeps no subscriptions here; pay each month instead` })
   }
+  // One open checkout per charge: Pay pressed again gives the same page while it is open; the row's charges set aside
+  // (what it owed changed) have theirs closed.
+  await closeSetAside(payment, provider)
+  const again = await earlierCheckout(payment, provider, charge.amountCents, subscription)
+  if (again) return { provider: provider.name, redirectUrl: again }
   const started = subscription ? await provider.createSubscription!(charge, returnUrl) : await provider.createPayment(charge, returnUrl)
   if (provider.name !== 'manual') {
-    await db
+    // Only over the attempt read above: of two Pays at once, the second closes its own checkout and gives the first one's.
+    const [kept] = await db
       .update(payments)
       .set({ status: 'pending', provider: provider.name, providerId: started.paymentId, problem: null })
-      .where(and(eq(payments.id, payment.id), inArray(payments.status, [...OPEN])))
+      .where(and(eq(payments.id, payment.id), inArray(payments.status, [...OPEN]), payment.providerId ? eq(payments.providerId, payment.providerId) : isNull(payments.providerId)))
+      .returning({ id: payments.id })
+    if (!kept) {
+      await provider.closeCheckout?.(started.paymentId).catch(() => false)
+      const [now] = await db.select().from(payments).where(eq(payments.id, payment.id))
+      const url = now && (await earlierCheckout(now, provider, charge.amountCents, subscription))
+      if (!url) throw new HTTPException(409, { message: 'a payment of this is under way; try again in a few minutes' })
+      return { provider: provider.name, redirectUrl: url }
+    }
   }
   return { provider: provider.name, redirectUrl: started.redirectUrl }
+}
+
+/** Whether the row a charge is for is still there (and its table still payable), whatever its status. */
+async function rowExists(payment: Payment) {
+  const p = entryOf(payment.paidTable)
+  return !!p && (await db.select({ id: p.id }).from(p.id.table).where(eq(p.id, payment.paidId))).length > 0
+}
+
+/**
+ * The checkout a charge was started with, if it is still open for the same amount and kind: its page. One that asks for
+ * something else is closed first; one paid meanwhile answers 409. Null: start a new one.
+ */
+async function earlierCheckout(payment: Payment, provider: PaymentProvider, amountCents: number, subscription: boolean) {
+  if (payment.status !== 'pending' || payment.provider !== provider.name || !payment.providerId || !provider.checkout) return null
+  const was = await provider.checkout(payment.providerId)
+  if (was.state === 'paid') throw new HTTPException(409, { message: 'this is paid already; waiting for the provider to confirm it' })
+  if (was.state !== 'open') return null
+  if (was.amountCents === amountCents && was.currency.toUpperCase() === payment.currency && was.subscription === subscription) return was.redirectUrl
+  if (provider.closeCheckout && !(await provider.closeCheckout(payment.providerId))) throw new HTTPException(409, { message: 'a payment of this is under way; try again in a few minutes' })
+  return null
+}
+
+/** The checkouts still kept of the row's other failed charges (set aside: what it owed changed) are closed, so only this one can be paid. */
+async function closeSetAside(payment: Payment, provider: PaymentProvider) {
+  if (!provider.closeCheckout) return
+  const aside = await db
+    .select()
+    .from(payments)
+    .where(and(eq(payments.paidTable, payment.paidTable), eq(payments.paidId, payment.paidId), eq(payments.period, payment.period), ne(payments.id, payment.id), eq(payments.status, 'failed'), eq(payments.provider, provider.name)))
+  for (const c of aside) {
+    if (c.providerId && (await provider.closeCheckout(c.providerId).catch(() => false))) await db.update(payments).set({ providerId: null }).where(and(eq(payments.id, c.id), eq(payments.status, 'failed')))
+  }
+}
+
+/**
+ * A pending charge of a row that went to another payer: its checkout is closed and it is set back to failed, so the new
+ * payer can take it over. Null when that cannot be done (paid meanwhile, or the provider cannot close a checkout).
+ */
+export async function releasePending(payment: Payment): Promise<Payment | null> {
+  if (payment.status !== 'pending') return payment
+  const provider = Object.hasOwn(providers, payment.provider) ? providers[payment.provider] : undefined
+  if (payment.providerId && !(provider?.closeCheckout && (await provider.closeCheckout(payment.providerId).catch(() => false)))) return null
+  const [released] = await db
+    .update(payments)
+    .set({ status: 'failed' })
+    .where(and(eq(payments.id, payment.id), eq(payments.status, 'pending'), payment.providerId ? eq(payments.providerId, payment.providerId) : isNull(payments.providerId)))
+    .returning()
+  return released ?? null
 }
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
@@ -201,9 +264,10 @@ export async function newPayLink(paymentId: number) {
   return `/pay/${token}`
 }
 
+/** The charge of a pay link; 404 also once the row it is for is deleted. */
 export async function paymentByLink(token: string) {
   const [row] = token.length >= 20 ? await db.select().from(payments).where(eq(payments.linkHash, hashToken(token))) : []
-  if (!row) throw new HTTPException(404, { message: 'this pay link does not exist' })
+  if (!row || !(await rowExists(row))) throw new HTTPException(404, { message: 'this pay link does not exist' })
   return row
 }
 
@@ -274,6 +338,12 @@ async function paymentOf(tx: Tx, provider: string, r: WebhookResult): Promise<Pa
   return (await tx.select().from(payments).where(and(eq(payments.provider, provider), eq(payments.providerId, r.paymentId))))[0]
 }
 
+/** The note on a charge that was paid already when a provider confirmed another payment of it. */
+function paidTwice(payment: Payment, provider: string, r: WebhookResult) {
+  const before = payment.provider === 'manual' ? 'marked paid by hand' : `paid at ${payment.provider}`
+  return `overpaid by ${r.amountCents / 100} ${r.currency.toUpperCase()}: ${before}, then paid at ${provider} too (${r.paymentId}); refund that payment at ${provider}`
+}
+
 /**
  * Record a verified webhook. Each event counts once (payment_events); a paid event must carry the charge's own amount and
  * currency, or the charge stays unpaid with a note in `problem`. Returns what happened, for the log.
@@ -286,8 +356,12 @@ export async function applyWebhook(provider: string, r: WebhookResult): Promise<
     const payment = await paymentOf(tx, provider, r)
     let outcome = 'unknown payment'
     if (payment && r.status === 'paid') {
-      if (payment.status === 'paid' || payment.status === 'refunded') outcome = 'paid already'
-      else if (r.amountCents !== payment.amountCents || r.currency.toUpperCase() !== payment.currency) {
+      if ((payment.status === 'paid' || payment.status === 'refunded') && payment.provider === provider && payment.providerId === r.paymentId) outcome = 'paid already'
+      else if (payment.status === 'paid' || payment.status === 'refunded') {
+        // Paid twice (marked paid by hand, or paid at another checkout): the second payment is noted for a refund.
+        await tx.update(payments).set({ problem: paidTwice(payment, provider, r) }).where(eq(payments.id, payment.id))
+        outcome = 'paid twice'
+      } else if (r.amountCents !== payment.amountCents || r.currency.toUpperCase() !== payment.currency) {
         const problem = `${provider} reported ${r.amountCents / 100} ${r.currency}, the charge is ${payment.amountCents / 100} ${payment.currency}`
         await tx.update(payments).set({ problem }).where(eq(payments.id, payment.id))
         outcome = 'amount differs'

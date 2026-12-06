@@ -2069,12 +2069,14 @@ export async function addEntity(argv, { root = findRoot(), snapshot = true, migr
   saveConfig(root, fresh)
   // A bulk owner change of the table this one takes its owner from now moves these rows too.
   const { addFollowerMoves } = await import('./crm.mjs')
-  const movesAdded = addFollowerMoves(root, { adds: [plural] }).map((m) => m.file)
+  const moved = addFollowerMoves(root, { adds: [plural] })
+  const movesAdded = moved.map((m) => m.file)
 
   const out = entitySummary(e, Object.keys(files), tabs, activity.installed, opts.kind)
   const roles = Object.keys(loadConfig(root).roles ?? {})
   if (roles.length) out.push(`  roles  ${roles.join(', ')}: 403 on /api/${plural} until app/rights.ts gives it to them (crmrails help rights)`)
   if (movesAdded.length) out.push(`  owners ${movesAdded.join(', ')}: an owner change (bulk, or a handover of an --assign row) moves ${plural} along`)
+  for (const h of moved.byHand) out.push(`  by hand: ${h}`)
   if (rightsUpgrade.changed.length) out.push(`upgraded to app/rights.ts: ${rightsUpgrade.changed.join(', ')}`)
   for (const h of rightsUpgrade.byHand) out.push(`  by hand: ${h}`)
   if (pagerAdded) out.push('app/ui/kit.tsx: added Pager (the list pages use it)')

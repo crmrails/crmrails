@@ -32,12 +32,22 @@ export type WebhookResult = {
   eventId?: string
 }
 
+/** What became of a checkout a payment was started with (PaymentProvider.checkout). */
+export type Checkout = { state: 'open'; redirectUrl: string; amountCents: number; currency: string; subscription: boolean } | { state: 'paid' | 'closed' }
+
 export interface PaymentProvider {
   name: string
   /** Start a payment; the payer goes to redirectUrl and comes back to returnUrl. redirectUrl null: nothing online (manual). */
   createPayment(charge: Charge, returnUrl: string): Promise<{ paymentId: string; redirectUrl: string | null }>
   /** A monthly charge kept by the provider (card on file); webhooks then report each month as paid. Optional. */
   createSubscription?(charge: Charge, returnUrl: string): Promise<{ paymentId: string; redirectUrl: string | null }>
+  /**
+   * An earlier checkout of this payment (its paymentId): still open (its page, amount, currency, whether it is a
+   * subscription), paid (the webhook may still be on its way) or closed. Optional: without it every Pay opens a new one.
+   */
+  checkout?(paymentId: string): Promise<Checkout>
+  /** Close an open checkout so it can no longer be paid; false when it could not (paid meanwhile). Optional. */
+  closeCheckout?(paymentId: string): Promise<boolean>
   /**
    * Check the request really comes from the provider (a signature, or by asking the provider back) and read it.
    * null: not genuine (answered 400, nothing changes). 'ignored': genuine, but nothing to record.
@@ -74,15 +84,20 @@ export function verifyStripeSignature(header: string, rawBody: string, secret: s
   })
 }
 
-async function stripeCall(path: string, form: URLSearchParams) {
+/** A request to the Stripe API: a form POSTed, or a GET without one. */
+async function stripeApi(path: string, form?: URLSearchParams) {
   // STRIPE_API_URL: another address of the same API (stripe-mock, a test double); unset in production.
   const res = await payHttp.fetch(`${process.env.STRIPE_API_URL ?? 'https://api.stripe.com'}/v1/${path}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${env('STRIPE_SECRET_KEY')}`, 'content-type': 'application/x-www-form-urlencoded' },
+    method: form ? 'POST' : 'GET',
+    headers: { authorization: `Bearer ${env('STRIPE_SECRET_KEY')}`, ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
     body: form,
   })
-  const body = (await res.json()) as { id?: string; url?: string; error?: { message?: string } }
-  if (!res.ok || !body.id) throw new Error(`stripe: ${body.error?.message ?? res.status}`)
+  return { ok: res.ok, status: res.status, body: (await res.json()) as StripeObject & { id?: string; url?: string; error?: { message?: string } } }
+}
+
+async function stripeCall(path: string, form: URLSearchParams) {
+  const { ok, status, body } = await stripeApi(path, form)
+  if (!ok || !body.id) throw new Error(`stripe: ${body.error?.message ?? status}`)
   return { paymentId: body.id, redirectUrl: body.url ?? null }
 }
 
@@ -112,6 +127,21 @@ export const stripe: PaymentProvider = {
   name: 'stripe',
   createPayment: (charge, returnUrl) => stripeCall('checkout/sessions', checkoutForm(charge, returnUrl, 'payment')),
   createSubscription: (charge, returnUrl) => stripeCall('checkout/sessions', checkoutForm(charge, returnUrl, 'subscription')),
+  async checkout(paymentId) {
+    // Only a Checkout Session (cs_…) can be given again; a payment intent (pi_…) means it was paid.
+    if (!paymentId.startsWith('cs_')) return { state: 'paid' }
+    const { ok, status, body: s } = await stripeApi(`checkout/sessions/${encodeURIComponent(paymentId)}`)
+    if (status === 404) return { state: 'closed' }
+    if (!ok) throw new Error(`stripe: ${s.error?.message ?? status}`)
+    if (s.status === 'open' && typeof s.url === 'string') return { state: 'open', redirectUrl: s.url, amountCents: Number(s.amount_total), currency: String(s.currency ?? ''), subscription: s.mode === 'subscription' }
+    return { state: s.status === 'complete' ? 'paid' : 'closed' }
+  },
+  async closeCheckout(paymentId) {
+    if (!paymentId.startsWith('cs_')) return false
+    const { ok } = await stripeApi(`checkout/sessions/${encodeURIComponent(paymentId)}/expire`, new URLSearchParams())
+    // Expired already counts as closed; a session paid meanwhile cannot be expired.
+    return ok || (await stripe.checkout!(paymentId)).state === 'closed'
+  },
   async verifyWebhook(req, rawBody) {
     if (!verifyStripeSignature(req.headers.get('stripe-signature') ?? '', rawBody, env('STRIPE_WEBHOOK_SECRET'))) return null
     const event = JSON.parse(rawBody) as { id?: string; type?: string; data?: { object?: StripeObject } }

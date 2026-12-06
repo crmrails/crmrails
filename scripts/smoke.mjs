@@ -4,13 +4,15 @@
 //        node scripts/smoke.mjs --jobs [N]   (or SMOKE_JOBS=N): the sections in N worker processes, each with its own temp
 // folder, port range, Postgres cluster; N defaults to min(4, cpus - 2). Output: one block per section, then the same last
 // line as a sequential run. SMOKE_TIMES=1 prints each section's seconds to stderr (the table SECTION_SECONDS below).
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|problems|move|theme|rights|leaks|langs|visual|changes runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|problems|move|theme|rights|leaks|langs|visual|changes|stripe-live runs one section (main + entity share one app, so entity implies main).
+// stripe-live runs only with STRIPE_SECRET_KEY set to a Stripe test-mode key (sk_test_…): an app's payments against Stripe's
+// own test mode (real Checkout Sessions and a PaymentIntent paid with pm_card_visa); without it the section says why and passes.
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
 import { availableParallelism, tmpdir } from 'node:os'
@@ -24,9 +26,9 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'problems', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'problems', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes', 'stripe-live']
 // Every section in the order a sequential run takes them.
-const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'problems', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
+const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'problems', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes', 'stripe-live']
 // Set by --jobs for its worker processes: the comma-separated sections this worker runs (SMOKE_ONLY is applied by the coordinator).
 const WORKER = process.env.SMOKE_WORKER_SECTIONS
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (WORKER !== undefined ? WORKER.split(',').includes(section) : !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
@@ -77,6 +79,7 @@ const SECTION_SECONDS = {
   langs: [22, 34],
   visual: [65, 68],
   changes: [60, 90],
+  'stripe-live': [20, 25],
 }
 
 /**
@@ -86,7 +89,10 @@ const SECTION_SECONDS = {
  */
 const RUN_ALONE = []
 const JOBS = WORKER === undefined ? jobsWanted() : 0
+// stripe-live (opt-in) reads a Stripe test key; no other section's app gets it in its environment.
+const STRIPE_LIVE_KEY = process.env.STRIPE_SECRET_KEY ?? ''
 if (JOBS) process.exit(await coordinate(JOBS))
+delete process.env.STRIPE_SECRET_KEY
 const work = mkdtempSync(join(tmpdir(), 'crmrails-smoke-'))
 // crmrails try builds the Dockerfile when Docker runs; only the docker section does (each app would build an image).
 process.env.CRMRAILS_DOCKER = 'off'
@@ -321,6 +327,7 @@ const SECTION_RUN = {
   langs: langsSection,
   visual: visualSection,
   changes: changesSection,
+  'stripe-live': stripeLiveSection,
 }
 try {
   if (PG) await startPostgres()
@@ -355,6 +362,132 @@ try {
 
 console.log(failures ? `\n${failures} failed` : '\nall passed')
 process.exit(failures ? 1 : 0)
+
+// ---- stripe-live (opt-in): an app's invoices paid through Stripe's own test mode ----
+async function stripeLiveSection() {
+  const key = STRIPE_LIVE_KEY
+  if (!key) return console.log('- stripe-live skipped: STRIPE_SECRET_KEY is not set (opt-in: a Stripe test-mode secret key, sk_test_…)')
+  if (!/^(sk|rk)_test_/.test(key)) return console.log('- stripe-live skipped: STRIPE_SECRET_KEY is not a test-mode key; this section never runs against live mode')
+  const stripe = async (method, path, form) => {
+    const res = await fetch(`https://api.stripe.com/v1/${path}`, { method, headers: { authorization: `Bearer ${key}`, ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, body: form ? new URLSearchParams(form) : undefined })
+    return { status: res.status, body: await res.json() }
+  }
+  const base = join(work, 'stripe-live')
+  mkdirSync(base, { recursive: true })
+  const sapp = join(base, 'app')
+  const scli = (...args) => spawnSync('node', [CLI, ...args], { cwd: sapp, encoding: 'utf8' })
+  const made = [createSync(['app'], { cwd: base, encoding: 'utf8' }), scli('add', 'entity', 'clients', 'name:text:required', 'email:email'), scli('add', 'invoices', '--customer', 'clients')]
+  ok(made.every((r) => r.status === 0), `an app with invoices for stripe-live (${made.map((r) => r.stderr.trim()).filter(Boolean).join(' | ').slice(0, 300)})`)
+  // The webhook secret is made here and given to the app; events are Stripe's objects, signed with it as Stripe signs them.
+  // No webhook endpoint is made at Stripe (nothing stays in the account).
+  const WHSEC = `whsec_${randomBytes(24).toString('hex')}`
+  const SPORT = await freePort()
+  const opened = new Set()
+  const sessionOf = (url) => String(url ?? '').match(/cs_test_[A-Za-z0-9]+/)?.[0]
+  await startServer({ PAYMENTS_PROVIDER: 'stripe', PAYMENTS_CURRENCY: 'USD', STRIPE_SECRET_KEY: key, STRIPE_WEBHOOK_SECRET: WHSEC, APP_URL: `http://localhost:${SPORT}` }, { cwd: sapp, port: SPORT })
+  const deliver = async (event) => {
+    const body = JSON.stringify(event)
+    const t = Math.floor(Date.now() / 1000)
+    const res = await fetchAgain(`http://localhost:${SPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': `t=${t},v1=${createHmac('sha256', WHSEC).update(`${t}.${body}`).digest('hex')}` }, body })
+    return res.status
+  }
+  // Paid at Stripe: a PaymentIntent of the session's amount confirmed with Stripe's test card; the session completed with it
+  // is delivered as Stripe sends checkout.session.completed (Checkout's own page is not driven here).
+  const payAtStripe = async (sessionId) => {
+    const s = (await stripe('GET', `checkout/sessions/${sessionId}`)).body
+    const pi = (await stripe('POST', 'payment_intents', { amount: String(s.amount_total), currency: s.currency, payment_method: 'pm_card_visa', confirm: 'true', 'automatic_payment_methods[enabled]': 'true', 'automatic_payment_methods[allow_redirects]': 'never', 'metadata[crmrails_smoke]': sessionId })).body
+    const event = { id: `evt_crmrails_smoke_${randomBytes(8).toString('hex')}`, object: 'event', type: 'checkout.session.completed', livemode: false, created: Math.floor(Date.now() / 1000), data: { object: { ...s, status: 'complete', payment_status: 'paid', payment_intent: pi.id } } }
+    return { session: s, pi, event }
+  }
+  const realEvent = async (type, id) => {
+    for (let i = 0; i < 20; i++) {
+      const found = ((await stripe('GET', `events?type=${type}&limit=20`)).body.data ?? []).find((e) => e.data?.object?.id === id)
+      if (found) return found
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return null
+  }
+  const eventsOf = (key) => sqlite(join(sapp, 'data.db'), `(db) => db.query("select count(*) as n from payment_events where provider = 'stripe' and key = '${key}'").get()`)?.n
+  try {
+    const admin = session(SPORT)
+    await admin('POST', '/auth/setup', { email: 'boss@live.test', password: 'secret123', name: 'Boss' })
+    const client = (await admin('POST', '/clients', { name: 'Live Client', email: 'client@live.test' })).body
+    const invoiceOf = async (cents) => {
+      const inv = (await admin('POST', '/invoices', { customerId: client.id, lines: [{ description: 'crmrails smoke', quantity: 1, unitCents: cents }] })).body
+      await admin('POST', `/invoices/${inv.id}/send`)
+      return inv
+    }
+
+    // 1. An invoice of $25.00: Pay, Pay again: one Checkout Session at Stripe, open, for $25.00.
+    const inv1 = await invoiceOf(2500)
+    const charge1 = (await admin('POST', '/payments/charge', { table: 'invoices', id: inv1.id })).body
+    const pay1 = await admin('POST', `/payments/${charge1.id}/pay`)
+    const pay1again = await admin('POST', `/payments/${charge1.id}/pay`)
+    const s1 = sessionOf(pay1.body.redirectUrl)
+    if (s1) opened.add(s1)
+    const atStripe1 = s1 ? (await stripe('GET', `checkout/sessions/${s1}`)).body : {}
+    ok(
+      pay1.status === 200 && !!s1 && pay1again.status === 200 && pay1again.body.redirectUrl === pay1.body.redirectUrl && atStripe1.status === 'open' && atStripe1.amount_total === 2500 && atStripe1.currency === 'usd' && atStripe1.client_reference_id === String(charge1.id),
+      `stripe-live: Pay twice on a $25.00 invoice gives one Checkout Session, open at Stripe for 2500 usd with the charge as its reference (${pay1.status}/${pay1again.status}, ${s1}, ${atStripe1.status} ${atStripe1.amount_total} ${atStripe1.currency}${atStripe1.error ? ' ' + atStripe1.error.message : ''})`,
+    )
+
+    // 2. Paid at Stripe (pm_card_visa); the completed session delivered, signed: the invoice is paid. Delivered again: ignored.
+    const paid1 = await payAtStripe(s1)
+    const hook1 = await deliver(paid1.event)
+    const inv1Now = (await admin('GET', `/invoices/${inv1.id}`)).body
+    const charge1Now = (await admin('GET', `/payments/${charge1.id}`)).body
+    ok(
+      paid1.pi.status === 'succeeded' && hook1 === 200 && inv1Now.status === 'paid' && inv1Now.paidCents === 2500 && charge1Now.status === 'paid' && charge1Now.providerId === paid1.pi.id && !charge1Now.problem,
+      `stripe-live: a PaymentIntent of 2500 usd confirmed with pm_card_visa (${paid1.pi.status ?? paid1.pi.error?.message}); its checkout.session.completed marks the charge paid (${charge1Now.status}, ${charge1Now.providerId === paid1.pi.id ? 'the PaymentIntent recorded' : charge1Now.providerId}) and the invoice paid (${inv1Now.status} ${inv1Now.paidCents})`,
+    )
+    const again1 = await deliver(paid1.event)
+    const charge1Again = (await admin('GET', `/payments/${charge1.id}`)).body
+    ok(again1 === 200 && eventsOf(paid1.event.id) === 1 && charge1Again.status === 'paid' && !charge1Again.problem && (await admin('GET', `/invoices/${inv1.id}`)).body.paidCents === 2500, `stripe-live: the same event delivered twice is counted once; nothing changes (${again1}, ${eventsOf(paid1.event.id)} recorded, problem ${charge1Again.problem})`)
+    const realPaid = await realEvent('payment_intent.succeeded', paid1.pi.id)
+    const realHook = realPaid ? await deliver(realPaid) : 0
+    ok(!!realPaid && realHook === 200 && (await admin('GET', `/payments/${charge1.id}`)).body.status === 'paid', `stripe-live: Stripe's own payment_intent.succeeded event of that payment, signed and delivered, is accepted and changes nothing (${realPaid?.id ?? 'not found'} ${realHook})`)
+
+    // 3. A partial payment: $40.00 owed, Pay opens a session; $15.00 comes by bank transfer; Pay again asks Stripe for the
+    // $25.00 left on a new session and the $40.00 one is expired at Stripe; paid, the invoice is paid in two parts.
+    const inv2 = await invoiceOf(4000)
+    const charge2 = (await admin('POST', '/payments/charge', { table: 'invoices', id: inv2.id })).body
+    const pay2 = await admin('POST', `/payments/${charge2.id}/pay`)
+    const s2a = sessionOf(pay2.body.redirectUrl)
+    if (s2a) opened.add(s2a)
+    const part = await admin('POST', `/invoices/${inv2.id}/mark-paid`, { amountCents: 1500 })
+    const partly = (await admin('GET', `/invoices/${inv2.id}`)).body
+    const charge2b = (await admin('POST', '/payments/charge', { table: 'invoices', id: inv2.id })).body
+    const pay2b = await admin('POST', `/payments/${charge2b.id}/pay`)
+    const s2b = sessionOf(pay2b.body.redirectUrl)
+    if (s2b) opened.add(s2b)
+    const was2a = s2a ? (await stripe('GET', `checkout/sessions/${s2a}`)).body : {}
+    const now2b = s2b ? (await stripe('GET', `checkout/sessions/${s2b}`)).body : {}
+    ok(
+      pay2.status === 200 && part.status === 200 && partly.status === 'partly_paid' && charge2b.id !== charge2.id && charge2b.amountCents === 2500 && pay2b.status === 200 && !!s2b && s2b !== s2a && was2a.status === 'expired' && now2b.status === 'open' && now2b.amount_total === 2500,
+      `stripe-live: $15.00 of $40.00 paid by transfer (${partly.status}); Pay asks Stripe for the $25.00 left on a new session (${now2b.status} ${now2b.amount_total}) and the $40.00 session is expired at Stripe (${was2a.status})`,
+    )
+    const realExpired = s2a ? await realEvent('checkout.session.expired', s2a) : null
+    const expiredHook = realExpired ? await deliver(realExpired) : 0
+    const paid2 = await payAtStripe(s2b)
+    const hook2 = await deliver(paid2.event)
+    const inv2Now = (await admin('GET', `/invoices/${inv2.id}`)).body
+    ok(
+      !!realExpired && expiredHook === 200 && paid2.pi.status === 'succeeded' && hook2 === 200 && inv2Now.status === 'paid' && inv2Now.paidCents === 4000,
+      `stripe-live: Stripe's checkout.session.expired of the $40.00 session changes nothing (${realExpired?.id ?? 'not found'} ${expiredHook}); the $25.00 paid at Stripe settles the invoice (${inv2Now.status} ${inv2Now.paidCents})`,
+    )
+    const dup2 = await deliver(paid2.event)
+    ok(dup2 === 200 && eventsOf(paid2.event.id) === 1 && (await admin('GET', `/invoices/${inv2.id}`)).body.paidCents === 4000, `stripe-live: the second delivery of that event is ignored (${dup2}, ${eventsOf(paid2.event.id)} recorded)`)
+  } finally {
+    await stopServer()
+    // Clean up at Stripe: every session this run opened that is still open is expired (PaymentIntents paid in test mode stay).
+    const left = []
+    for (const id of opened) {
+      const s = (await stripe('GET', `checkout/sessions/${id}`)).body
+      if (s.status === 'open') left.push([id, (await stripe('POST', `checkout/sessions/${id}/expire`, {})).body.status])
+    }
+    ok(left.every(([, st]) => st === 'expired'), `stripe-live: ${opened.size} sessions opened; ${left.length} still open expired at Stripe (${left.map(([id, st]) => `${id.slice(0, 16)}… ${st}`).join(', ') || 'none open'})`)
+  }
+}
 
 /** An app as crmrails before 0.10 made it, but for the error log: no Changes page (app/api/changes.ts, its page, mount, menu entry, 'changes' in ADMIN_ONLY). */
 function dropChangesPage(dir) {
@@ -4614,7 +4747,8 @@ async function paymentsSection() {
   const adds = [
     pcli('add', 'entity', 'families', 'name:text:required'),
     pcli('add', 'entity', 'memberships', 'student:text:required', 'fee:money:required', 'family:ref:families:required'),
-    pcli('add', 'accounts', 'parent', '--record', 'families', '--sees', 'memberships'),
+    pcli('add', 'entity', 'lessons', 'topic:text:required', 'price:money:required', 'family:ref:families:required'),
+    pcli('add', 'accounts', 'parent', '--record', 'families', '--sees', 'memberships', '--sees', 'lessons'),
     pcli('add', 'entity', 'clients', 'name:text:required'),
     pcli('add', 'entity', 'packs', 'client:ref:clients:required', 'classes:int:required', 'price:money:required'),
     pcli('add', 'entity', 'visits', 'day:date:required', 'client:ref:clients:required'),
@@ -4633,9 +4767,10 @@ async function paymentsSection() {
   const monthly = pcli('add', 'payments', 'memberships', '--amount', 'fee', '--for', 'parent', '--kind', 'subscription')
   const pack = pcli('add', 'payments', 'packs', '--kind', 'package', '--uses', 'visits')
   const invoice = pcli('add', 'payments', 'invoices')
+  const lessonsPay = pcli('add', 'payments', 'lessons', '--for', 'parent')
   const file = (rel) => readFileSync(join(papp, rel), 'utf8')
   ok(
-    [monthly, pack, invoice].every((r) => r.status === 0) &&
+    [monthly, pack, invoice, lessonsPay].every((r) => r.status === 0) &&
       file('app/jobs/index.ts').includes('membershipsCharges') &&
       file('app/api/visits.ts').includes('takePackCredit(tx, row.clientId') &&
       file('app/ui/pages/InvoiceCard.tsx').includes("<PaymentsTab table='invoices'") &&
@@ -4661,7 +4796,7 @@ async function paymentsSection() {
       [
         ['app/api/_billing.ts', 'const key = r.eventId ?? `${r.paymentId}:${r.status}:${r.amountCents}`', 'const key = crypto.randomUUID()'],
         ['app/api/_billing.ts', ".set({ ...set, status: 'paid', paidAt: new Date(), problem: null })\n    .where(and(eq(payments.id, payment.id), inArray(payments.status, [...OPEN])))", ".set({ ...set, status: 'paid', paidAt: new Date(), problem: null })\n    .where(eq(payments.id, payment.id))"],
-        ['app/api/_billing.ts', "if (payment.status === 'paid' || payment.status === 'refunded') outcome = 'paid already'", "if (Number('0')) outcome = 'paid already'"],
+        ['app/api/_billing.ts', "if ((payment.status === 'paid' || payment.status === 'refunded') && payment.provider === provider && payment.providerId === r.paymentId) outcome = 'paid already'\n      else if (payment.status === 'paid' || payment.status === 'refunded') {", "if (Number('0')) outcome = 'paid already'\n      else if (Number('0')) {"],
       ],
       /delivered twice changed packCredits/,
     ],
@@ -4683,21 +4818,46 @@ async function paymentsSection() {
   // (payments.ts, _billing.ts), a parent reaches a charge only while its row is their family's, and a membership moved to
   // another family takes its open charges along (parent-payments.ts, the PATCH of memberships).
   {
-    const files = ['app/api/payments.ts', 'app/api/_billing.ts', 'app/api/parent-payments.ts', 'app/api/memberships.ts']
+    const files = ['app/api/payments.ts', 'app/api/_billing.ts', 'app/api/_payments.ts', 'app/test/fake-pay.ts', 'app/api/parent-payments.ts', 'app/api/memberships.ts']
     const fresh = Object.fromEntries(files.map((f) => [f, file(f)]))
-    const payerLine = "    // Linked to another family: its open charges are now theirs to pay (crmrails add payments --for parent).\n    if (data.familyId !== undefined) await db.update(payments).set({ familyId: row.familyId, linkHash: null }).where(and(eq(payments.paidTable, 'memberships'), eq(payments.paidId, row.id), inArray(payments.status, ['due', 'pending', 'failed'])))\n"
+    const payerLine = "    // Linked to another family: its charges not started yet are now theirs to pay; one being paid stays with whoever started it (crmrails add payments --for parent).\n    if (data.familyId !== undefined) await db.update(payments).set({ familyId: row.familyId, linkHash: null }).where(and(eq(payments.paidTable, 'memberships'), eq(payments.paidId, row.id), inArray(payments.status, ['due', 'failed'])))\n"
+    const payerLine092 = "    // Linked to another family: its open charges are now theirs to pay (crmrails add payments --for parent).\n    if (data.familyId !== undefined) await db.update(payments).set({ familyId: row.familyId, linkHash: null }).where(and(eq(payments.paidTable, 'memberships'), eq(payments.paidId, row.id), inArray(payments.status, ['due', 'pending', 'failed'])))\n"
+    const diffOf = (list) => list.filter((f) => file(f) !== fresh[f]).map((f) => { const a = file(f).split('\n'), b = fresh[f].split('\n'), i = a.findIndex((l, n) => l !== b[n]); return ` ${f}:${i + 1} ${JSON.stringify(a[i])} vs ${JSON.stringify(b[i])}` }).join('')
     const old = {
       'app/api/payments.ts': paymentsTs091(fresh['app/api/payments.ts']),
-      'app/api/_billing.ts': billingTs091(fresh['app/api/_billing.ts']),
-      'app/api/parent-payments.ts': accountPaymentsTs091(fresh['app/api/parent-payments.ts'], 'parent', 'familyId'),
+      'app/api/_billing.ts': billingTs091(billingTs092(fresh['app/api/_billing.ts'])),
+      'app/api/_payments.ts': providersTs092(fresh['app/api/_payments.ts']),
+      'app/test/fake-pay.ts': fakePayTs092(fresh['app/test/fake-pay.ts']),
+      'app/api/parent-payments.ts': accountPaymentsTs091(accountPaymentsTs092(fresh['app/api/parent-payments.ts'], 'parent', 'familyId'), 'parent', 'familyId'),
       'app/api/memberships.ts': fresh['app/api/memberships.ts'].replace(payerLine, ''),
     }
     for (const f of files) writeFileSync(join(papp, f), old[f])
     const up = pcli('upgrade')
     const same = files.filter((f) => file(f) === fresh[f])
-    const said = ['app/api/payments.ts: admins also find the charges whose row is gone', 'app/api/_billing.ts: a charge whose table is no longer payable can still be refunded', 'app/api/parent-payments.ts: a parent reaches a charge only while its row is theirs', 'app/api/memberships.ts: a row linked to another family takes its open charges to that parent']
+    const said = ['app/api/payments.ts: admins also find the charges whose row is gone', 'app/api/_billing.ts: a charge whose table is no longer payable can still be refunded', 'app/api/_billing.ts: Pay pressed again gives the checkout that is open', 'app/api/_payments.ts: providers may give an open checkout again', 'app/test/fake-pay.ts: the fake provider keeps its checkouts', 'app/api/parent-payments.ts: a parent reaches a charge only while its row is theirs', 'app/api/parent-payments.ts: a charge being paid stays with whoever started it', 'app/api/memberships.ts: a row linked to another family takes its charges not started yet to that parent']
     const has = [['app/api/payments.ts', 'function rowGone('], ['app/api/_billing.ts', 'export const entryOf'], ['app/api/parent-payments.ts', 'function ofTheirRows('], ['app/api/memberships.ts', payerLine]].every(([f, x]) => file(f).includes(x))
-    ok(up.status === 0 && has && same.length === files.length && said.every((x) => up.stdout.includes(x)) && checkOf().ok, `crmrails upgrade brings a 0.9.1 app's payment routes, ledger and PATCH to what a new app has, and says what it changed (${same.length}/${files.length} the same${files.filter((f) => !same.includes(f)).map((f) => { const a = file(f).split('\n'), b = fresh[f].split('\n'), i = a.findIndex((l, n) => l !== b[n]); return ` ${f}:${i + 1} ${JSON.stringify(a[i])} vs ${JSON.stringify(b[i])}` }).join('')}; ${up.stdout.split('\n').filter((l) => l.startsWith('Changed')).join(' | ').slice(0, 600)}${up.stderr.slice(0, 200)})`)
+    ok(up.status === 0 && has && same.length === files.length && said.every((x) => up.stdout.includes(x)) && checkOf().ok, `crmrails upgrade brings a 0.9.1 app's payment routes, ledger, providers, test helper and PATCH to what a new app has, and says what it changed (${same.length}/${files.length} the same${diffOf(files)}; ${up.stdout.split('\n').filter((l) => l.startsWith('Changed')).join(' | ').slice(0, 900)}${up.stderr.slice(0, 200)})`)
+    // An app of 0.9.2: one checkout per charge, a second payment noted, pay links of deleted rows, a charge being paid
+    // left with its payer, paid charges kept in sight; each file as crmrails 0.9.2 wrote it.
+    const old092 = {
+      'app/api/_billing.ts': billingTs092(fresh['app/api/_billing.ts']),
+      'app/api/_payments.ts': providersTs092(fresh['app/api/_payments.ts']),
+      'app/test/fake-pay.ts': fakePayTs092(fresh['app/test/fake-pay.ts']),
+      'app/api/parent-payments.ts': accountPaymentsTs092(fresh['app/api/parent-payments.ts'], 'parent', 'familyId'),
+      'app/api/memberships.ts': fresh['app/api/memberships.ts'].replace(payerLine, payerLine092),
+    }
+    const files092 = Object.keys(old092)
+    for (const f of files092) writeFileSync(join(papp, f), old092[f])
+    const changed092 = files092.filter((f) => file(f) !== fresh[f])
+    const up092 = pcli('upgrade')
+    const said092 = ['app/api/_billing.ts: Pay pressed again gives the checkout that is open', 'app/api/_payments.ts: providers may give an open checkout again', 'app/test/fake-pay.ts: the fake provider keeps its checkouts', 'app/api/parent-payments.ts: a charge being paid stays with whoever started it', 'app/api/memberships.ts: a row linked to another family leaves a charge being paid with whoever started it']
+    ok(changed092.length === files092.length && up092.status === 0 && files092.every((f) => file(f) === fresh[f]) && said092.every((x) => up092.stdout.includes(x)) && checkOf().ok, `crmrails upgrade brings a 0.9.2 app's ledger, providers, test helper, parent routes and PATCH to what a new app has (${changed092.length} downgraded;${diffOf(files092)} ${up092.stdout.split('\n').filter((l) => l.startsWith('Changed')).join(' | ').slice(0, 900)}${up092.stderr.slice(0, 200)})`)
+    // Hand-edited: a 0.9.2 ledger whose startPayment was changed is left as it is, with what to do by hand.
+    const hand092 = old092['app/api/_billing.ts'].replace("  if (provider.name !== 'manual') {\n    await db\n", "  if (provider.name !== 'manual' && started.paymentId) {\n    await db\n")
+    writeFileSync(join(papp, 'app/api/_billing.ts'), hand092)
+    const left092 = pcli('upgrade')
+    ok(left092.status === 1 && file('app/api/_billing.ts') === hand092 && left092.stdout.includes('  by hand: app/api/_billing.ts: in startPayment, give the open checkout of a pending charge again'), `a hand-edited 0.9.2 _billing.ts is left as it is, with what to do by hand (${left092.status}; ${left092.stdout.split('\n').filter((l) => l.includes('_billing.ts')).join(' | ').slice(0, 300)})`)
+    writeFileSync(join(papp, 'app/api/_billing.ts'), fresh['app/api/_billing.ts'])
     // A 0.9.0 payments.ts whose doc comment above visiblePayment was taken out: nothing is spliced at a guessed place.
     const handEdited = paymentsTs090(paymentsTs091(fresh['app/api/payments.ts'])).replace('/** Charge `id`, if this user may see it; else 404. */\n', '')
     writeFileSync(join(papp, 'app/api/payments.ts'), handEdited)
@@ -4709,22 +4869,38 @@ async function paymentsSection() {
   // Over HTTP: Stripe as the provider, its API answered by a fake on this machine, its webhooks signed here.
   const { createServer: httpServer } = await import('node:http')
   const sessions = []
+  // Checkout Sessions as Stripe keeps them: open until paid (state 'complete') or expired (by the app, or by the test).
+  const state = new Map()
   const stripeApi = httpServer((req, res) => {
     let raw = ''
     req.on('data', (d) => (raw += d))
     req.on('end', () => {
+      const send = (code, body) => (res.writeHead(code, { 'content-type': 'application/json' }), res.end(JSON.stringify(body)))
+      const one = req.url.match(/^\/v1\/checkout\/sessions\/(cs_test_\d+)(\/expire)?$/)
+      if (one) {
+        const [, id, expire] = one
+        const s = sessions[Number(id.slice(8)) - 1]
+        if (!s) return send(404, { error: { message: 'No such checkout.session' } })
+        if (expire) {
+          if (state.get(id) !== 'open') return send(400, { error: { message: `Only Checkout Sessions with a status in ["open"] can be expired; this one is ${state.get(id)}` } })
+          state.set(id, 'expired')
+          s.expired = true
+        }
+        return send(200, { id, status: state.get(id), url: state.get(id) === 'open' ? `https://checkout.stripe.test/${id}` : null, amount_total: Number(s.form['line_items[0][price_data][unit_amount]']), currency: s.form['line_items[0][price_data][currency]'], mode: s.form.mode })
+      }
       const form = Object.fromEntries(new URLSearchParams(raw))
       sessions.push({ path: req.url, auth: req.headers.authorization, form })
       const id = `cs_test_${sessions.length}`
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ id, url: `https://checkout.stripe.test/${id}` }))
+      state.set(id, 'open')
+      send(200, { id, url: `https://checkout.stripe.test/${id}` })
     })
   })
   const SP = await freePort()
   await new Promise((r) => stripeApi.listen(SP, '127.0.0.1', r))
   const PPORT = await freePort()
   const WHSEC = 'whsec_smoke_test'
-  await startServer({ PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}`, PROBLEMS_QUIET: 'off' }, { cwd: papp, port: PPORT })
+  // TRUST_PROXY: the pay-link requests of the later cases come from addresses of their own (X-Forwarded-For), past the rate limit the earlier ones use up.
+  await startServer({ PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}`, TRUST_PROXY: '1', PROBLEMS_QUIET: 'off' }, { cwd: papp, port: PPORT })
   const hook = async (event, { secret = WHSEC, signature } = {}) => {
     const body = JSON.stringify(event)
     const t = Math.floor(Date.now() / 1000)
@@ -4875,6 +5051,88 @@ async function paymentsSection() {
     ok(
       del.status < 300 && adminSees?.rowGone === true && adminOne.status === 200 && adminOne.body.rowGone === true && !mgrList.some((p) => p.id === goneCharge.id) && mgrOne.status === 404 && adminLink.status === 409 && refunded.status === 200 && refunded.body.status === 'refunded' && adminList.filter((p) => p.id !== goneCharge.id).every((p) => p.rowGone === false),
       `the charge of a deleted invoice: the admin lists it marked rowGone and refunds it (${refunded.status}), a new pay link is refused (${adminLink.status}); the manager sees none of it (${mgrOne.status})`,
+    )
+
+    // One open checkout per charge: Pay pressed twice gives the same Stripe session; once it expired, a new one.
+    const inv4 = (await m('POST', '/invoices', { title: 'Spring show', amountCents: 7000 })).body
+    const c4 = (await m('POST', '/payments/charge', { table: 'invoices', id: inv4.id })).body
+    const made4 = sessions.length
+    const first4 = await m('POST', `/payments/${c4.id}/pay`)
+    const again4 = await m('POST', `/payments/${c4.id}/pay`)
+    const link4 = String((await m('POST', `/payments/${c4.id}/link`)).body.link ?? '').split('/').pop()
+    const byLink4 = await visitor('POST', `/pay/link/${link4}`, undefined, { 'x-forwarded-for': '203.0.113.4' })
+    const opened4 = sessions.length - made4
+    state.set(`cs_test_${made4 + 1}`, 'expired')
+    const after4 = await m('POST', `/payments/${c4.id}/pay`)
+    ok(
+      first4.status === 200 && again4.body.redirectUrl === first4.body.redirectUrl && byLink4.body.redirectUrl === first4.body.redirectUrl && opened4 === 1 && after4.status === 200 && after4.body.redirectUrl === `https://checkout.stripe.test/cs_test_${made4 + 2}` && sessions.length === made4 + 2,
+      `Pay pressed twice, and by the pay link, opens one Stripe checkout (${opened4} opened: ${first4.body.redirectUrl} ${again4.body.redirectUrl ?? again4.status} ${byLink4.body.redirectUrl ?? byLink4.status}); once it expired, Pay opens a new one (${after4.body.redirectUrl ?? after4.status})`,
+    )
+
+    // Marked paid by hand while its checkout was open, then paid at Stripe too: recorded, and the overpayment noted for a refund.
+    const inv5 = (await m('POST', '/invoices', { title: 'Summer camp', amountCents: 6000 })).body
+    const c5 = (await m('POST', '/payments/charge', { table: 'invoices', id: inv5.id })).body
+    await m('POST', `/payments/${c5.id}/pay`)
+    const s5 = `cs_test_${sessions.length}`
+    const marked5 = await m('POST', `/payments/${c5.id}/mark-paid`)
+    state.set(s5, 'complete')
+    const late5 = await hook(completed(s5, c5.id, 6000))
+    const seen5 = (await m('GET', `/payments/${c5.id}`)).body
+    const outcome5 = sqlite(join(papp, 'data.db'), `(db) => db.query("select outcome from payment_events where payment_id = ${Number(c5.id)} order by id desc").get()`)
+    ok(
+      marked5.status === 200 && late5 === 200 && seen5.status === 'paid' && /overpaid by 60 USD: marked paid by hand, then paid at stripe too \(pi_smoke_cs_test_\d+\); refund that payment at stripe/.test(seen5.problem ?? '') && outcome5?.outcome === 'paid twice',
+      `a charge marked paid by hand and then paid at Stripe: the second payment is noted for a refund (${seen5.status}: ${seen5.problem}; ${outcome5?.outcome})`,
+    )
+
+    // A pay link of a deleted invoice opens nothing.
+    const inv6 = (await m('POST', '/invoices', { title: 'Lost and found', amountCents: 1500 })).body
+    const c6 = (await m('POST', '/payments/charge', { table: 'invoices', id: inv6.id })).body
+    const link6 = String((await m('POST', `/payments/${c6.id}/link`)).body.link ?? '').split('/').pop()
+    await m('DELETE', `/invoices/${inv6.id}`)
+    const made6 = sessions.length
+    const shown6 = await visitor('GET', `/pay/link/${link6}`, undefined, { 'x-forwarded-for': '203.0.113.6' })
+    const paid6 = await visitor('POST', `/pay/link/${link6}`, undefined, { 'x-forwarded-for': '203.0.113.6' })
+    ok(shown6.status === 404 && paid6.status === 404 && sessions.length === made6, `the pay link of a deleted invoice neither shows nor opens a checkout (${shown6.status}, ${paid6.status}, ${sessions.length - made6} opened)`)
+
+    // A membership moved to another family while the first family's checkout is open: the charge stays theirs, its payment
+    // is recorded under them; the second family taking it over closes that checkout first.
+    const famOf = (id) => sqlite(join(papp, 'data.db'), `(db) => db.query("select family_id as familyId, status from payments where id = ${Number(id)}").get()`)
+    const mem7 = (await m('POST', '/memberships', { student: 'Ines', feeCents: 4400, familyId: fam1.id })).body
+    const c7 = (await m('POST', '/payments/charge', { table: 'memberships', id: mem7.id })).body
+    await p1('POST', `/parent-payments/${c7.id}/pay`)
+    const s7 = `cs_test_${sessions.length}`
+    await m('PATCH', `/memberships/${mem7.id}`, { familyId: fam2.id })
+    const kept7 = famOf(c7.id)
+    state.set(s7, 'complete')
+    await hook(completed(s7, c7.id, 4400))
+    const paid7 = famOf(c7.id)
+    const mem8 = (await m('POST', '/memberships', { student: 'Juan', feeCents: 3300, familyId: fam1.id })).body
+    const c8 = (await m('POST', '/payments/charge', { table: 'memberships', id: mem8.id })).body
+    await p1('POST', `/parent-payments/${c8.id}/pay`)
+    const s8 = `cs_test_${sessions.length}`
+    await m('PATCH', `/memberships/${mem8.id}`, { familyId: fam2.id })
+    const take8 = await p2('POST', '/parent-payments/pay', { table: 'memberships', id: mem8.id })
+    const now8 = famOf(c8.id)
+    ok(
+      kept7?.familyId === fam1.id && paid7?.familyId === fam1.id && paid7?.status === 'paid' && state.get(s8) === 'expired' && take8.status === 200 && take8.body.redirectUrl === `https://checkout.stripe.test/cs_test_${sessions.length}` && now8?.familyId === fam2.id && now8?.status === 'pending',
+      `a fee whose checkout the first family started stays theirs when the membership moves (family ${kept7?.familyId}) and is paid under them (${JSON.stringify(paid7)}); the second family taking one over closes the first checkout (${state.get(s8)}) and pays under their own family (${take8.status}, ${JSON.stringify(now8)})`,
+    )
+
+    // A lesson paid before it moved to another family: the family that paid it still sees it; the new family neither sees
+    // it nor is told it is not billed.
+    const lesson = (await m('POST', '/lessons', { topic: 'Tango', priceCents: 2200, familyId: fam1.id })).body
+    const unbilled1 = ((await p1('GET', '/parent-payments')).body.unbilled ?? []).some((u) => u.table === 'lessons' && u.id === lesson.id)
+    const pay9 = await p1('POST', '/parent-payments/pay', { table: 'lessons', id: lesson.id })
+    const s9 = `cs_test_${sessions.length}`
+    const c9 = (await m('GET', `/payments?table=lessons&rowId=${lesson.id}`)).body.rows?.[0]
+    state.set(s9, 'complete')
+    await hook(completed(s9, c9?.id, 2200))
+    await m('PATCH', `/lessons/${lesson.id}`, { familyId: fam2.id })
+    const l1 = (await p1('GET', '/parent-payments')).body
+    const l2 = (await p2('GET', '/parent-payments')).body
+    ok(
+      unbilled1 && pay9.status === 200 && c9?.status === 'pending' && (l1.rows ?? []).some((r) => r.id === c9.id && r.status === 'paid') && !(l2.rows ?? []).some((r) => r.id === c9.id) && !(l2.unbilled ?? []).some((u) => u.table === 'lessons' && u.id === lesson.id),
+      `a lesson paid before it moved to another family: the paying family still lists its charge (${(l1.rows ?? []).filter((r) => r.id === c9?.id).map((r) => r.status)}); the new family neither lists it nor sees the lesson as not billed (${JSON.stringify(l2.unbilled)})`,
     )
   } finally {
     await stopServer()
@@ -5042,7 +5300,7 @@ async function invoicesSection() {
     let raw = ''
     req.on('data', (d) => (raw += d))
     req.on('end', () => {
-      checkouts.push(Object.fromEntries(new URLSearchParams(raw)))
+      checkouts.push({ ...Object.fromEntries(new URLSearchParams(raw)), _path: req.url })
       const id = `cs_inv_${checkouts.length}`
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ id, url: `https://checkout.stripe.test/${id}` }))
@@ -5211,7 +5469,8 @@ async function invoicesSection() {
     const first = await startPay(transfer.id)
     const bank = await m('POST', `/invoices/${transfer.id}/mark-paid`, { amountCents: 6000 })
     const second = await startPay(transfer.id)
-    ok(first.status === 200 && first.cents === 10000 && bank.status === 200 && second.status === 200 && second.cents === 4000 && second.ref !== first.ref, `a $60 transfer while Bob's $100 payment is pending: his next Pay asks for the $40 left, on a new charge (${first.cents} then ${second.cents})`)
+    const closedFirst = checkouts.some((c) => c._path === `/v1/checkout/sessions/${first.session}/expire`)
+    ok(first.status === 200 && first.cents === 10000 && bank.status === 200 && second.status === 200 && second.cents === 4000 && second.ref !== first.ref && closedFirst, `a $60 transfer while Bob's $100 payment is pending: his next Pay asks for the $40 left, on a new charge, and the $100 checkout is closed at Stripe (${first.cents} then ${second.cents}; closed ${closedFirst})`)
     const staleMark = await m('POST', `/payments/${first.ref}/mark-paid`)
     ok(staleMark.status === 409 && (await m('GET', `/payments/${first.ref}`)).body.status !== 'paid', `staff cannot mark the set-aside $100 charge paid by hand (${staleMark.status})`)
     const late = await hook(first.session, first.ref, 10000)
@@ -5281,6 +5540,28 @@ async function invoicesSection() {
   } finally {
     await stopServer()
     stripeApi.close()
+  }
+
+  // A move line of the clients' bulk hand-over reformatted by hand still counts: a table made below it gets its move. One
+  // taken out is named, with what to write, instead of a table below it silently getting none.
+  {
+    const made = icli('add', 'entity', 'projects', 'name:text:required', 'client:ref:clients:required')
+    const projectMove = 'await tx.update(projects).set({ ownerId: set.ownerId }).where(inArray(projects.clientId, ids))'
+    const had = read('app/api/clients.ts').includes(projectMove)
+    const byHand = 'await tx\n          .update(projects)\n          .set({ ownerId: set.ownerId })\n          .where(inArray(projects.clientId, ids))'
+    writeFileSync(file('app/api/clients.ts'), read('app/api/clients.ts').replace(projectMove, byHand))
+    const tasks = icli('add', 'entity', 'tasks', 'title:text:required', 'project:ref:projects:required')
+    const taskMove = 'await tx.update(tasks).set({ ownerId: set.ownerId }).where(inArray(tasks.projectId, tx.select({ id: projects.id }).from(projects).where(inArray(projects.clientId, ids))))'
+    const gotTasks = read('app/api/clients.ts').includes(taskMove)
+    const reformatted = read('app/api/clients.ts')
+    writeFileSync(file('app/api/clients.ts'), reformatted.replace(byHand, '@@gone').split('\n').filter((l) => !l.includes('@@gone') && !l.includes('await tx.update(tasks)')).join('\n'))
+    const without = read('app/api/clients.ts')
+    const steps = icli('add', 'entity', 'steps', 'title:text:required', 'task:ref:tasks:required')
+    const named = steps.stdout.split('\n').find((l) => l.includes('by hand: app/api/clients.ts: projects has no owner move'))
+    ok(
+      made.status === 0 && had && tasks.status === 0 && gotTasks && !without.includes('update(projects)') && steps.status === 0 && !!named && named.includes('so steps below it got none') && named.includes(`write there ${projectMove} and ${taskMove} and await tx.update(steps)`) && named.includes("add 'projects' to OWNER_STAYS") && read('app/api/clients.ts') === without,
+      `a projects move reformatted by hand: tasks made below it get their move (${gotTasks}); with the moves taken out, steps made below them get none and the add names it (${named?.trim().slice(0, 300) ?? steps.stdout.slice(-300)})`,
+    )
   }
 
   // Every text of the invoice pages, PDF, mail and messages in each language.
@@ -7416,6 +7697,82 @@ function billingTs091(now) {
       ['entryOf(payment.paidTable)?.kind', 'payableOf(payment.paidTable).kind'],
     ],
     'app/api/_billing.ts',
+  )
+}
+
+/** app/api/_billing.ts as crmrails 0.9.2 wrote it: Pay always opened a new checkout, a second payment of a paid charge went unnoted, a pay link outlived its row. */
+function billingTs092(now) {
+  if (!now.includes('async function earlierCheckout(')) return now
+  const cut = (from, to, plus = 0) => now.slice(now.indexOf(from), now.indexOf(to, now.indexOf(from)) + plus)
+  return swapAll(
+    now,
+    [
+      ["import { activeProvider, providers, type PaymentProvider, type WebhookResult } from './_payments'\n", "import { activeProvider, type WebhookResult } from './_payments'\n"],
+      ["  if (!(await rowExists(payment))) throw new HTTPException(409, { message: 'the row this charge was for is gone' })\n", ''],
+      [cut('  // One open checkout per charge', 'export const hashToken'), "  const started = subscription ? await provider.createSubscription!(charge, returnUrl) : await provider.createPayment(charge, returnUrl)\n  if (provider.name !== 'manual') {\n    await db\n      .update(payments)\n      .set({ status: 'pending', provider: provider.name, providerId: started.paymentId, problem: null })\n      .where(and(eq(payments.id, payment.id), inArray(payments.status, [...OPEN])))\n  }\n  return { provider: provider.name, redirectUrl: started.redirectUrl }\n}\n\n"],
+      ['/** The charge of a pay link; 404 also once the row it is for is deleted. */\n', ''],
+      ['  if (!row || !(await rowExists(row))) throw', '  if (!row) throw'],
+      [cut('/** The note on a charge that was paid already', '/**\n * Record a verified webhook.'), ''],
+      [cut("      if ((payment.status === 'paid'", '      } else if (r.amountCents', 30), "      if (payment.status === 'paid' || payment.status === 'refunded') outcome = 'paid already'\n      else if (r.amountCents"],
+    ],
+    'app/api/_billing.ts',
+  )
+}
+
+/** app/api/_payments.ts as crmrails 0.9.2 wrote it: no checkout or closeCheckout. */
+function providersTs092(now) {
+  if (!now.includes('checkout?(paymentId: string)')) return now
+  const cut = (from, to) => now.slice(now.indexOf(from), now.indexOf(to, now.indexOf(from)))
+  return swapAll(
+    now,
+    [
+      [cut('/** What became of a checkout', 'export interface PaymentProvider {'), ''],
+      [cut('  /**\n   * An earlier checkout of this payment', '  /**\n   * Check the request really comes'), ''],
+      [
+        cut('/** A request to the Stripe API', 'function checkoutForm('),
+        "async function stripeCall(path: string, form: URLSearchParams) {\n  // STRIPE_API_URL: another address of the same API (stripe-mock, a test double); unset in production.\n  const res = await payHttp.fetch(`${process.env.STRIPE_API_URL ?? 'https://api.stripe.com'}/v1/${path}`, {\n    method: 'POST',\n    headers: { authorization: `Bearer ${env('STRIPE_SECRET_KEY')}`, 'content-type': 'application/x-www-form-urlencoded' },\n    body: form,\n  })\n  const body = (await res.json()) as { id?: string; url?: string; error?: { message?: string } }\n  if (!res.ok || !body.id) throw new Error(`stripe: ${body.error?.message ?? res.status}`)\n  return { paymentId: body.id, redirectUrl: body.url ?? null }\n}\n\n",
+      ],
+      [cut('  async checkout(paymentId) {', '  async verifyWebhook(req, rawBody) {'), ''],
+    ],
+    'app/api/_payments.ts',
+  )
+}
+
+/** app/test/fake-pay.ts as crmrails 0.9.2 copied it: the fake kept no checkouts. */
+function fakePayTs092(now) {
+  if (!now.includes('const checkouts = new Map')) return now
+  const cut = (from, to) => now.slice(now.indexOf(from), now.indexOf(to, now.indexOf(from)))
+  return swapAll(
+    now,
+    [
+      ["//   fake.checkouts.get(paymentId)   — a checkout it opened: open, paid or closed (Pay again gives the open one back)\n", ''],
+      [cut('  // Each checkout it opened', '  const provider: PaymentProvider'), ''],
+      ["      const redirectUrl = `${returnUrl}?status=paid&payment_id=${paymentId}`\n      checkouts.set(paymentId, { charge, redirectUrl, subscription: false, state: 'open' })\n      return { paymentId, redirectUrl }\n", '      return { paymentId, redirectUrl: `${returnUrl}?status=paid&payment_id=${paymentId}` }\n'],
+      ["      const paymentId = `fake_sub_${crypto.randomUUID()}`\n      checkouts.set(paymentId, { charge, redirectUrl: returnUrl, subscription: true, state: 'open' })\n      return { paymentId, redirectUrl: returnUrl }\n", '      return { paymentId: `fake_sub_${crypto.randomUUID()}`, redirectUrl: returnUrl }\n'],
+      [cut('    async checkout(paymentId) {', '    async verifyWebhook(req, rawBody) {'), ''],
+      ['    charges,\n    checkouts,\n', '    charges,\n'],
+    ],
+    'app/test/fake-pay.ts',
+  )
+}
+
+/** app/api/<kind>-payments.ts as crmrails 0.9.2 wrote it: a charge being paid went to the new payer; paid ones of a moved row vanished. */
+function accountPaymentsTs092(now, k, key) {
+  if (!now.includes('releasePending(')) return now
+  const w = key.replace(/Id$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+  const at = now.lastIndexOf('/**', now.indexOf('async function toThem('))
+  const list = now.indexOf('  // Their charges (and those they paid')
+  return swapAll(
+    now,
+    [
+      ["import { HTTPException } from 'hono/http-exception'\n", ''],
+      ['payableRow, releasePending, returnUrl', 'payableRow, returnUrl'],
+      [now.slice(at, now.indexOf('\n}\n', at) + 3), `/** The charge of a row of theirs carries their ${w}: one made before the row came to them goes over, while open. */\nasync function toThem(account: AccountEnv['Variables']['account'], payment: Payment) {\n  if (payment.${key} === account.${key} || payment.status === 'paid' || payment.status === 'refunded') return payment\n  const [moved] = await db\n    .update(payments)\n    .set({ ${key}: account.${key}, linkHash: null })\n    .where(and(eq(payments.id, payment.id), inArray(payments.status, ['due', 'pending', 'failed'])))\n    .returning()\n  return moved ?? payment\n}\n`],
+      [now.slice(list, now.indexOf("  .get('/', async (c) => {", list)), '  // Their charges, what is due, and rows they may pay that have no charge yet (not the months of a subscription).\n'],
+      [`.where(and(mine(account, payments.${key}), or(ofTheirRows(account), inArray(payments.status, ['paid', 'refunded']))))`, `.where(and(mine(account, payments.${key}), ofTheirRows(account)))`],
+      [`ne(payments.status, 'refunded'), or(mine(account, payments.${key}), eq(payments.status, 'paid'))))`, `ne(payments.status, 'refunded'), mine(account, payments.${key})))`],
+    ],
+    `app/api/${k}-payments.ts`,
   )
 }
 

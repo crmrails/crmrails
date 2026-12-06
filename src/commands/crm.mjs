@@ -464,13 +464,16 @@ const BULK_RU = ['{n} selected', 'Select', 'Select the page', 'Clear', 'Set stat
  * must go along. Adds the lines at the // crmrails:<plural>-owner-moves marker of each bulk route (and the
  * handover-moves marker of an --assign PATCH). Only the row moves of `adds` (the tables the caller just made) are new;
  * a row move that is not in the file (taken out by hand, or its table in OWNER_STAYS of app/rights.ts) stays out, and so
- * do the moves below it. The charges (crmrails add payments) of every row that moves go along. Returns
- * [{ file, tables }]: the file changed and the tables whose moves it got ('payments of <table>' for charges).
+ * do the moves below it. A line reformatted by hand (spaces, line breaks) still counts. The charges (crmrails add
+ * payments) of every row that moves go along. Returns [{ file, tables }]: the file changed and the tables whose moves it
+ * got ('payments of <table>' for charges); its `byHand` lists the tables of `adds` that got no move because a move
+ * above them is not in the file, with what to write.
  */
 export function addFollowerMoves(root, { adds = [] } = {}) {
   const config = loadConfig(root)
   const stays = ownerStays(root)
   const changed = []
+  changed.byHand = []
   // The bulk route (set.ownerId) and the PATCH of an --assign table (ownerId): each has a marker of its own.
   const spots = [...(config.bulk ?? []).map((T) => ({ T, marker: 'owner-moves', ids: 'ids', owner: 'set.ownerId' })), ...Object.entries(config.entities ?? {}).filter(([, c]) => c.assign).map(([T]) => ({ T, marker: 'handover-moves', ids: '[id]', owner: 'rows[0].ownerId' }))]
   for (const { T, marker: name, ids, owner } of spots) {
@@ -479,7 +482,7 @@ export function addFollowerMoves(root, { adds = [] } = {}) {
     let text = readFileSync(join(root, rel), 'utf8')
     const marker = text.match(new RegExp(`^(\\s*)// crmrails:${T}-${name}$`, 'm'))
     if (!marker) continue
-    const moves = missingMoves(config, T, ids, owner, text, adds, stays)
+    const moves = missingMoves(config, T, ids, owner, text, adds, stays, (table, lost, lines) => changed.byHand.push(`${rel}: ${table} has no owner move at // crmrails:${T}-${name} (taken out, or written in a way crmrails does not read), so ${lost.join(', ')} below it got none; if ${table} should go with ${T} to a new owner, write there ${lines.join(' and ')}; else add '${table}' to OWNER_STAYS in app/rights.ts`))
     if (!moves.length) continue
     text = text.replace(marker[0], moves.map((m) => marker[1] + m.line).join('\n') + '\n' + marker[0])
     write(root, rel, addImport(addImport(text, '../db/schema', [...new Set(moves.map((m) => m.table))]), 'drizzle-orm', ['inArray', ...new Set(moves.flatMap((m) => m.orm ?? []))]))
@@ -495,10 +498,12 @@ export function addFollowerMoves(root, { adds = [] } = {}) {
  * The lines missing at a marker of T's route: the charges of T's moved rows, and the moves of its followers that are in
  * the file already or in `adds`, each with the charges of its rows; a follower that does not move takes none below it.
  */
-function missingMoves(config, T, idsExpr, owner, text, adds, stays) {
+function missingMoves(config, T, idsExpr, owner, text, adds, stays, lostBelow) {
   const out = []
+  const flat = squeeze(text)
+  const has = (line) => text.includes(line) || flat.includes(squeeze(line))
   const charges = (table, ids) => {
-    for (const m of chargeMoves(config, table, ids, owner)) if (!text.includes(m.line)) out.push({ ...m, what: `payments of ${table}` })
+    for (const m of chargeMoves(config, table, ids, owner)) if (!has(m.line)) out.push({ ...m, what: `payments of ${table}` })
   }
   charges(T, idsExpr)
   const walk = (plural, ids, seen) => {
@@ -506,8 +511,15 @@ function missingMoves(config, T, idsExpr, owner, text, adds, stays) {
       if (seen.has(f.table)) continue
       seen.add(f.table)
       const line = rowMove(f, ids, owner)
-      const present = text.includes(line)
-      if (!present && !adds.includes(f.table)) continue
+      const present = has(line)
+      if (!present && !adds.includes(f.table)) {
+        const lost = adds.filter((t) => t !== f.table && tablesBelow(config, f.table, stays).includes(t))
+        if (lost.length) {
+          const fIds = followerIds(f, ids)
+          lostBelow(f.table, lost, [line, ...chargeMoves(config, f.table, fIds, owner).map((m) => m.line), ...followerMoves(config, f.table, stays, fIds, new Set([...seen, f.table]), owner, false).map((m) => m.line)])
+        }
+        continue
+      }
       if (!present) out.push({ table: f.table, line, what: f.table })
       const below = followerIds(f, ids)
       charges(f.table, below)
@@ -515,6 +527,20 @@ function missingMoves(config, T, idsExpr, owner, text, adds, stays) {
     }
   }
   walk(T, idsExpr, new Set([T]))
+  return out
+}
+
+/** A line without its spaces and line breaks: a move reformatted by hand is still the same move. */
+const squeeze = (s) => s.replace(/\s+/g, '')
+
+/** Every table that takes its owner from a row of `plural`, however far down. */
+function tablesBelow(config, plural, stays, seen = new Set([plural])) {
+  const out = []
+  for (const f of followers(config, plural, stays)) {
+    if (seen.has(f.table)) continue
+    seen.add(f.table)
+    out.push(f.table, ...tablesBelow(config, f.table, stays, seen))
+  }
   return out
 }
 
