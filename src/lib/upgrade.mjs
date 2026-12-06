@@ -342,3 +342,51 @@ function localSelection(root, out) {
   } else if (server.includes('saveSelection(req)')) out.byHand.push("server.ts: pass the peer address to the Point button route: POST: (req, srv) => saveSelection(req, srv.requestIP(req)?.address)")
   return out
 }
+
+/** The texts of the Changes page (0.10), for the dictionary of an app not in English. */
+export const CHANGES_TEXTS = ['Changes', 'Check this', 'Worth a look', 'For information', 'What each change to the app did, newest first. Items marked "Check this" give someone new access or delete data.', 'No changes yet', 'Each change made with crmrails appears here.', 'Undo this change?', 'The app goes back to how it was before this change: its code and its data together.', 'Undo', 'Nothing that matters to people changed.', 'Undo works on the computer where the app is built.', 'undo works only where the app is built (bun run dev)', 'undo failed', 'this is no longer the latest change; reload the page', 'the changes open only on the computer where the app is built', 'only the first admin of the app sees its changes']
+
+/**
+ * The Changes page of crmrails 0.10 for older apps: app/api/changes.ts and app/ui/pages/Changes.tsx, mounted at /changes,
+ * in the menu for admins (not with organizations), and ADMIN_ONLY in app/rights.ts (check calls it as every other role,
+ * account and visitor, from another computer and as the admin of another organization). The router answers only an
+ * admin on this computer, and with organizations only the app's first admin.
+ */
+export function ensureChanges(root) {
+  const out = { changed: [], byHand: [] }
+  const has = (rel) => existsSync(join(root, rel))
+  if (has('app/api/changes.ts') || !has('app/api/index.ts') || !has('app/ui/pages.ts') || !has('app/rights.ts') || !has('app/api/_validate.ts')) return out
+  out.changed.push(...ensureTemplateFiles(root, ['app/api/changes.ts', 'app/ui/pages/Changes.tsx']))
+  try {
+    insertAtMarker(root, { file: 'app/api/index.ts', marker: 'imports', line: "import { changesRoutes } from './changes'" })
+    insertAtMarker(root, { file: 'app/api/index.ts', marker: 'routes', line: ".route('/changes', changesRoutes)" })
+    out.changed.push('app/api/index.ts')
+  } catch {
+    out.byHand.push("app/api/index.ts: import { changesRoutes } from './changes' and .route('/changes', changesRoutes)")
+  }
+  const pagesFile = join(root, 'app', 'ui', 'pages.ts')
+  // With organizations the page is not in the menu: organization admins never open it (app/api/changes.ts answers only
+  // the app's first admin, on this computer).
+  let tenants = false
+  try {
+    tenants = !!JSON.parse(readFileSync(join(root, 'crmrails.json'), 'utf8')).tenants
+  } catch {}
+  const entry = `  { path: '/changes', title: t('Changes'), component: Changes, role: 'admin', icon: 'history'${tenants ? ', hidden: true' : ''} },`
+  let pages = readFileSync(pagesFile, 'utf8')
+  const team = pages.split('\n').find((l) => /\{\s*path:\s*'\/team'/.test(l))
+  if (team && pages.includes('// crmrails:page-imports')) {
+    pages = pages.replace(`${team}\n`, `${team}\n${entry}\n`).replace('// crmrails:page-imports', "import { Changes } from './pages/Changes'\n// crmrails:page-imports")
+    writeFileSync(pagesFile, pages)
+    out.changed.push('app/ui/pages.ts')
+  } else out.byHand.push(`app/ui/pages.ts: import { Changes } from './pages/Changes' and the entry ${entry.trim()}`)
+  const rightsFile = join(root, 'app', 'rights.ts')
+  const rights = readFileSync(rightsFile, 'utf8')
+  if (!/export const ADMIN_ONLY\b/.test(rights)) {
+    const block = tail('app/rights.ts', '/** Routers only admins open').split('\n').slice(0, 3).join('\n')
+    const at = rights.indexOf('/** Tables whose rows keep their owner')
+    writeFileSync(rightsFile, at >= 0 ? rights.slice(0, at) + block + '\n' + rights.slice(at) : `${rights.trimEnd()}\n\n${block}`)
+    out.changed.push('app/rights.ts (ADMIN_ONLY)')
+  }
+  ensureTexts(root, CHANGES_TEXTS)
+  return out
+}

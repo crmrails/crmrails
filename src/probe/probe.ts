@@ -52,6 +52,8 @@
 //   owners    — a route that sets ownerId moves the rows that belong to the moved ones (a required link), checked in the code
 //               and by calling it as an admin on planted rows (OWNER_STAYS in app/rights.ts lists exceptions);
 //   lookups   — public routes given one row's e-mail, phone or number answer about it, never about its sibling's rows;
+//   admin only — every route of a router ADMIN_ONLY in app/rights.ts lists (app/api/changes.ts always) answers 401/403/404
+//               to a manager, every other role, every kind of account and a visitor, reads and writes alike;
 //   jobs      — reminders and jobs run on planted rows (a deactivated user owning copies when users has such a column);
 //               every message's recipient may see every planted row it names.
 // A row the probe cannot plant is an error: its table would be checked by nothing.
@@ -82,7 +84,7 @@ process.env.DATABASE_PATH = ':memory:'
 if (pg) process.env.DATABASE_URL = 'pglite:memory'
 const errors: Issue[] = []
 const warnings: Issue[] = []
-const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; invoices?: string[]; notifications?: string[]; bounds?: string[]; owners?: string[]; lookups?: string[]; jobs?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
+const stats: { files: number; routes: number; seeded: string[]; shared: string[]; creatorEdit: string[]; orgSeeded?: string[]; roles?: string[]; accounts?: string[]; uploads?: string[]; reports: string[]; signin?: string[]; hooks?: string[]; bulk?: string[]; classes?: string[]; payments?: string[]; invoices?: string[]; notifications?: string[]; bounds?: string[]; owners?: string[]; lookups?: string[]; jobs?: string[]; adminOnly?: string[] } = { files: 0, routes: 0, seeded: [], shared: [], creatorEdit: [], reports: [] }
 // Files the probe wrote into the app's UPLOADS_DIR; removed when it ends.
 let plantedDir: string | null = null
 // Each probe request comes from its own address, so rate limits never hide a leak (an attacker rotates IPs too).
@@ -426,6 +428,7 @@ async function main() {
   let ACCOUNT_RIGHTS: Record<string, { record: string; rights: Rights }> = {}
   let OWNER_STAYS: string[] = []
   let GLOBAL_UNIQUE: string[] = []
+  let ADMIN_ONLY: string[] = []
   let ROW_RULES: Record<string, (user: any, table: string) => unknown> = {}
   const rightsFile = join(root, 'app', 'rights.ts')
   const hasRights = existsSync(rightsFile)
@@ -436,6 +439,7 @@ async function main() {
       ACCOUNT_RIGHTS = m.ACCOUNT_RIGHTS ?? {}
       OWNER_STAYS = m.OWNER_STAYS ?? []
       GLOBAL_UNIQUE = m.GLOBAL_UNIQUE ?? []
+      ADMIN_ONLY = m.ADMIN_ONLY ?? []
       ROW_RULES = existsSync(join(apiDir, '_rights.ts')) ? ((await import(join(apiDir, '_rights.ts'))).ROW_RULES ?? {}) : {}
     } catch (e) {
       errors.push({ check: 'rights', file: 'app/rights.ts', line: 1, message: `could not load app/rights.ts: ${String((e as Error)?.message ?? e).split('\n')[0]}`, fix: 'fix the error; run bunx crmrails check again' })
@@ -2511,6 +2515,98 @@ async function main() {
         break
       }
     }
+  }
+
+  // ---- admin only: routers ADMIN_ONLY in app/rights.ts lists (the Changes page and its Undo, app/api/changes.ts) ----
+  // Every route, reads and writes, called as a manager, a person of every other role, an account of every kind and a
+  // visitor: anything but 401, 403 or 404 is an error (a write that answers 400 got past the guard to its input check).
+  {
+    const adminOnly = new Set(ADMIN_ONLY)
+    if (hasRights && existsSync(join(apiDir, 'changes.ts')) && !adminOnly.has('changes')) {
+      errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('ADMIN_ONLY'), message: 'app/api/changes.ts (the Changes page and its Undo) is not in ADMIN_ONLY', fix: "put 'changes' back in ADMIN_ONLY in app/rights.ts: only admins see the changes and undo them" })
+    }
+    if (existsSync(join(apiDir, 'changes.ts'))) adminOnly.add('changes')
+    const callers: { cookie?: string; who: string }[] = [
+      { cookie: A.cookie, who: 'a manager' },
+      ...roleActors.filter((r) => r.actor.role !== 'manager').map((r) => ({ cookie: r.cookie, who: r.actor.label })),
+      ...accountProbes.map((p) => ({ cookie: p.cookieA, who: `a ${p.kind} account` })),
+      { who: 'a visitor' },
+    ]
+    // Called as bun run dev on this computer sees a request of its own page (a loopback address, Host localhost, the page's
+    // Origin), so a router that also asks for this computer (the Changes page) still shows whether its role check holds.
+    let localCalls = 0
+    const callHere = async (router: Router, method: string, path: string, cookie?: string) => {
+      const n = ++localCalls
+      const headers: Record<string, string> = { 'content-type': 'application/json', host: 'localhost', origin: 'http://localhost', ...(cookie ? { cookie } : {}) }
+      try {
+        const res = await router.request(path, { method, headers, body: method === 'GET' ? undefined : '{}' }, { ip: `127.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}` })
+        return { status: res.status }
+      } catch {
+        return { status: 500 }
+      }
+    }
+    for (const name of adminOnly) {
+      const f = files.find((x) => x.file === `app/api/${name}.ts`)
+      if (!f) {
+        errors.push({ check: 'rights', file: 'app/rights.ts', line: rightsLine('ADMIN_ONLY'), message: `ADMIN_ONLY names ${name}, but there is no app/api/${name}.ts`, fix: 'name routers as their file in app/api, without .ts' })
+        continue
+      }
+      routes: for (const r of routesOf(f)) {
+        for (const v of callers) {
+          const res = await callHere(r.router, r.method, fill(r.path, '1'), v.cookie)
+          if ([401, 403, 404].includes(res.status)) continue
+          errors.push({ check: 'rights', file: f.file, line: lineOfRoute(f.text, r.method, r.path), message: `${r.method} ${r.shown} answers ${res.status} to ${v.who}; ADMIN_ONLY in app/rights.ts says only admins reach it`, fix: "start the router with .use('*', requireRole('admin')) from ./_guard" })
+          continue routes
+        }
+      }
+    }
+    // The Changes router reads the app's change log and its Undo rewrites the code and the database on this computer, so
+    // being an admin is not enough: an admin on another computer (bun run dev listens on every interface), under another
+    // host name (a site that points its name here) or from another site, and with organizations the admin of one that
+    // signed itself up, must be refused too. Called with the address and headers bun run dev would see; anything but
+    // 401/403/404 counts as reached (a 409 of Undo here only means the in-memory database stopped it after the guard).
+    const changesFile = adminOnly.has('changes') ? files.find((x) => x.file === 'app/api/changes.ts') : undefined
+    if (changesFile) {
+      const here = { host: 'localhost', origin: 'http://localhost' }
+      const adm = await manager('changes-admin', { role: 'admin' })
+      const strangers: { cookie: string; ip: string; headers: Record<string, string>; who: string }[] = [
+        { cookie: adm.cookie, ip: '192.0.2.7', headers: here, who: 'an admin on another computer' },
+        { cookie: adm.cookie, ip: '127.0.0.1', headers: { host: 'crmrails-probe.invalid', origin: 'http://crmrails-probe.invalid' }, who: 'an admin through another host name (a site that points its name at this computer)' },
+        { cookie: adm.cookie, ip: '127.0.0.1', headers: { host: 'localhost', origin: 'http://crmrails-probe.invalid' }, who: 'an admin from another site' },
+      ]
+      if (tenant) {
+        // Anyone can sign up as the admin of an organization of their own: a later one, never the app's first admin.
+        try {
+          const own = (await db.insert(organizations).values({ name: 'Probe signed-up organization', slug: 'probe-changes-signup' }).returning())[0].id as number
+          const other = await manager('changes-signup', { role: 'admin', orgId: own })
+          strangers.push({ cookie: other.cookie, ip: '127.0.0.1', headers: here, who: 'the admin of an organization that signed itself up, on this computer' })
+        } catch (e) {
+          warnings.push({ check: 'probe', message: `could not make an organization that signs itself up for the Changes router: ${String((e as Error)?.message ?? e).split('\n')[0]}` })
+        }
+      }
+      const body = { snapshot: '2001-01-01T00-00-00-000Z' }
+      // One error per kind of stranger: the first route that answers them.
+      for (const v of strangers) {
+        for (const r of routesOf(changesFile)) {
+          let status = 500
+          try {
+            const headers: Record<string, string> = { 'content-type': 'application/json', cookie: v.cookie, ...v.headers }
+            const res = await r.router.request(fill(r.path, '1'), { method: r.method, headers, body: r.method === 'GET' ? undefined : JSON.stringify(body) }, { ip: v.ip })
+            status = res.status
+          } catch {}
+          if ([401, 403, 404].includes(status)) continue
+          errors.push({
+            check: 'rights',
+            file: changesFile.file,
+            line: lineOfRoute(changesFile.text, r.method, r.path),
+            message: `${r.method} ${r.shown} answers ${status} to ${v.who}; ${r.method === 'GET' ? 'the change log' : 'Undo, which rewrites the code and the database,'} must answer only the app's own operator on this computer`,
+            fix: "keep .use('*', onlyHere) and .use('*', operatorOnly) of the crmrails template around requireRole('admin') in app/api/changes.ts (crmrails upgrade puts the file back when it is missing)",
+          })
+          break
+        }
+      }
+    }
+    stats.adminOnly = [...adminOnly]
   }
 
   // ---- check 2.1: effects the matrix does not see (src/probe/leaks.ts) ----

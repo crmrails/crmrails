@@ -342,6 +342,7 @@ const shortCrumb = (h1) => (h1.length > 48 ? h1.split(/[:—(]/)[0].trim() : h1)
 const RECIPE_USE_CASES = {
   accounts: ['client-portal', 'memberships-and-fees', 'yoga-studio-classes'],
   booking: ['clinic-booking', 'salon-booking'],
+  changes: [],
   check: ['internal-tool-with-roles', 'client-portal', 'crm-from-hubspot'],
   classes: ['yoga-studio-classes'],
   crm: ['crm-from-hubspot'],
@@ -374,6 +375,7 @@ for (const t of TOPICS) if (!(t in RECIPE_USE_CASES)) fail(`topic ${t} is missin
 const RECIPE_META = {
   accounts: ['Customer, dealer and tenant sign-in — crmrails recipe', 'Give customers, dealers or tenants their own sign-in that sees only rows of their record: add accounts, invites, what check probes.'],
   booking: ['Online booking: hours, slots and seats — crmrails recipe', 'Booking with crmrails: working hours, days off, free slots, no double booking, seats, whole days, staff schedules, a public page.'],
+  changes: ['What changed, in plain words, and undo — crmrails recipe', 'After every agent change: who may now see or change what, money, messages, public pages, deleted data, in plain words; undo of code and data together.'],
   check: ['What crmrails check probes — crmrails recipe', 'The route probe: every route as a visitor, another manager, each role and account kind; PDFs, ZIPs, counts, owner changes, bounds, jobs, public lookups.'],
   classes: ['Group classes with places and a waitlist — crmrails recipe', 'Timetable classes (yoga, dance, courses): places taken without overbooking, weekly series, a waitlist, a public schedule, attendance, teachers.'],
   database: ['SQLite or Postgres as the app database — crmrails recipe', 'Pick SQLite or Postgres: DATABASE_URL, PGlite for local work and check, deploys with pg_dump backups, moving a SQLite app to Postgres.'],

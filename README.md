@@ -292,7 +292,11 @@ Starts the app on a free port with a temporary database, signs up an admin, invi
 
 ### `crmrails snapshot` / `crmrails undo`: take it back
 
-Every generator and every real import snapshots code and the local database first. `undo` restores both; `undo --code` keeps the data.
+Every generator and every real import snapshots code and the local database first. `undo` restores both; `undo --code` keeps the data. Since 0.10 (not released yet) `undo` refuses when rows were added or changed since the snapshot and says what would be lost ("Notes (1 added)"); `--force` goes ahead and keeps the database as it was in `.crmrails/undone/`.
+
+### `crmrails changes` / `crmrails status`: what a change did, in plain words (0.10, not released yet)
+
+`crmrails changes` compares the app with the last snapshot (or `--since` an older one or a git commit) and says in the app's language what matters to its owner: who may now see or change what, money, messages, public pages and forms, deleted data, new tables and fields; lines that give new access or delete data are marked `!`. The agent shows it to the person after every change. Admins see the same list on the app's Changes page (`/#/changes`), with Undo for the latest change while the app runs under `bun run dev`, on this computer only (with organizations: only the app's first admin); check fails if anyone else can read it or undo, from another computer or organization too. `crmrails status --json` is the model it compares: tables, fields, rights per role and account kind, public pages and writes, jobs, payments, the names (never values) of `.env` keys set, deploy targets. Snapshots stay on the computer where the app is built. `crmrails help changes`.
 
 ### `crmrails ship`: deploy, with or without a server
 

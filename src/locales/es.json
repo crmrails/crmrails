@@ -597,5 +597,21 @@
  "nothing is owed on this": "no hay nada pendiente",
  "invoice": "factura",
  "tax rate": "tipo de impuesto",
- "Tax rate": "Tipo de impuesto"
+ "Tax rate": "Tipo de impuesto",
+ "Changes": "Cambios",
+ "Check this": "Revise esto",
+ "Worth a look": "A tener en cuenta",
+ "For information": "Para información",
+ "What each change to the app did, newest first. Items marked \"Check this\" give someone new access or delete data.": "Qué hizo cada cambio en la aplicación, del más reciente al más antiguo. Los puntos marcados «Revise esto» dan a alguien un acceso nuevo o eliminan datos.",
+ "Each change made with crmrails appears here.": "Aquí aparece cada cambio hecho con crmrails.",
+ "Undo this change?": "¿Deshacer este cambio?",
+ "The app goes back to how it was before this change: its code and its data together.": "La aplicación vuelve a como estaba antes de este cambio: su código y sus datos juntos.",
+ "Undo": "Deshacer",
+ "Nothing that matters to people changed.": "No cambió nada que importe a las personas.",
+ "Undo works on the computer where the app is built.": "Deshacer funciona en el ordenador donde se construye la aplicación.",
+ "undo works only where the app is built (bun run dev)": "deshacer solo funciona donde se construye la aplicación (bun run dev)",
+ "undo failed": "no se pudo deshacer",
+ "this is no longer the latest change; reload the page": "este ya no es el último cambio; recargue la página",
+ "the changes open only on the computer where the app is built": "los cambios solo se abren en el ordenador donde se construye la aplicación",
+ "only the first admin of the app sees its changes": "solo el primer administrador de la aplicación ve sus cambios"
 }

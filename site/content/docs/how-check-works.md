@@ -110,6 +110,10 @@ A page that scrolls sideways, a console error or a failed request fails `try`. E
 
 {{readme: `crmrails snapshot` / `crmrails undo`: take it back}}
 
+## What a change did: `changes` and `status`
+
+{{readme: `crmrails changes` / `crmrails status`: what a change did, in plain words (0.10, not released yet)}}
+
 ## The rules in full
 
 The complete list of rules, including organizations, files, webhooks and migrations, is in the [framework reference](https://crmrails.com/docs/reference#rules-enforced-by-the-check), and what is not caught in [Not caught by the check](https://crmrails.com/docs/reference#not-caught-by-the-check).

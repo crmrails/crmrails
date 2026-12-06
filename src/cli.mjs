@@ -14,6 +14,7 @@ import { selection } from './commands/selection.mjs'
 import { db, generateMigration } from './commands/db.mjs'
 import { moveToPostgres } from './commands/move.mjs'
 import { snapshot, undo } from './commands/snapshot.mjs'
+import { changes, refreshChangesLog, status } from './commands/changes.mjs'
 import { ship } from './commands/ship.mjs'
 import { importData } from './commands/import.mjs'
 import { addExternal } from './commands/external.mjs'
@@ -28,7 +29,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureDeployFiles, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -147,7 +148,15 @@ Usage:
                                      findings as JSON lines (crmrails help visual)
   crmrails selection                 what the person pointed at with the Point button of bun run dev: file, line,
                                      component, table (one line of JSON)
-  crmrails snapshot | undo [--code]  save / restore code and the local database
+  crmrails snapshot | undo [--code] [--force]
+                                     save / restore code and the local database together (every generator takes a
+                                     snapshot first); undo refuses when data entered since would be lost, unless --force
+  crmrails changes [--since <snapshot|git ref>] [--lang ru] [--json]
+                                     what changed since the last snapshot, in plain words for the person: who may now see
+                                     or change what, money, messages, public pages, deleted data (crmrails help changes);
+                                     --since a git ref runs that version's app/rights.ts and schema (without .env)
+  crmrails status [--json]           the app as crmrails knows it: tables, rights, public pages, jobs, payments,
+                                     settings with keys (names only), deploy targets
   crmrails ship fly [--app name] [--region ams] [--domain d]
                                      no server needed: the app on Fly.io (the person signs in with fly auth login in a
                                      browser), a volume, HTTPS on <app>.fly.dev; then the same as ship (crmrails help deploy)
@@ -179,6 +188,8 @@ optionValue('--db')
 optionValue('--to')
 optionValue('--url')
 optionValue('--pages')
+optionValue('--since')
+optionValue('--expect')
 if (cmd === 'create') for (const o of THEME_OPTIONS) optionValue(o)
 const args = rest.filter((a, i) => !a.startsWith('--') && !valued.has(i))
 
@@ -247,7 +258,9 @@ const commands = {
   selection: () => selection(),
   db: () => (optionValue('--to') ? moveToPostgres({ to: optionValue('--to'), url: optionValue('--url') }) : db({ allowDataLoss: flags.has('--allow-data-loss'), redo: flags.has('--redo') })),
   snapshot: () => snapshot(),
-  undo: () => undo({ code: flags.has('--code') }),
+  undo: () => undo({ code: flags.has('--code'), force: flags.has('--force'), check: flags.has('--check'), expect: optionValue('--expect'), json: flags.has('--json') }),
+  changes: () => changes({ since: optionValue('--since'), lang: optionValue('--lang'), json: flags.has('--json') }),
+  status: () => status({ json: flags.has('--json') }),
   ship: () => ship(rest),
   help: () => help(args[0]),
   upgrade: () => upgrade(),
@@ -280,7 +293,9 @@ function upgradeTheme() {
   const skill = existsSync(join(root, 'crmrails.json')) ? renderSkill(root) : null
   if (skill === 'added' || skill === 'updated') console.log(`${SKILL_FILE} ${skill} (crmrails ${VERSION}): which generator and help topic a request starts with`)
   const rights = ensureRights(root)
-  rights.byHand.push(...inspector.byHand)
+  const changesPage = ensureChanges(root)
+  if (changesPage.changed.length) console.log(`the Changes page added to this app (crmrails ${VERSION}): ${changesPage.changed.join(', ')}; admins see what each change did and undo the latest (crmrails help changes)`)
+  rights.byHand.push(...inspector.byHand, ...changesPage.byHand)
   if (rights.changed.length) console.log(`app/rights.ts added to this app (crmrails ${VERSION}): ${rights.changed.join(', ')}; a role or table it does not list now gets nothing (crmrails help rights)`)
   for (const h of rights.byHand) console.log(`  by hand: ${h}`)
   // The 403 messages of app/api/_rights.ts in the app's dictionary (nothing in an English app).
@@ -316,7 +331,7 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of invoiceFixes.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
-  if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || skill === 'added' || skill === 'updated') rights.other = true
+  if (changed.length || deploy.length || i18n.length || notify.length || inspector.changed.length || changesPage.changed.length || skill === 'added' || skill === 'updated') rights.other = true
   rights.skill = skill
   return rights
 }
@@ -360,6 +375,12 @@ if (!run) {
     const code = await run()
     if (root) convertChanged(root, before)
     process.exitCode = typeof code === 'number' ? code : 0
+    // The Changes page of the app (.crmrails/changes.json) follows every generator and new snapshot; never fails the command.
+    if (root || cmd === 'snapshot' || cmd === 'db') {
+      try {
+        refreshChangesLog(root ?? findRoot())
+      } catch {}
+    }
   } catch (e) {
     console.error(`crmrails: ${e.message}`)
     process.exitCode = 1

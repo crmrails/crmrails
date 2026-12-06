@@ -5,6 +5,7 @@ import { accountRoutes } from './account'
 import { authRoutes } from './auth'
 import { healthRoutes } from './health'
 import { teamRoutes } from './users'
+import { changesRoutes } from './changes'
 import { isForeignKeyError } from '../db/client'
 // crmrails:imports
 
@@ -14,6 +15,7 @@ const routes = new Hono()
   .route('/auth', authRoutes)
   .route('/users', teamRoutes)
   .route('/account', accountRoutes)
+  .route('/changes', changesRoutes)
   // crmrails:routes
 
 export const api = routes.onError((err, c) => {

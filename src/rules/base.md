@@ -14,10 +14,10 @@ Each `add` prints what it wrote. `check`: one line of JSON; fix each item in `er
 
 ## Commands
 
-- `bunx crmrails db` after editing `app/db/` (writes the migration, applied on next start; `--redo` replaces the newest unapplied one).
-- `bunx crmrails snapshot` before a risky change; `undo` restores code and local data (`--code`: code only).
+- `bunx crmrails db` after editing `app/db/` (writes the migration, applied on start; `--redo` replaces the newest unapplied one).
+- After every change show the person what `bunx crmrails changes` says; `undo` restores code and data (`snapshot` before edits by hand).
 - `bun run dev` is for the person.
-- `bunx crmrails ship fly` puts the app online with no server (rolls back on failure); `import` loads data from files or services.
+- `bunx crmrails ship fly` puts the app online with no server; `import` loads data from files or services.
 - Details: `bunx crmrails help check|database|deploy|import|lists|owners|public|rights|tests`.
 
 ## Generators: one command per step, then edit what they wrote

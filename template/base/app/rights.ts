@@ -32,6 +32,9 @@ export const ACCOUNT_RIGHTS: Record<string, { record: string; rights: Rights }> 
   // crmrails:account-rights
 }
 
+/** Routers only admins open (app/api/<name>.ts, and its page): check calls each route as every other role, account and visitor. */
+export const ADMIN_ONLY: string[] = ['changes']
+
 /** Tables whose rows keep their owner when a row they link to is handed to another person (ask the user first). */
 export const OWNER_STAYS: string[] = [
   // crmrails:owner-stays

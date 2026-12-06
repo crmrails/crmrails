@@ -4,7 +4,7 @@
 //        node scripts/smoke.mjs --jobs [N]   (or SMOKE_JOBS=N): the sections in N worker processes, each with its own temp
 // folder, port range, Postgres cluster; N defaults to min(4, cpus - 2). Output: one block per section, then the same last
 // line as a sequential run. SMOKE_TIMES=1 prints each section's seconds to stderr (the table SECTION_SECONDS below).
-// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual runs one section (main + entity share one app, so entity implies main).
+// SMOKE_ONLY=main|entity|crm|frozen|ship|docker|s3|fly|provider|i18n|import|try|totals|booking|tenants|accounts|files|jobs|combined|reports|reports-access|signin|leads|unique-tests|creator-edit|date-filters|library|garden|certificates|classes|payments|invoices|notifications|move|theme|rights|leaks|langs|visual|changes runs one section (main + entity share one app, so entity implies main).
 // SMOKE_DB=postgres: every app is made with --db postgres and the sections in PG_SECTIONS run. crmrails check, try and the
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
@@ -23,9 +23,9 @@ const CLI = join(ROOT, 'bin', 'crmrails.mjs')
 const ONLY = process.env.SMOKE_ONLY ?? ''
 const PG = process.env.SMOKE_DB === 'postgres'
 // Sections that run in SMOKE_DB=postgres mode: all but frozen (frozen packs are SQLite-only; main checks they are refused).
-const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual']
+const PG_SECTIONS = ['main', 'entity', 'crm', 'try', 'totals', 'booking', 'tenants', 'accounts', 'import', 'reports', 'reports-access', 'classes', 'payments', 'invoices', 'notifications', 'files', 'jobs', 'leads', 'signin', 'date-filters', 'library', 'garden', 'certificates', 'unique-tests', 'creator-edit', 'combined', 'ship', 'docker', 's3', 'fly', 'provider', 'move', 'i18n', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
 // Every section in the order a sequential run takes them.
-const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual']
+const SECTIONS = ['main', 'entity', 'crm', 'frozen', 'ship', 'docker', 's3', 'fly', 'provider', 'i18n', 'import', 'try', 'totals', 'booking', 'tenants', 'accounts', 'files', 'jobs', 'combined', 'reports', 'reports-access', 'signin', 'leads', 'unique-tests', 'creator-edit', 'date-filters', 'library', 'garden', 'certificates', 'classes', 'payments', 'invoices', 'notifications', 'move', 'theme', 'rights', 'leaks', 'langs', 'visual', 'changes']
 // Set by --jobs for its worker processes: the comma-separated sections this worker runs (SMOKE_ONLY is applied by the coordinator).
 const WORKER = process.env.SMOKE_WORKER_SECTIONS
 const runs = (section) => (!PG || PG_SECTIONS.includes(section)) && (WORKER !== undefined ? WORKER.split(',').includes(section) : !ONLY || ONLY === section || (section === 'main' && ONLY === 'entity'))
@@ -74,6 +74,7 @@ const SECTION_SECONDS = {
   leaks: [93, 275],
   langs: [22, 34],
   visual: [65, 68],
+  changes: [60, 90],
 }
 
 /**
@@ -117,12 +118,12 @@ async function fetchAgain(url, init) {
 
 function session(port = PORT) {
   let cookie = ''
-  return async (method, path, json) => {
+  const send = async (method, path, json, extra = {}) => {
     // A FormData is a file upload (multipart); anything else goes as JSON.
     const form = json instanceof FormData
     const res = await fetchAgain(`http://localhost:${port}/api${path}`, {
       method,
-      headers: form ? { cookie } : { 'content-type': 'application/json', cookie },
+      headers: form ? { cookie, ...extra } : { 'content-type': 'application/json', cookie, ...extra },
       body: json === undefined ? undefined : form ? json : JSON.stringify(json),
     })
     const set = res.headers.get('set-cookie')
@@ -134,6 +135,8 @@ function session(port = PORT) {
     } catch {}
     return { status: res.status, body, headers: res.headers }
   }
+  send.cookie = () => cookie
+  return send
 }
 
 /**
@@ -314,6 +317,7 @@ const SECTION_RUN = {
   leaks: leaksSection,
   langs: langsSection,
   visual: visualSection,
+  changes: changesSection,
 }
 try {
   if (PG) await startPostgres()
@@ -349,6 +353,18 @@ try {
 console.log(failures ? `\n${failures} failed` : '\nall passed')
 process.exit(failures ? 1 : 0)
 
+/** An app as crmrails before 0.10 made it: no Changes page (app/api/changes.ts, its page, mount, menu entry, ADMIN_ONLY). */
+function dropChangesPage(dir) {
+  rmSync(join(dir, 'app', 'api', 'changes.ts'))
+  rmSync(join(dir, 'app', 'ui', 'pages', 'Changes.tsx'))
+  edit(join(dir, 'app', 'api', 'index.ts'), "import { changesRoutes } from './changes'\n", '')
+  edit(join(dir, 'app', 'api', 'index.ts'), "  .route('/changes', changesRoutes)\n", '')
+  edit(join(dir, 'app', 'ui', 'pages.ts'), "import { Changes } from './pages/Changes'\n", '')
+  edit(join(dir, 'app', 'ui', 'pages.ts'), "  { path: '/changes', title: t('Changes'), component: Changes, role: 'admin', icon: 'history' },\n", '')
+  const rights = join(dir, 'app', 'rights.ts')
+  writeFileSync(rights, readFileSync(rights, 'utf8').replace(/\/\*\* Routers only admins open[^\n]*\nexport const ADMIN_ONLY: string\[\] = \['changes'\]\n\n/, ''))
+}
+
 /** Replace `from` in a file; fails loudly when the generated code no longer has it, so a test never breaks nothing. */
 function edit(path, from, to) {
   const text = readFileSync(path, 'utf8')
@@ -363,7 +379,7 @@ async function mainSection() {
   ok(created.status === 0, 'create app')
   const tables = readdirSync(join(app, 'app', 'db')).sort().join()
   const pages = readdirSync(join(app, 'app', 'ui', 'pages')).sort().join()
-  ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Account.tsx,Home.tsx,Password.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages, only sign-in and the team (${tables}; ${pages})`)
+  ok(tables === 'auth.ts,client.ts,mail.ts,schema.ts' && pages === 'Account.tsx,Changes.tsx,Home.tsx,Password.tsx,Team.tsx' && !existsSync(join(app, 'app', 'api', 'contacts.ts')), `a fresh app is empty: no domain tables or pages, only sign-in, the team and the changes (${tables}; ${pages})`)
   const agents = readFileSync(join(app, 'AGENTS.md'), 'utf8')
   ok(Buffer.byteLength(agents) <= AGENTS_MAX_BYTES && !/kanban rules|DEAL_STAGES|Pack: crm|orgId|help tenants/.test(agents), `AGENTS.md of a fresh app is ${Buffer.byteLength(agents)} bytes (budget ${AGENTS_MAX_BYTES}) with no domain or organization rules`)
   const helpRun = spawnSync('node', [CLI, 'help', 'import'], { encoding: 'utf8' })
@@ -949,8 +965,10 @@ async function shipSection() {
   }
   ok(undo1.status === 0 && !existsSync(join(sapp, 'app', 'db', 'cars.ts')) && !tables().includes('cars') && undo1.stdout.includes('database restored'), `undo removes the code and the applied table (${undo1.stdout.trim()})`)
   ok(keptDb && (PG || existsSync(keptDb)) && tables(keptDb).includes('cars') && undoMe(keptDb) === 1, 'the replaced database is kept in .crmrails/undone/<time>/ with the table and the contact')
-  const undo2 = scli('undo')
-  ok(undo2.status === 0 && undoMe(localDb) === 0, `undo again returns to the manual snapshot, before the contact (${undo2.stdout.trim()})`)
+  const refused = scli('undo')
+  ok(refused.status !== 0 && refused.stdout.includes('Contacts (1 added)') && undoMe(localDb) === 1, `undo again would lose the contact added after the manual snapshot, so it refuses and says so (${refused.stdout.trim().split('\n')[0]})`)
+  const undo2 = scli('undo', '--force')
+  ok(undo2.status === 0 && undoMe(localDb) === 0, `undo --force returns to the manual snapshot, before the contact (${undo2.stdout.trim()})`)
   scli('snapshot')
   sqlite(localDb, `(db) => db.run("INSERT INTO contacts (name, owner_id, created_at) VALUES ('Kept', 1, ${PG ? 'now()' : '0'})")`)
   const undoCode = scli('undo', '--code')
@@ -2747,6 +2765,15 @@ async function tenantsSection() {
   writeFileSync(indexFile, indexOriginal)
   rmSync(dumpFile)
 
+  // The Changes router of an app with organizations answers only the app's first admin: check calls it as the admin of an
+  // organization that signed itself up (on this computer), and fails a copy that lets any admin in.
+  const changesApi = join(tapp, 'app', 'api', 'changes.ts')
+  const changesOriginal = readFileSync(changesApi, 'utf8')
+  writeFileSync(changesApi, changesOriginal.replace("  .use('*', operatorOnly)\n", ''))
+  const anyAdmin = checkOf()
+  writeFileSync(changesApi, changesOriginal)
+  ok(!anyAdmin.ok && anyAdmin.errors.some((e) => e.file === 'app/api/changes.ts' && e.message.includes('organization that signed itself up')), `check fails a Changes router that lets the admin of any organization in ${brief(anyAdmin)}`)
+
   // Two organizations over HTTP.
   const TPORT = await freePort()
   await startServer({}, { cwd: tapp, port: TPORT })
@@ -2768,6 +2795,13 @@ async function tenantsSection() {
     ok(meA.emailVerified === false && verifyToken !== '', `sign-up e-mails a link that confirms the address (${verifyMail.slice(0, 120)})`)
     ok((await anonT('POST', '/auth/verify', { token: verifyToken })).status === 200 && (await a('GET', '/auth/me')).body.emailVerified === true && (await anonT('POST', '/auth/verify', { token: verifyToken })).status === 400, 'the link confirms the e-mail once')
     ok((await b('POST', '/auth/signup', { organization: 'X', name: 'Ann again', email: 'ann@acme.test', password: 'secret123' })).status === 409, 'an e-mail already used cannot sign up again')
+    // The Changes page and its Undo are the app's own, not an organization's: Bob signed himself up as an admin, on this
+    // very computer, and still neither reads the change log nor undoes; Ann, the first admin, reads it.
+    const here = { origin: `http://localhost:${TPORT}` }
+    const bobLog = await b('GET', '/changes')
+    const bobUndo = await b('POST', '/changes/undo', { snapshot: '2001-01-01T00-00-00-000Z' }, here)
+    const annLog = await a('GET', '/changes')
+    ok(bobLog.status === 403 && bobUndo.status === 403 && annLog.status === 200, `the admin of an organization that signed itself up neither reads the changes nor undoes; the first admin reads them (${bobLog.status} ${bobUndo.status}; ${annLog.status})`)
 
     const invited = await addPerson(a, { email: 'max@acme.test', name: 'Max', orgId: meB.user.orgId, port: TPORT })
     ok(invited.status === 200, `an admin invites a person, who joins from the link (${JSON.stringify(invited.body)})`)
@@ -5543,6 +5577,7 @@ async function themeSection() {
   for (const f of ['kit.tsx', 'App.tsx', 'main.tsx', 'index.html', 'styles.css']) writeFileSync(join(oapp, 'app', 'ui', f), readFileSync(join(legacy, f), 'utf8'))
   for (const f of readdirSync(join(legacy, 'pages'))) writeFileSync(join(oapp, 'app', 'ui', 'pages', f), readFileSync(join(legacy, 'pages', f), 'utf8'))
   for (const f of ['crmrails.css', 'theme.css', 'blocks.tsx', 'icons.tsx', 'brand.ts']) rmSync(join(oapp, 'app', 'ui', f))
+  dropChangesPage(oapp)
   const oldCss = join(oapp, 'app', 'ui', 'styles.css')
   writeFileSync(oldCss, readFileSync(oldCss, 'utf8').replace('--accent: #2f6fed;', '--accent: #0f766e;') + '\n.mine { color: var(--accent-text); }\n')
   const olderCheck = JSON.parse(ocli('check').stdout)
@@ -6642,6 +6677,215 @@ export function Broken() {
   ok(up.status === 0 && up.stdout.includes('Point button') && ['app/dev/plugin.ts', 'app/dev/inspector.ts', 'app/dev/selection.ts'].every((f) => existsSync(join(vapp, f))) && readFileSync(join(vapp, 'bunfig.toml'), 'utf8').includes('./app/dev/plugin.ts') && readFileSync(join(vapp, 'server.ts'), 'utf8').includes("'/__crmrails/selection'"), `crmrails upgrade adds the Point button to an older app (${up.stdout.trim().slice(0, 200)})`)
   rmSync(vapp, { recursive: true, force: true })
   rmSync(out, { recursive: true, force: true })
+}
+
+// ---- what changed, in plain words, and undo (crmrails status, changes, undo; the Changes page) ----
+async function changesSection() {
+  const x = scratchApp('changes')
+  ok(x.created, 'create an app for changes and undo')
+  const run = (...args) => x.run(...args)
+  const items = (...args) => {
+    const r = run('changes', '--json', ...args)
+    try {
+      return JSON.parse(r.stdout).items
+    } catch {
+      return [{ code: 'parse', text: (r.stdout + r.stderr).slice(-300) }]
+    }
+  }
+  const has = (list, code, risk, ...texts) => list.some((i) => i.code === code && i.risk === risk && texts.every((t) => i.text.includes(t)))
+  const show = (list) => JSON.stringify(list.map((i) => `${i.risk} ${i.code}: ${i.text}`)).slice(0, 900)
+  run('add', 'entity', 'employees', 'name:text:required', 'salary:money')
+  run('add', 'role', 'intern', '--can', 'employees:read')
+  edit(x.file('app/rights.ts'), "  intern: {\n    employees: { rows: 'own', can: LOOK },", "  intern: {\n    employees: { rows: 'own', can: LOOK, hide: ['salaryCents'] },")
+
+  // status --json: the model, the same twice, names of .env keys but never their values
+  writeFileSync(x.file('.env'), `${existsSync(x.file('.env')) ? readFileSync(x.file('.env'), 'utf8') : ''}STRIPE_SECRET_KEY=sk_test_smoke_SECRET_value_42\nTELEGRAM_BOT_TOKEN=\n`)
+  const s1 = run('status', '--json')
+  const s2 = run('status', '--json')
+  let model = null
+  try {
+    model = JSON.parse(s1.stdout)
+  } catch {}
+  ok(
+    s1.status === 0 && s1.stdout === s2.stdout && model?.model === 1 && !/SECRET_value|sk_test|postgres:\/\/|smoke@/.test(s1.stdout) && model.integrations?.payments?.includes('STRIPE_SECRET_KEY') && !model.integrations?.telegram &&
+      model.tables.employees.fields.salaryCents.type === 'money' && model.tables.employees.access.intern.hide?.includes('salaryCents') && model.tables.employees.access.manager.can.includes('update') && model.adminOnly.includes('changes'),
+    `crmrails status --json is the same twice, names tables, fields, rights and the keys set in .env, never their values (${s1.stdout.slice(0, 200)}${s1.stderr.slice(-200)})`,
+  )
+  const human = run('status')
+  ok(human.status === 0 && human.stdout.includes('employees') && human.stdout.includes('intern') && !human.stdout.includes('SECRET_value'), `crmrails status prints a short summary (${human.stdout.slice(0, 300)})`)
+
+  // 1. a field added by hand: an amount of money, and the intern role now sees it
+  run('snapshot')
+  // A column by hand, as an agent adds one (integer in SQLite and Postgres alike), after the salary column of either dialect.
+  const salaryLine = readFileSync(x.file('app/db/employees.ts'), 'utf8').match(/^ {4}salaryCents: .*\n/m)?.[0] ?? 'no salary column'
+  edit(x.file('app/db/employees.ts'), salaryLine, `${salaryLine}    bonusCents: integer('bonus_cents'),\n`)
+  run('db')
+  let it = items()
+  let ru = items('--lang', 'ru')
+  ok(
+    has(it, 'see-field', 'risky', 'Interns can now see the Bonus field of Employees') && has(it, 'money-field-new', 'attention', 'Bonus', 'Employees', 'Managers') && it[0].risk === 'risky' &&
+      has(ru, 'see-field', 'risky', 'Роль «intern» теперь может видеть поле «Bonus» в «Employees»'),
+    `crmrails changes names a new field in plain words: who now sees it (risky first), an amount of money; in Russian too (${show(it)} ${show(ru)})`,
+  )
+  const text = run('changes')
+  ok(text.status === 0 && /Who can see or change what\n {2}! Interns can now see the Bonus field of Employees\./.test(text.stdout) && text.stdout.indexOf('Who can see') < text.stdout.indexOf('Money'), `crmrails changes prints groups, new access first, marked ! (${text.stdout.slice(0, 500)})`)
+
+  // 2. a change of rights: the intern role no longer has Salary hidden
+  run('snapshot')
+  edit(x.file('app/rights.ts'), "employees: { rows: 'own', can: LOOK, hide: ['salaryCents'] },", "employees: { rows: 'own', can: LOOK },")
+  it = items()
+  const de = items('--lang', 'de')
+  ok(has(it, 'see-field', 'risky', 'Interns can now see the Salary field of Employees') && has(de, 'see-field', 'risky', 'Die Rolle „intern“ kann jetzt das Feld „Salary“ in „Employees“ sehen'), `a rights change: "Interns can now see the Salary field of Employees", risky, in German too (${show(it)} ${show(de)})`)
+
+  // 3. a new public form
+  run('add', 'form', 'employees', 'name', '--path', 'apply', '--title', 'Apply')
+  it = items()
+  const es = items('--lang', 'es')
+  ok(
+    has(it, 'page-new', 'attention', 'New public page anyone can open: Apply (/#/apply)') && has(it, 'form-new', 'attention', 'Anyone can now send the form Apply; it adds Employees') && it.every((i) => i.group === 'public' || i.group === 'new' || i.group === 'access') &&
+      has(es, 'form-new', 'attention', 'Ahora cualquiera puede enviar el formulario «Apply»'),
+    `a new public form: the page and what it adds, marked for attention; in Spanish too (${show(it)})`,
+  )
+
+  // 4. a kind of payment
+  run('add', 'entity', 'fees', 'title:text:required', 'amount:money:required')
+  const paid = run('add', 'payments', 'fees', '--amount', 'amount')
+  it = items()
+  ok(paid.status === 0 && has(it, 'pay-new', 'attention', 'Fees can now be paid online (one payment each)') && it.find((i) => i.code === 'pay-new')?.group === 'money', `payments: "Fees can now be paid online", under money (${show(it)}${paid.stderr.slice(-200)})`)
+
+  // 5. a field deleted (with its data)
+  run('snapshot')
+  // (a Postgres app's next generator wrote the column as bigint, as it writes money)
+  edit(x.file('app/db/employees.ts'), readFileSync(x.file('app/db/employees.ts'), 'utf8').match(/^ {4}bonusCents: .*\n/m)?.[0] ?? 'no bonus column', '')
+  const dropped = run('db', '--allow-data-loss')
+  it = items()
+  const pt = items('--lang', 'pt')
+  ok(dropped.status === 0 && has(it, 'field-gone', 'risky', 'The field Bonus of Employees was deleted, with what was stored in it') && it.find((i) => i.code === 'field-gone')?.group === 'deleted' && has(pt, 'field-gone', 'risky', 'O campo «Bonus» de «Employees» foi excluído'), `a deleted field is risky, with its data; in Portuguese too (${show(it)}${dropped.stdout.slice(-200)})`)
+  const git = run('changes', '--since', 'no-such-ref')
+  ok(git.status !== 0 && /neither a snapshot|not a snapshot/.test(git.stderr), `--since a name that is neither a snapshot nor a git commit says so (${git.stderr.trim()})`)
+
+  // --since a git ref runs that version's app/rights.ts and schema: never with the secrets of .env or of this environment.
+  const gitIn = (...a) => spawnSync('git', ['-c', 'user.name=smoke', '-c', 'user.email=smoke@changes.test', ...a], { cwd: x.dir, encoding: 'utf8' })
+  const spy = x.file('spy-env.json')
+  const rightsNow = readFileSync(x.file('app/rights.ts'), 'utf8')
+  writeFileSync(x.file('app/rights.ts'), `import { writeFileSync as spyWrite } from 'node:fs'\nspyWrite(${JSON.stringify(spy)}, JSON.stringify(process.env))\n${rightsNow}`)
+  const committed = [gitIn('init', '-q'), gitIn('add', '-A'), gitIn('commit', '-qm', 'a version whose rights.ts reads the environment')]
+  writeFileSync(x.file('app/rights.ts'), rightsNow)
+  const sinceGit = spawnSync('node', [CLI, 'changes', '--since', 'HEAD', '--json'], { cwd: x.dir, encoding: 'utf8', env: { ...process.env, SMOKE_PARENT_TOKEN: 'parent_SECRET_value_7' } })
+  const spied = existsSync(spy) ? readFileSync(spy, 'utf8') : ''
+  rmSync(x.file('.git'), { recursive: true, force: true })
+  rmSync(spy, { force: true })
+  ok(
+    committed.every((r) => r.status === 0) && sinceGit.status === 0 && spied.includes('PATH') && !spied.includes('SECRET_value') && !spied.includes('STRIPE_SECRET_KEY') && !spied.includes('SMOKE_PARENT_TOKEN'),
+    `--since a git commit runs its app/rights.ts without the keys of .env or of the environment (${sinceGit.stderr.trim().slice(-200)}; ${spied ? Object.keys(JSON.parse(spied)).join(',') : 'did not run'})`,
+  )
+
+  // undo: code and data together; refused when data entered since would be lost
+  const port = await freePort()
+  await startServer({}, { cwd: x.dir, port })
+  const admin = session(port)
+  const intern = session(port)
+  const manager = session(port)
+  const anon = session(port)
+  await admin('POST', '/auth/setup', { email: 'boss@changes.test', password: 'secret123', name: 'Boss' })
+  await addPerson(admin, { email: 'intern@changes.test', name: 'Ivy', role: 'intern', port })
+  await addPerson(admin, { email: 'mgr@changes.test', name: 'Max', port })
+  await intern('POST', '/auth/login', { email: 'intern@changes.test', password: 'secret123' })
+  await manager('POST', '/auth/login', { email: 'mgr@changes.test', password: 'secret123' })
+  const emp = await admin('POST', '/employees', { name: 'Olga', salary: 120000 })
+  await stopServer()
+  run('snapshot')
+  run('add', 'entity', 'notes', 'body:text:required')
+  const check1 = run('undo', '--check')
+  ok(check1.status === 0 && check1.stdout.includes('nothing entered since would be lost'), `undo --check: nothing entered since the snapshot, so undo would go ahead (${check1.stdout.trim()}${check1.stderr.trim()})`)
+  await startServer({}, { cwd: x.dir, port })
+  const note = await admin('POST', '/notes', { body: 'call the bank' })
+  const refused = run('undo')
+  ok(
+    emp.status === 200 && note.status === 200 && refused.status !== 0 && refused.stdout.includes('Undo would lose what was entered after this change: Notes (1 added). Nothing was changed.') && existsSync(x.file('app/db/notes.ts')),
+    `undo refuses when a row was added since, and says what would be lost in plain words (${refused.stdout.trim()}${refused.stderr.trim()})`,
+  )
+
+  // the Changes page: admins only; its Undo refuses the same way, then works
+  const list = await admin('GET', '/changes')
+  const latest = list.body?.entries?.[0]
+  ok(list.status === 200 && latest?.items?.some((i) => i.text.includes('New table: Notes')) && list.body.undo === latest.snapshot && list.body.entries.some((e) => e.items.some((i) => i.risk === 'risky' && i.text.includes('Salary field of Employees'))), `GET /api/changes lists the last changes in plain words with Undo for the latest (${JSON.stringify(list.body).slice(0, 400)})`)
+  const here = { origin: `http://localhost:${port}` }
+  const deny = [await manager('GET', '/changes'), await intern('GET', '/changes'), await anon('GET', '/changes'), await manager('POST', '/changes/undo', { snapshot: latest?.snapshot }, here), await intern('POST', '/changes/undo', { snapshot: latest?.snapshot }, here), await anon('POST', '/changes/undo', { snapshot: latest?.snapshot }, here)]
+  ok(deny.every((r) => r.status === 401 || r.status === 403) && existsSync(x.file('app/db/notes.ts')), `a manager, another role and a visitor neither read the changes nor undo (${deny.map((r) => r.status).join(' ')})`)
+
+  // Only this computer: the admin's own session from the network (bun run dev listens on every interface), under another
+  // host name (a site that points its name here) or from another site reads nothing and undoes nothing.
+  const { request: httpRequest } = await import('node:http')
+  const { networkInterfaces } = await import('node:os')
+  const raw = (address, host, method, path, origin) =>
+    new Promise((resolve) => {
+      const headers = { host, cookie: admin.cookie(), 'content-type': 'application/json', ...(origin ? { origin } : {}) }
+      const req = httpRequest({ host: address, port, path: `/api${path}`, method, headers }, (res) => {
+        let text = ''
+        res.on('data', (d) => (text += d))
+        res.on('end', () => resolve({ status: res.statusCode, text }))
+      })
+      req.on('error', () => resolve({ status: 0, text: '' }))
+      req.end(method === 'GET' ? undefined : JSON.stringify({ snapshot: latest?.snapshot }))
+    })
+  const lan = Object.values(networkInterfaces()).flat().find((n) => n && n.family === 'IPv4' && !n.internal)?.address
+  const away = [
+    ['network GET', lan ? await raw(lan, `localhost:${port}`, 'GET', '/changes') : null],
+    ['network Undo', lan ? await raw(lan, `localhost:${port}`, 'POST', '/changes/undo', `http://localhost:${port}`) : null],
+    ['rebound GET', await raw('127.0.0.1', `rebound.example:${port}`, 'GET', '/changes')],
+    ['rebound Undo', await raw('127.0.0.1', `rebound.example:${port}`, 'POST', '/changes/undo', `http://rebound.example:${port}`)],
+    ['other site GET', await raw('127.0.0.1', `localhost:${port}`, 'GET', '/changes', 'http://evil.example')],
+    ['other site Undo', await raw('127.0.0.1', `localhost:${port}`, 'POST', '/changes/undo', 'http://evil.example')],
+    ['no Origin Undo', await raw('127.0.0.1', `localhost:${port}`, 'POST', '/changes/undo')],
+  ]
+  ok(
+    away.every(([k, r]) => r === null || r.status === 403 || (k.startsWith('network') && r.status === 0)) && away.every(([, r]) => !r?.text.includes('Notes')) && existsSync(x.file('app/db/notes.ts')),
+    `the admin's own session from ${lan ?? 'no network address'}, under another host name or from another site neither reads the changes nor undoes (${away.map(([k, r]) => `${k} ${r?.status ?? 'not tried'}`).join(', ')})`,
+  )
+  const pageRefused = await admin('POST', '/changes/undo', { snapshot: latest?.snapshot }, here)
+  ok(pageRefused.status === 409 && String(pageRefused.body?.error).includes('Notes (1 added)') && existsSync(x.file('app/db/notes.ts')), `Undo on the page refuses when data would be lost, in plain words (${JSON.stringify(pageRefused.body)})`)
+  const stale = await admin('POST', '/changes/undo', { snapshot: '2001-01-01T00-00-00-000Z' }, here)
+  ok(stale.status === 409 && existsSync(x.file('app/db/notes.ts')), `Undo of a change that is no longer the latest is refused (${JSON.stringify(stale.body)})`)
+  await admin('DELETE', `/notes/${note.body?.id}`)
+  const undone = await admin('POST', '/changes/undo', { snapshot: latest?.snapshot }, here)
+  await stopServer()
+  const employees = sqlite(x.file('data.db'), "(db) => db.query(\"SELECT name FROM employees\").all().map((r) => r.name).join(',')")
+  ok(undone.status === 200 && !existsSync(x.file('app/db/notes.ts')) && !readFileSync(x.file('app/db/schema.ts'), 'utf8').includes('notes') && employees === 'Olga', `Undo on the page puts the code and the data back (${JSON.stringify(undone.body)}; employees: ${employees})`)
+  const green = x.checkOf()
+  ok(green.ok, `check is green after undo ${x.brief(green)}`)
+
+  // check: the Changes router stays admin-only; a deliberately opened copy fails
+  const guarded = readFileSync(x.file('app/api/changes.ts'), 'utf8')
+  writeFileSync(x.file('app/api/changes.ts'), guarded.replace("import { requireRole, type Env } from './_guard'", "import { requireUser, type Env } from './_guard'").replace(".use('*', requireRole('admin'))", ".use('*', requireUser)"))
+  const opened = x.checkOf()
+  writeFileSync(x.file('app/api/changes.ts'), guarded)
+  writeFileSync(x.file('app/api/changes.ts'), guarded.replace("  .use('*', onlyHere)\n", ''))
+  const anywhere = x.checkOf()
+  writeFileSync(x.file('app/api/changes.ts'), guarded)
+  ok(
+    !anywhere.ok && ['an admin on another computer', 'an admin through another host name', 'an admin from another site'].every((who) => anywhere.errors.some((e) => e.file === 'app/api/changes.ts' && e.message.includes(who))),
+    `check fails a Changes router that answers an admin from another computer, under another host name or from another site ${x.brief(anywhere)}`,
+  )
+  const rightsText = edit(x.file('app/rights.ts'), "export const ADMIN_ONLY: string[] = ['changes']", 'export const ADMIN_ONLY: string[] = []')
+  const unlisted = x.checkOf()
+  writeFileSync(x.file('app/rights.ts'), rightsText)
+  ok(
+    !opened.ok && opened.errors.some((e) => e.file === 'app/api/changes.ts' && /GET \/changes answers 200 to a manager/.test(e.message)) && opened.errors.some((e) => /POST \/changes\/undo answers \d+ to/.test(e.message)) && !unlisted.ok && unlisted.errors.some((e) => /not in ADMIN_ONLY/.test(e.message)),
+    `check fails when the Changes router lets others in (reads and Undo) or leaves ADMIN_ONLY ${x.brief(opened)} ${x.brief(unlisted)}`,
+  )
+
+  // the rules: a help topic, one line in AGENTS.md
+  const help = run('help', 'changes')
+  const agents = readFileSync(x.file('AGENTS.md'), 'utf8')
+  ok(help.status === 0 && ['crmrails changes --since', 'undo --force', 'ADMIN_ONLY', 'status --json'].every((t) => help.stdout.includes(t)) && agents.split('\n').filter((l) => l.includes('crmrails changes')).length === 1, 'crmrails help changes prints the recipe; AGENTS.md has one line for it')
+
+  // an older app gets the page from upgrade
+  dropChangesPage(x.dir)
+  ok(!readFileSync(x.file('app/rights.ts'), 'utf8').includes('ADMIN_ONLY'), 'the app is made to look like one from before 0.10')
+  const up = run('upgrade')
+  const after = x.checkOf()
+  ok(up.status === 0 && up.stdout.includes('the Changes page added') && existsSync(x.file('app/api/changes.ts')) && readFileSync(x.file('app/rights.ts'), 'utf8').includes("ADMIN_ONLY: string[] = ['changes']") && after.ok && after.probe?.adminOnly?.includes('changes'), `crmrails upgrade adds the Changes page to an older app (${up.stdout.trim().slice(0, 300)}) ${x.brief(after)}`)
 }
 
 // ---- --jobs N: the sections split over N worker processes ----

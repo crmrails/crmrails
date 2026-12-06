@@ -597,5 +597,21 @@
  "nothing is owed on this": "hier ist nichts offen",
  "invoice": "Rechnung",
  "tax rate": "Steuersatz",
- "Tax rate": "Steuersatz"
+ "Tax rate": "Steuersatz",
+ "Changes": "Änderungen",
+ "Check this": "Bitte prüfen",
+ "Worth a look": "Beachten",
+ "For information": "Zur Information",
+ "What each change to the app did, newest first. Items marked \"Check this\" give someone new access or delete data.": "Was jede Änderung an der App bewirkt hat, die neueste zuerst. Punkte mit „Bitte prüfen“ geben jemandem neuen Zugriff oder löschen Daten.",
+ "Each change made with crmrails appears here.": "Hier erscheint jede Änderung, die mit crmrails gemacht wurde.",
+ "Undo this change?": "Diese Änderung rückgängig machen?",
+ "The app goes back to how it was before this change: its code and its data together.": "Die App wird wieder so, wie sie vor dieser Änderung war: Code und Daten zusammen.",
+ "Undo": "Rückgängig",
+ "Nothing that matters to people changed.": "Nichts hat sich geändert, was Menschen betrifft.",
+ "Undo works on the computer where the app is built.": "Rückgängig machen geht auf dem Computer, auf dem die App gebaut wird.",
+ "undo works only where the app is built (bun run dev)": "Rückgängig machen geht nur dort, wo die App gebaut wird (bun run dev)",
+ "undo failed": "Rückgängig machen ist fehlgeschlagen",
+ "this is no longer the latest change; reload the page": "das ist nicht mehr die letzte Änderung; laden Sie die Seite neu",
+ "the changes open only on the computer where the app is built": "die Änderungen öffnen sich nur auf dem Computer, auf dem die App gebaut wird",
+ "only the first admin of the app sees its changes": "nur der erste Administrator der App sieht ihre Änderungen"
 }
