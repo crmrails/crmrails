@@ -19,7 +19,7 @@ This page compares crmrails {{version}} with [Django](https://www.djangoproject.
 | Customer-facing pages | Public forms, booking page, outside accounts with their own sign-in | You build them with Django views and templates |
 | Deploy and rollback | `crmrails ship` to your own server, automatic rollback of code and database | Any WSGI/ASGI host; deploy and rollback are your setup; migrations can be reversed by hand |
 | Database | SQLite by default; PostgreSQL with `create --db postgres` ({{since: 0.5.0}}): PGlite locally and in `check`, a managed Postgres or one on your server in production, pg_dump backups in `ship`. No MySQL, no existing database; one app process per server | PostgreSQL, MariaDB, MySQL, Oracle, SQLite |
-| Maturity | Version {{version}}, one maintainer, no production deployments reported | Released in 2005, maintained by the Django Software Foundation, very large ecosystem |
+| Maturity | Version {{version}}; tested on Fly.io, Stripe (test mode), a usability test and 100 agent changes; no outside production users yet | Released in 2005, maintained by the Django Software Foundation, very large ecosystem |
 | License | MIT | BSD-3-Clause |
 | Agent tooling | `AGENTS.md`, `llms.txt`, help topics, JSON `check`, `try` | Not part of Django itself; models know Django well from training data |
 

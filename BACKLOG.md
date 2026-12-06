@@ -72,9 +72,9 @@ Status: **building** = a challenger in the current tournament; **done** = merged
 | 0.8 | check 2.0: access control that survives many agent changes (done in 0.8.0); interface languages es, de, pt, fr (done in 0.8.0) | 41, 33 |
 | 0.9 | Done: invoices and quotes with lines and tax, monthly runs; inspector mode; visual check (`try --visual`); the crmrails Agent Skill | 32, 39, 42, 49 |
 | 0.10 | Trust for a non-programmer: errors visible in production in plain words; what changed and undo; first runs against real services (Fly or a VPS, R2/S3, Stripe test mode, a Telegram bot, Twilio) and the two payment papercuts they would hit; the usability measurement; the first full non-programmer journey run | 29, 51, 52, 53, 55 |
-| 0.11 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; industry templates as generator scripts (`create --template <business>`: salon, clinic, auto service…); the company's own style from a website or brand guide, branded documents and e-mails; a `simplify` pass over the generator templates and moving detail from AGENTS.md into the skill | 31, 40, 46, 54, 50 |
+| 0.11 | `crmrails status` (`--json`), generator dry-run; one-command install and an owner console; industry templates as generator scripts (`create --template <business>`: salon, clinic, auto service…); the company's own style from a website or brand guide, branded documents and e-mails; a `simplify` pass over the generator templates and moving detail from AGENTS.md into the skill; data modeling: many-to-many links, unique pairs, bulk grid entry, `add field`, record labels | 31, 40, 46, 54, 50, 11 |
 | 0.12 | Personal data (GDPR export and erase, access audit, encrypted backups, `:secret`); portal accounts that upload, edit their own rows and approve | 26, 34 |
-| 0.13 | Data modeling (`add field`, many-to-many, record labels) and safe renames | 11, 27 |
+| 0.13 | Safe renames of tables, fields and statuses | 27 |
 | 0.14 | Owner settings in the UI (picklists, simple fields, templates); booking with deposits and buffers; e-signature and checklists | 28, 36, 37 |
 | 0.15 | check 3.0: whatever the leak catalog still lacks before 1.0 (item 48); no new features | 48 |
 | 1.0 | Release criteria below, no new features | |

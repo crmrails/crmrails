@@ -19,7 +19,7 @@ This page compares crmrails {{version}} with [Refine](https://refine.dev), a Rea
 | Payments | `add payments`: Stripe Checkout or manual, pay links, class packs, monthly charges; paid only by a verified webhook, probed by `check` | Not built in: Refine is the front end; payments live in your back end |
 | Deploy and rollback | `crmrails ship` to your own server, automatic rollback of code and database | The front end deploys as a web app anywhere; the backend has its own deploy |
 | Database | SQLite by default; PostgreSQL with `create --db postgres` ({{since: 0.5.0}}): PGlite locally and in `check`, a managed Postgres or one on your server in production, pg_dump backups in `ship`. No MySQL, no existing database; one app process per server | Whatever the backend uses |
-| Maturity | Version {{version}}, one maintainer, no production deployments reported | Open source since 2021, widely used, active community |
+| Maturity | Version {{version}}; tested on Fly.io, Stripe (test mode), a usability test and 100 agent changes; no outside production users yet | Open source since 2021, widely used, active community |
 | License | MIT | MIT (core) |
 | Agent tooling | `AGENTS.md`, `llms.txt`, help topics, JSON `check`, `try` | See refine.dev for their current AI tooling |
 

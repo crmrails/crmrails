@@ -110,7 +110,7 @@ const FAQ = (c) => [
   ['Where does it run?', `On your machine with \`bun run dev\`. In production either on Fly.io with no server of your own (\`crmrails ship fly\`, ${c.since('0.6.0')}; the person signs in to Fly in a browser), or on your own Debian or Ubuntu server, which \`crmrails ship init\` sets up with Bun, a systemd service, Caddy with HTTPS (when given a domain) and a daily backup. Every app has a Dockerfile for other Docker hosts. See [Deploy](/docs/deploy).`],
   ['Can I edit the generated code?', 'Yes. It is copied into your project and belongs to it; `check` keeps verifying the access rules after your edits. Upgrading crmrails does not rewrite it: see [Upgrading](/docs/upgrading).'],
   ['Does it lock me in?', 'No. The app has no runtime dependency on crmrails (it is a dev dependency for the CLI), so it keeps running if the framework stops being developed.'],
-  ['Is it mature?', `No: version ${c.VERSION}, one maintainer, no production deployments or user counts to report. It works end to end and the API may still change. Mature alternatives are compared on [Compare](/compare).`],
+  ['Is it mature?', `Not yet: version ${c.VERSION}. It works end to end and is tested on real services: apps deployed to Fly.io (deploy, update, rollback, production error log), payments through Stripe in test mode, an AI agent making 100 successive changes to one app, and a usability test where people who cannot program use generated apps only through the screens (see [Evidence](/evidence)). No outside production users yet, and the API may still change. Mature alternatives are compared on [Compare](/compare).`],
   ['What about Postgres?', `${cap(c.since('0.5.0'))}. \`create --db postgres\` makes a Postgres app. It runs on PGlite (Postgres in WebAssembly, nothing to install) locally and in \`check\`, and on a managed Postgres or one that \`ship init --with-postgres\` installs in production, with a pg_dump backup before every deploy; \`db --to postgres\` moves an existing SQLite app. SQLite stays the default. Limits: no MySQL and no connecting to a database you already have (for dashboards over one, use Metabase), frozen packs stay on SQLite, write transactions take one app-wide lock and run one at a time, and the Postgres path has had no production traffic yet. See [Database](/docs/recipes/database).`],
   ['Can I change how it looks?', `${cap(c.since('0.5.0'))}. Every page uses one default theme, light and dark, and \`crmrails theme\` sets the name, logo, accent colour, font (\`--font system\` loads nothing from Google), corner radius and density. In 0.4.0 the look is a plain stylesheet you edit by hand. See [Theming](/docs/theming).`],
   ['Can it take payments?', 'For one row at a time: `add payments` charges an invoice, a class pack or a monthly fee by Stripe Checkout, or marks a bank transfer or cash paid; customers can pay their own from a cabinet. A charge is paid only when the provider\'s signed webhook says so, and `check` tries forged, repeated and cheaper payments. Carts, taxes and invoices with several lines are not built; for a shop, use WooCommerce, Shopify or Medusa. See [Payments](/docs/recipes/payments).'],
@@ -164,7 +164,7 @@ export function markdown(c) {
 npx crmrails create my-app      # needs Node 20+ for the CLI and Bun (https://bun.sh) to run the app
 \`\`\`
 
-Status: early. It works end to end; the API may still change. One maintainer; no production deployments or user counts to report.
+Status: early. It works end to end and is tested on real services (Fly.io, Stripe test mode), with 100 agent changes and a usability test; no outside production users yet; the API may still change.
 
 ## Can it build my app?
 
@@ -264,7 +264,7 @@ export function html(c, p, headHtml) {
 <a class="btn line" href="/docs">Read the docs</a>
 <a class="btn line" href="${c.REPO}">GitHub</a>
 </div>
-<p class="small m0">For people who want their own business app built by an AI coding agent, and for the agents. Version ${c.VERSION}, released ${c.RELEASED}. Node 20+ for the CLI, <a href="https://bun.sh">Bun</a> to run the app. Early: works end to end, the API may still change; one maintainer, no production deployments or user counts to report. <a href="/index.md">This page in Markdown</a>.</p>
+<p class="small m0">For people who want their own business app built by an AI coding agent, and for the agents. Version ${c.VERSION}, released ${c.RELEASED}. Node 20+ for the CLI, <a href="https://bun.sh">Bun</a> to run the app. Early: works end to end and is tested on real services (Fly.io, Stripe test mode); no outside production users yet; the API may still change. <a href="/index.md">This page in Markdown</a>.</p>
 </div>
 <pre class="term" aria-label="Terminal: a salon booking app, check and try pass"><code class="language-bash"><span class="p">$</span> npx crmrails create salon
 <span class="p">$</span> bunx crmrails add booking appointments \\

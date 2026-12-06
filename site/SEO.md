@@ -55,7 +55,7 @@ Submit `https://crmrails.com/llms.txt` to the public llms.txt directories (for e
 - **Show HN** (https://news.ycombinator.com/submit), on a weekday morning US time, when you can answer comments for a few hours:
   - Title: `Show HN: crmrails – a web-app framework built for AI coding agents`
   - URL: `https://crmrails.com`
-  - First comment: what it is (generators + `crmrails check`, which calls every route as another user), what it is not (SQLite on one server, no payments yet, version 0.3, one maintainer), and the evidence page with its caveats. No vote requests.
+  - First comment: what it is (generators + `crmrails check`, which calls every route as another user), what it is not (SQLite on one server, no payments yet, early version), and the evidence page with its caveats. No vote requests.
 - **Awesome lists:** open a pull request that follows each list's contribution rules, one line each, e.g. `[crmrails](https://crmrails.com) - Framework for AI coding agents: business apps from generators, access rules probed by a check command.` Candidates: lists for Bun, Hono, Claude Code and AI coding agents. Read each list's rules first; some ask for a minimum age or star count.
 
 ## 9. After every release

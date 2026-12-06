@@ -8,7 +8,7 @@ order: 80
 llms: the blind measurement on 0.6.0 and the earlier one on 0.3.0 (different methods, not comparable), the Haiku builds, how 0.4.0, 0.5.0 and 0.6.0 were accepted, the self-tests, and their caveats
 ---
 
-This page lists what has been measured about crmrails, on which version, how, and what the numbers do not mean. The current version is {{version}}; the newest judge measurement below was made on 0.6.0, and an earlier one, with a different method, on 0.3.0. It is for people and AI agents weighing crmrails against other starting points. There are no user counts, production deployments, testimonials or logos to report: crmrails is early and has one maintainer.
+This page lists what has been measured about crmrails, on which version, how, and what the numbers do not mean. The current version is {{version}}; the newest judge measurement below was made on 0.6.0, and an earlier one, with a different method, on 0.3.0. It is for people and AI agents weighing crmrails against other starting points. There are no outside production users, testimonials or logos to report yet: crmrails is early. What has been run on real services and with people-like testers is listed below.
 
 ## How new it is, and what is not published
 
@@ -89,6 +89,17 @@ Deploy for beginners (a Dockerfile in every app, `ship fly`, servers made from a
 - **Self-test** after the merge: 913 `✓` lines on SQLite and 904 with `SMOKE_DB=postgres`.
 
 Caveats: as above, the judges and the builder were Claude models, and the transcripts and logs are not published.
+
+## Runs on real services and with people-like testers (December 2026)
+
+These runs were made on the development version that leads to 0.10, not on {{version}} as published.
+
+- **Fly.io, a real account.** A generated CRM with deliberate bugs (a route that throws, a failing scheduled job) was deployed with `crmrails ship fly` (86 s), the failures were triggered on the live app, and the production error log was read with `crmrails logs --target prod`: problems grouped with counts and plain-words texts, admin-only, the owner told once, e-mails, phone numbers, keys and request bodies not stored. An update, an automatic rollback after a release that crashed on start, and a manual rollback were run; the bugs found (an automatic rollback reported as failed although it worked, raw error text in the platform's log) were fixed for 0.10. The app was deleted afterwards.
+- **Stripe, test mode.** An invoice paid by card through a real Checkout session: pressing Pay twice gave one session, the signed payment event settled the invoice, a repeated delivery changed nothing, a part payment by transfer moved the next payment to the remainder and expired the old session at Stripe. The hosted payment page itself cannot be driven through Stripe's API, so that step was made from real Stripe objects.
+- **A usability test.** An AI agent built three apps on crmrails from plain requests (a salon, a physiotherapy clinic, a small B2B sales team). Six testers who were told they cannot program (an owner on a computer and a staff member on a phone, per app) used them only through the screens, with no hints: 27 of 36 ordinary tasks done (about two thirds done fully), an average of 4.75 out of 10. What held them back most: an empty home page, "New record" forms opening far down the page, tables too wide for a phone, raw status codes, and dates shown one way and entered another. These go into 0.10.
+- **100 changes by an AI agent.** Claude Haiku made 100 successive owner requests to one CRM on 0.9.1, with independent auditors after every 25. check stopped many access mistakes while the app was being built; the auditors also found access problems check does not report yet. They are known and will be fixed in the next versions.
+
+What these runs do not mean: they are single runs by AI agents on one machine and one real account each, not production use by outside businesses, and the testers were models told to act as non-programmers, not people.
 
 ## Self-tests you can re-run
 
