@@ -8,7 +8,9 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends postgre
   && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null \
   && apt-get install -y -qq --no-install-recommends postgresql-client-17 >/dev/null && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-ENV NODE_ENV=production PORT=3000 DATA_DIR=/data DATABASE_URL=pglite:/data/data.pglite UPLOADS_DIR=/data/uploads BACKUP_DIR=/data/backups TRUST_PROXY=1
+ENV NODE_ENV=production PORT=3000 DATA_DIR=/data DATABASE_URL=pglite:/data/data.pglite UPLOADS_DIR=/data/uploads BACKUP_DIR=/data/backups
+# No TRUST_PROXY: under docker run -p every request comes through Docker's gateway, so forwarding headers are not trusted;
+# on Fly the app reads Fly-Client-IP. Behind a proxy of your own, set TRUST_PROXY to its address (crmrails help deploy).
 COPY package.json bun.lock ./
 RUN bun install --production --frozen-lockfile
 COPY . .

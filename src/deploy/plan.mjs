@@ -22,7 +22,7 @@ export const KEEP_RELEASES = 5
 /** Never copied to the server: local data, secrets, dependencies (installed there), crmrails' own files. */
 export const UPLOAD_EXCLUDES = ['node_modules', 'data.db*', 'data.pglite', '.env*', '.crmrails', 'uploads', 'backups', '.git']
 /** Settings ship controls; kept out of shared/.env so a copied .env.example cannot point the server at another database. */
-export const RESERVED_ENV = ['NODE_ENV', 'PORT', 'DATABASE_PATH', 'UPLOADS_DIR', 'TRUST_PROXY', 'CRMRAILS_RELEASE', 'DATA_DIR', 'BACKUP_DIR', 'CRMRAILS_RESTORE']
+export const RESERVED_ENV = ['NODE_ENV', 'PORT', 'DATABASE_PATH', 'UPLOADS_DIR', 'TRUST_PROXY', 'HOST', 'CRMRAILS_RELEASE', 'DATA_DIR', 'BACKUP_DIR', 'CRMRAILS_RESTORE']
 
 /**
  * A dotenv file into the environment, line by line, as Bun and dotenv read it (never evaluated by sh): blank lines and
@@ -101,7 +101,7 @@ Environment=NODE_ENV=production
 Environment=PORT=${t.port}
 ${t.db === 'postgres' ? '' : `Environment=DATABASE_PATH=${t.dir}/shared/data.db\n`}Environment=UPLOADS_DIR=${t.dir}/shared/uploads
 Environment=TRUST_PROXY=1
-ExecStart=@BUN@ server.ts
+${t.domain ? 'Environment=HOST=127.0.0.1\n' : ''}ExecStart=@BUN@ server.ts
 Restart=on-failure
 RestartSec=2
 

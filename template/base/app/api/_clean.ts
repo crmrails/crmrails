@@ -20,8 +20,7 @@ export function cleanMessage(text: string): string {
   if ((query.match(/'/g)?.length ?? 0) % 2) query = query.slice(0, query.lastIndexOf("'"))
   let out = failed ? `Failed query: ${sqlShape(query)}` : text
   for (const [k, v] of Object.entries(process.env)) if (v && v.length >= 6 && SECRET_KEYS.test(k)) out = out.split(v).join('<secret>')
-  return out
-    .slice(0, 4000)
+  return cut(out)
     // drizzle / Postgres: 'Key (name, address)=(Acme, 1 Main St) already exists': the columns stay, the values go.
     .replace(/\bKey \(([^()]*)\)=\((?:[^()]|\([^()]*\))*\)/g, 'Key ($1)=(<value>)')
     // password=…, token: …, "secret":"…", api_key='…': the value after such a name, of any length, quoted or not.
@@ -33,6 +32,19 @@ export function cleanMessage(text: string): string {
     .replace(/\b[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]{20,}\b|\b[A-Za-z0-9_-]{32,}\b/g, '<secret>')
     .replace(/\+?\d[\d ().-]{6,}\d/g, '<number>')
     .slice(0, 500)
+}
+
+/**
+ * The first 4000 characters, without what the cut left half: a word it split (part of an e-mail or a token the patterns
+ * no longer recognise) and a Key (columns)=(values) it left open.
+ */
+function cut(text: string): string {
+  if (text.length <= 4000) return text
+  let head = text.slice(0, 4000)
+  if (!/\s/.test(text[4000])) head = head.replace(/\S+$/, '')
+  const key = head.lastIndexOf('Key (')
+  if (key >= 0 && !/^Key \(([^()]*)\)=\((?:[^()]|\([^()]*\))*\)/.test(head.slice(key))) head = head.slice(0, key)
+  return head
 }
 
 /** A query without its values: 'text', E'text', $$text$$ and numbers become ?; identifiers ("users", t1) stay. */

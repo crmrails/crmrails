@@ -27,6 +27,8 @@ const dev = process.env.NODE_ENV !== 'production'
 
 const server = Bun.serve({
   port,
+  // HOST=127.0.0.1 (crmrails ship with a domain): only the proxy on this machine reaches the app; unset: every address
+  ...(process.env.HOST ? { hostname: process.env.HOST } : {}),
   development: dev ? { hmr: true, console: true } : false,
   routes: {
     // The client IP is passed to the API for rate limiting (see rateLimit in app/api/_guard.ts).
