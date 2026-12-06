@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.1 — 2026-12-05
+
+Fixes from the security review of 0.9.0. Upgrade with `bun add -d crmrails@latest` and `bunx crmrails upgrade`.
+
+- Payments follow their invoice when a customer changes owner (a bulk hand-over or an `--assign` hand-over), and the charges of any payable row move with it; staff reach a charge only while they see the row it is for. Older apps get both from `bunx crmrails upgrade` (and every `add`).
+- The Point button answers only on this computer: `bun run dev` takes a selection from a loopback address under `localhost`, `127.0.0.1` or `[::1]`. Older apps get it from `bunx crmrails upgrade`.
+- A quote made into an invoice by two requests at once gives one invoice; the other answers 409. A document number that is already taken answers 409.
+- `add invoices --prefix` refuses `Q` and `CN`, the prefixes of quotes and credit notes.
+- The plugin manifest carries the package's version.
+- The site's Docker build copies the plugin folder it reads the skill from.
+
 ## 0.9.0 — 2026-12-05
 
 The project moved to its own GitHub organization ([github.com/crmrails/crmrails](https://github.com/crmrails/crmrails)) and npm account. Versions 0.3.0 to 0.8.1 were withdrawn from npm; 0.9.0 is the first version of the current numbering, and an app made with an earlier version upgrades straight to it (https://crmrails.com/docs/upgrading).
@@ -36,14 +47,6 @@ The project moved to its own GitHub organization ([github.com/crmrails/crmrails]
 - Older apps: `bunx crmrails upgrade` (and every `add`) copies `app/dev/`, adds the `[serve.static]` plugin to `bunfig.toml` and the route to `server.ts` at its markers; a changed file is named, not changed.
 - `crmrails help visual`; AGENTS.md names it in the recipes line (a fresh app's AGENTS.md is 6495 bytes on SQLite, 6497 on Postgres).
 - Smoke: new section `visual`: a page with a row wider than the window, a label cut by its box and a button over another is found with each mistake's file and line and fails try; a clean page has no findings; with `CRMRAILS_BROWSER=off` try passes and says so; the marks and the button are in the development bundle and not in the production ones; Alt+click in the browser reaches `crmrails selection`; another site cannot write the selection; `upgrade` adds the button to an older app.
-
-### Fixes
-
-- Payments follow their invoice when a customer changes owner (a bulk hand-over or an `--assign` hand-over), and the charges of any payable row move with it; staff reach a charge only while they see the row it is for. Older apps get both from `bunx crmrails upgrade` (and every `add`).
-- The Point button answers only on this computer: `bun run dev` takes a selection from a loopback address under `localhost`, `127.0.0.1` or `[::1]`. Older apps get it from `bunx crmrails upgrade`.
-- A quote made into an invoice by two requests at once gives one invoice; the other answers 409. A document number that is already taken answers 409.
-- `add invoices --prefix` refuses `Q` and `CN`, the prefixes of quotes and credit notes.
-- The plugin manifest carries the package's version.
 
 ## 0.8.1 — 2026-12-05
 

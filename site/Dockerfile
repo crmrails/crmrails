@@ -10,6 +10,7 @@ COPY package.json README.md llms.txt CHANGELOG.md BACKLOG.md ./
 COPY bin ./bin
 COPY src ./src
 COPY template/base/app/ui/icons.tsx ./template/base/app/ui/icons.tsx
+COPY plugin ./plugin
 COPY site ./site
 ARG INDEXNOW_KEY=""
 ARG SITE_UPDATED=""
