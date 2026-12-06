@@ -847,6 +847,20 @@ export function ensureFirstLook(root) {
     const mine = read(rel)
     if (mine === null || mine !== was(rel) || mine === now(rel)) continue
     if (rel.endsWith('Home.tsx') && !(/export function pageOpens\b/.test(rights) && /export type Rights\b/.test(rights))) continue
+    // A new app's Team page changes roles through PATCH /api/users/:id; an older app without that route keeps its badge,
+    // with the 0.10 words only.
+    if (rel.endsWith('Team.tsx') && !/\.patch\('\/:id'/.test(read('app/api/users.ts') ?? '')) {
+      const words = [
+        ['useQuery } from', 'useQuery, valueLabel } from'],
+        ['>{t(u.role)}</Badge>', '>{valueLabel(u.role)}</Badge>'],
+        ["t('Two-factor sign-in')", "t('Phone code at sign-in')"],
+        ['label: t(r) }', 'label: valueLabel(r) }'],
+        ['render: (i) => t(i.role) }', 'render: (i) => valueLabel(i.role) }'],
+      ]
+      writeFileSync(join(root, rel), words.reduce((text, [a, b]) => text.split(a).join(b), mine))
+      out.changed.push(`${rel} (the 0.10 words)`)
+      continue
+    }
     writeFileSync(join(root, rel), now(rel))
     out.changed.push(rel)
   }

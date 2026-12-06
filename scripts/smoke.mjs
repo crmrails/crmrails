@@ -7977,9 +7977,9 @@ async function everydaySection() {
         ok(row && row.includes('12/05/2026') && row.includes('10:00 AM') && !row.includes('12/04/2026') && !row.includes('12/06/2026'), `the list shows the day 12/05/2026 and the time 10:00 AM (Moscow) to a viewer in ${tz} (${String(row).replace(/\s+/g, ' ').slice(0, 200)})`)
         await p.close()
       }
-      // The form: the day and the time typed as the app writes them, in Tokyo; the server gets the day and 09:30 Moscow.
+      // The form (opened by New Visit): the day and the time typed as the app writes them, in Tokyo; the server gets the day and 09:30 Moscow.
       const f = await open('/visits', 'Asia/Tokyo')
-      const typed = await f.until(`(() => { ${SET} const form = [...document.querySelectorAll('form')].find((x) => x.querySelector('input[type=time]')); const sel = form && form.querySelector('select'); if (!form || !sel || sel.options.length < 2) return null; const days = [...form.querySelectorAll('input[type=text]')].filter((i) => i.placeholder === 'MM/DD/YYYY'); if (days.length < 2) return null; set(days[0], '12/06/2026'); set(days[1], '12/06/2026'); set(form.querySelector('input[type=time]'), '09:30'); set(sel, sel.options[1].value); form.requestSubmit(); return days.length })()`)
+      const typed = await f.until(`(() => { ${SET} const form = [...document.querySelectorAll('form')].find((x) => x.querySelector('input[type=time]')); if (!form) { const add = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'New Visit'); if (add) add.click(); return null } const sel = form && form.querySelector('select'); if (!form || !sel || sel.options.length < 2) return null; const days = [...form.querySelectorAll('input[type=text]')].filter((i) => i.placeholder === 'MM/DD/YYYY'); if (days.length < 2) return null; set(days[0], '12/06/2026'); set(days[1], '12/06/2026'); set(form.querySelector('input[type=time]'), '09:30'); set(sel, sel.options[1].value); form.requestSubmit(); return days.length })()`)
       await f.until("![...document.querySelectorAll('form')].some((x) => [...x.querySelectorAll('input[type=text]')].some((i) => i.value === '12/06/2026'))", 5000)
       await f.close()
       const list = await admin('GET', '/visits')
