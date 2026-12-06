@@ -1,7 +1,7 @@
 // crmrails try --visual: every page of the app in a headless Chrome, as each person who can open it, at desktop and
 // phone sizes and in dark mode. Screenshots go to .crmrails/visual/<run>/ with index.json; findings that need no model
 // (sideways scroll, elements past their box or the screen, overlapping or covered controls, clipped text, small touch
-// targets, low contrast, console errors, failed requests) are returned for try to print as JSON lines.
+// targets, table actions past a phone's edge, low contrast, console errors, failed requests) are returned for try to print as JSON lines.
 // The browser is one already on this machine, driven over the DevTools protocol on a pipe: no npm package, no window.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -19,7 +19,7 @@ const PARALLEL = 4
 const MAX_HEIGHT = 6000
 const KEEP_RUNS = 5
 // Findings that fail try; the rest are warnings.
-const ERRORS = new Set(['console-error', 'failed-request', 'sideways-scroll'])
+const ERRORS = new Set(['console-error', 'failed-request', 'sideways-scroll', 'action-off-screen'])
 
 /** Numeric parts of a version folder name, newest first. */
 const byVersion = (a, b) => {
@@ -376,7 +376,18 @@ export function inPage({ phone, max }) {
     }
   }
 
-  // 6. Text contrast below WCAG AA (4.5:1, large text 3:1), from the rendered colours.
+  // 6. On a phone, a control in a table row past the right edge: it is reached only by scrolling the table sideways, away
+  // from the row's name (people then press it on the wrong row).
+  if (phone) {
+    for (const el of controls) {
+      if (!el.closest('table')) continue
+      const r = rects.get(el)
+      if (r.right <= W + 1 && r.left >= -1) continue
+      add('action-off-screen', el, `a control of a table row ends at ${px(r.right)}, past the ${px(W)} screen; it is reached only by scrolling the table sideways, away from the row's name`, "use the kit's Table (on a phone each row is a card), or put the row's actions in its first column")
+    }
+  }
+
+  // 7. Text contrast below WCAG AA (4.5:1, large text 3:1), from the rendered colours.
   const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1)
   const lum = (c) => {
     const [r, g, b] = c.slice(0, 3).map((v) => {

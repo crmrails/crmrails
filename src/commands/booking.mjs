@@ -10,6 +10,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findRoot, loadConfig, saveConfig } from '../lib/project.mjs'
 import { insertAtMarker } from '../lib/packs.mjs'
+import { addHomeCard } from '../lib/home.mjs'
 import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
@@ -241,6 +242,8 @@ export async function addBooking(argv, { root = findRoot(), snapshot = true, mig
     writeFileSync(envExample, readFileSync(envExample, 'utf8').trimEnd() + `\n\n# Time zone of the business (bookings: opening hours, the dates visitors pick); UTC when unset\n# APP_TZ=Europe/Moscow\n`)
   }
   addBookingTexts(root, N, title, opts.title != null)
+  // The home page: bookings today and this week, for roles that read them (single-day bookings).
+  const home = opts.multiDay ? null : addHomeCard(root, { component: `${N.BP}Home`, from: `./${N.BP}`, table: B })
 
   const fresh = loadConfig(root)
   const record = { resource: R.table, ...(S ? { service: S.table } : {}), path, api: `/${path}`, ...(opts.multiDay ? { multiDay: true } : { slot: opts.slot }), ...(cap ? { capacity: cap.n ?? `${cap.table}.${cap.key}` } : {}), ...(userKey ? { userField: userKey } : {}) }
@@ -250,6 +253,7 @@ export async function addBooking(argv, { root = findRoot(), snapshot = true, mig
   const rk = R.key
   const sk = S?.key
   const out = []
+  if (home) out.push(`  by hand: ${home}`)
   if (opts.multiDay) {
     out.push(`added booking ${B}: ${R.table} by whole days, from one date to another (both included)`)
     out.push(`  staff  GET /api/${B}?from=&to= (bookings and every ${words(R.singular)}) · GET /api/${B}/free?from=&to= · POST /api/${B} · GET PATCH DELETE /api/${B}/:id · GET PUT /api/${B}/days-off/:${rk}`)
@@ -1193,7 +1197,7 @@ function schedulePage(N) {
           </div>
         ))}
         {value.length > starting.length && <span className="cr-muted">│ </span>}
-        <Button type="button" variant="ghost" size="sm" icon="plus" aria-label={t('Book this time')} onClick={() => setForm({ ...form, ${rk}: String(${rk}), startsAt: row.id })} />
+        <Button type="button" variant="ghost" size="sm" icon="plus" aria-label={t('Book this time')} onClick={() => pick(String(${rk}), row.id)} />
       </div>
     )
   }`
@@ -1201,7 +1205,7 @@ function schedulePage(N) {
     const value = row.cells[index]
     if (value === null) return <span className="cr-muted">—</span>
     if (value === 'free') {
-      return <Button type="button" variant="ghost" size="sm" icon="plus" aria-label={t('Book this time')} onClick={() => setForm({ ...form, ${rk}: String(${rk}), startsAt: row.id })} />
+      return <Button type="button" variant="ghost" size="sm" icon="plus" aria-label={t('Book this time')} onClick={() => pick(String(${rk}), row.id)} />
     }
     const a = byId.get(value)
     if (!a || a.startsAt !== row.id) return <span className="cr-muted">│</span>
@@ -1224,7 +1228,7 @@ function schedulePage(N) {
 import { useState, type FormEvent } from 'react'
 import { useUser } from '../App'
 import { client, call } from '../api'
-import { ${S || cap ? 'Badge, ' : ''}Button, Card, ErrorText, Field, Icon, Input, PageHeader, Select, Table, useAction, useQuery } from '../kit'
+import { ${S || cap ? 'Badge, ' : ''}Button, Card, ErrorText, Field, Icon, Input, PageHeader, Select, SummaryCard, Table, toast, useAction, useQuery } from '../kit'
 import { LOCALE, t } from '../../i18n'
 
 const empty = { ${emptyKeys.join(', ')} }
@@ -1251,6 +1255,7 @@ export function ${N.BP}() {
     )
     setLink(r.link)
     setForm(empty)
+    toast(t('Added: {name}', { name: f.clientName }))
     day.reload()
   })
   const cancel = useAction(async (id: number) => {
@@ -1262,6 +1267,15 @@ export function ${N.BP}() {
     add.run()
   }
   const set = (k: keyof typeof empty) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value })
+  /** "+" in the grid: the time goes into the form, which comes into view with the client's name to fill in. */
+  const pick = (who: string, at: string) => {
+    setForm({ ...form, ${rk}: who, startsAt: at })
+    requestAnimationFrame(() => {
+      const box = document.getElementById('book')
+      box?.scrollIntoView({ block: 'start' })
+      box?.querySelector<HTMLElement>('input[name="clientName"]')?.focus({ preventScroll: true })
+    })
+  }
 
   const d = day.data
   const current = d?.date ?? date
@@ -1295,12 +1309,13 @@ ${cell}
           columns={[{ key: 'time', title: t('Time'), render: (r: Row) => r.time }, ...(${rList}).map((p, i) => ({ key: String(p.id), title: String(p.name ?? '#' + p.id), render: (r: Row) => cell(r, i, p.id) }))]}
         />
       </div>
+      <section id="book" className="cr-anchor">
       <Card title={t('New booking')}>
         <form onSubmit={submit} className="cr-form-grid">
-          <Field label={${tr(R.title)}}>
+          <Field label={${tr(R.title)}} required>
             <Select value={form.${rk}} onChange={set('${rk}')} required options={[{ value: '', label: '—' }, ...(${rList}).map((p) => ({ value: p.id, label: String(p.name ?? '#' + p.id) }))]} />
           </Field>
-          <Field label={t('Time')}>
+          <Field label={t('Time')} required>
             <Select
               value={form.startsAt}
               onChange={set('startsAt')}
@@ -1310,22 +1325,22 @@ ${cell}
           </Field>
 ${
   S
-    ? `          <Field label={${tr(S.title)}}>
+    ? `          <Field label={${tr(S.title)}} required>
             <Select value={form.${sk}} onChange={set('${sk}')} required options={[{ value: '', label: '—' }, ...(d?.${S.table} ?? []).map((s) => ({ value: s.id, label: \`\${s.name} · \${t('{n} min', { n: s.minutes })}\` }))]} />
           </Field>
 `
     : ''
 }${
     cap
-      ? `          <Field label={t('Seats')}>
+      ? `          <Field label={t('Seats')} required>
             <Input type="number" min={1} value={form.seats} onChange={set('seats')} required />
           </Field>
 `
       : ''
-  }          <Field label={t('Client')}>
-            <Input value={form.clientName} onChange={set('clientName')} required />
+  }          <Field label={t('Client')} required>
+            <Input name="clientName" value={form.clientName} onChange={set('clientName')} required />
           </Field>
-          <Field label={t('Phone')}>
+          <Field label={t('Phone')} required>
             <Input value={form.clientPhone} onChange={set('clientPhone')} required />
           </Field>
           <Field label={t('E-mail')}>
@@ -1343,8 +1358,30 @@ ${
           </p>
         )}
       </Card>
+      </section>
       {(me.role === 'admin' || !!d?.mine) && <Hours ${R.table}={${rList}} admin={me.role === 'admin'}${S ? ` ${S.table}={d?.${S.table} ?? []}` : ''} />}
     </div>
+  )
+}
+
+/** The home page's card (app/ui/pages/Home.tsx): bookings today and in the next 7 days (${N.aR} linked to an account: their own). */
+export function ${N.BP}Home() {
+  const days = useQuery(async () => {
+    const today = await call(client.api.${B}.$get({ query: {} }))
+    const next = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => call(client.api.${B}.$get({ query: { date: plusDays(today.date, n) } }))))
+    const booked = (d: typeof today) => d.${B}.filter((b) => b.status !== 'cancelled').length
+    return { today: booked(today), week: [today, ...next].reduce((sum, d) => sum + booked(d), 0) }
+  })
+  return (
+    <SummaryCard
+      title={${tr(pascal(words(B)))}}
+      icon="calendar"
+      error={days.error}
+      items={[
+        { label: t('Today'), value: days.data?.today, href: '#/${B}' },
+        { label: t('Next 7 days'), value: days.data?.week, href: '#/${B}' },
+      ]}
+    />
   )
 }
 
@@ -1947,5 +1984,5 @@ export const RU = {
 /** The texts of this booking in the app's language; names made from the tables get a TODO, like add entity does. */
 function addBookingTexts(root, N, title, given) {
   const names = [pascal(words(N.B)), words(N.b), words(N.R.singular), N.R.title, ...(N.S ? [N.S.title, words(N.S.singular)] : [])]
-  addTexts(root, { known: { ...RU, ...(N.days ? DAYS_RU : {}) }, own: given ? [title] : [], names: given ? names : [title, ...names] })
+  addTexts(root, { known: { ...RU, ...(N.days ? DAYS_RU : {}), ...Object.fromEntries(['Added: {name}', 'Today', 'Next 7 days'].map((k) => [k, null])) }, own: given ? [title] : [], names: given ? names : [title, ...names] })
 }

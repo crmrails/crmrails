@@ -41,7 +41,11 @@ export function translateError(message: string): string {
   const retry = message.match(/^too many requests, try again in (\d+) s$/)
   if (retry) return t('too many requests, try again in {retry} s', { retry: retry[1] })
   const missing = message.match(/^(.+) not found$/)
-  if (missing) return t('{what} not found', { what: t(missing[1]) })
+  // A row of someone else is "not found" too (a 404 never says whose it is): say both.
+  if (missing) {
+    const text = t('{what} not found or not yours', { what: t(missing[1]) })
+    return text.charAt(0).toLocaleUpperCase() + text.slice(1)
+  }
   const exists = message.match(/^(.+) already exists$/)
   if (exists) return t('{what} already exists', { what: t(exists[1]) })
   return message

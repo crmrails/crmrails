@@ -684,5 +684,22 @@
  "Payment recorded for {what}": "Pagamento registrado por {what}",
  "Payment refunded for {what}": "Pagamento devolvido por {what}",
  "Price changed on {what}: {line}": "Preço alterado em {what}: {line}",
- "person not found": "Pessoa não encontrada"
+ "person not found": "Pessoa não encontrada",
+ "What needs you today, and your sections.": "O que precisa de você hoje e suas seções.",
+ "Menu": "Menu",
+ "Filtered by: {names}": "Filtrado por: {names}",
+ "Reset filters": "Limpar filtros",
+ "Filter: {field}": "Filtro: {field}",
+ "Fill this in": "Preencha este campo",
+ "Enter an e-mail address, like name@example.com": "Digite um endereço de e-mail, como nome@exemplo.com",
+ "Enter a number": "Digite um número",
+ "Check this value": "Verifique este valor",
+ "{what} not found or not yours": "Não encontrado ou não é seu: {what}",
+ "Added: {name}": "Adicionado: {name}",
+ "Open": "Abrir",
+ "Phone code at sign-in": "Código do celular ao entrar",
+ "Even with your password, nobody can sign in without the code from your phone.": "Mesmo com sua senha, ninguém entra sem o código do seu celular.",
+ "How paid": "Forma de pagamento",
+ "by hand": "manualmente",
+ "New {thing}": "Adicionar: {thing}"
 }

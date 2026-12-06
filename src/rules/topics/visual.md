@@ -5,7 +5,7 @@
 Screenshots: `.crmrails/visual/<run>/<page>.<role>.<desktop|phone|dark>.png`, with `index.json` (page, role, size, file, findings); the last 5 runs are kept. Look at the screenshots of the pages you changed: open the PNG files, they show what the person will see.
 
 Findings are printed as JSON lines: `page`, `role`, `viewport`, `what`, `selector`, `source` (the file, line, component and table that wrote the element), `detail`, `fix`, `screenshot`.
-- Errors (try fails): `sideways-scroll` (the page is wider than the window), `console-error` (an exception, a React warning), `failed-request` (404, 500, a request that did not complete).
+- Errors (try fails): `sideways-scroll` (the page is wider than the window), `action-off-screen` (on a phone, a link or button of a table row past the screen's edge: use the kit's `Table`, whose rows are cards on a phone), `console-error` (an exception, a React warning), `failed-request` (404, 500, a request that did not complete).
 - Warnings: `past-window-edge` and `out-of-box` (an element wider than the window or its container), `overlap` and `covered` (controls on top of each other), `clipped-text` (overflow hidden cuts the text), `small-target` (under 24x24 px on the phone, next to another control), `low-contrast` (below WCAG AA, from the rendered colours), `refused-request` (the page asks for data the person may not read: 401/403), `external-request-failed`.
 
 Fix in the file `source` names, keep the kit's blocks and `cr-` classes, run `check`, then `try --visual` again. A role that sees a page it should not is fixed in `app/rights.ts` only after the user's yes.

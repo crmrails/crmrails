@@ -30,7 +30,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureCleanLogs, ensureDates, ensureDeployFiles, ensureErrorLog, ensureHashedSessions, ensureI18n, ensureInspector, ensureNotify, ensureNotifyKinds, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureCleanLogs, ensureDates, ensureDeployFiles, ensureErrorLog, ensureFirstLook, ensureHashedSessions, ensureI18n, ensureInspector, ensureNotify, ensureNotifyKinds, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -377,6 +377,14 @@ function upgradeTheme() {
   }
   if (kinds.migrate) console.log(`migration: ${generateMigration(root).message}`)
   for (const h of kinds.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.10: the home summary, forms and phone tables. Last: its checks of files "as crmrails wrote them" see kit.tsx after
+  // ensureDates and the pages after every earlier step.
+  const firstLook = ensureFirstLook(root)
+  if (firstLook.changed.length) {
+    console.log(`the home summary, forms and phone tables of crmrails ${VERSION} added to this app: ${firstLook.changed.join(', ')} (crmrails help theme)`)
+    rights.other = true
+  }
+  for (const h of firstLook.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   return rights
 }
 

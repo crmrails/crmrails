@@ -1,7 +1,7 @@
 // The signed-in person's own account (/account, from the name at the bottom of the menu): password and two-factor sign-in.
 import { useState, type FormEvent } from 'react'
 import { client, call } from '../api'
-import { Badge, Button, Card, ErrorText, Field, Input, PageHeader, useAction, useQuery } from '../kit'
+import { Badge, Button, Card, ErrorText, Field, Input, PageHeader, useAction, useQuery, valueLabel } from '../kit'
 import { useUser } from '../App'
 import { t } from '../../i18n'
 
@@ -13,7 +13,7 @@ export function Account() {
       <PageHeader title={t('My account')} />
       <Card title={t('Profile')}>
         <p>
-          {user.name} · {user.email} · {t(user.role)}
+          {user.name} · {user.email} · {valueLabel(user.role)}
         </p>
       </Card>
       <ChangePassword />
@@ -84,8 +84,9 @@ function TwoFactor({ on, codesLeft, onChange }: { on: boolean; codesLeft: number
     run()
   }
   return (
-    <Card title={t('Two-factor sign-in')} actions={<Badge tone={on ? 'good' : 'neutral'}>{on ? t('on') : t('off')}</Badge>}>
+    <Card title={t('Phone code at sign-in')} actions={<Badge tone={on ? 'good' : 'neutral'}>{on ? t('on') : t('off')}</Badge>}>
       <div className="cr-stack">
+        <p>{t('Even with your password, nobody can sign in without the code from your phone.')}</p>
         <p className="cr-muted">{t('After the password, sign-in asks for a code from an authenticator app on your phone (Google Authenticator, 1Password, Aegis and others).')}</p>
         {codes && (
           <div className="cr-stack">
