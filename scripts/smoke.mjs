@@ -1130,9 +1130,12 @@ async function shipSection() {
     const withCode = said('vps-code', fresh)
     const older = said('vps-old', genFixesBefore010('app/api/auth.ts', fresh))
     const open = said('vps-open', readFileSync(join(ROOT, 'template', 'tenants', 'base', 'app', 'api', 'auth.ts'), 'utf8'))
+    // setupCodeOk still in the file, but the setup route no longer calls it: no link either.
+    const uncalled = said('vps-uncalled', swapAll(fresh, [["    if (!setupCodeOk(c.req.valid('json').setupCode)) throw new HTTPException(403, { message: 'the setup code is wrong' })\n", '']], 'app/api/auth.ts'))
     const link = (r) => r.steps.some((x) => x.includes('/#/?setup='))
     ok(withCode.status === 0 && link(withCode), `ship init prints the setup-code link of the first admin when /setup asks for the code (${JSON.stringify(withCode.steps).slice(-300)})`)
     ok(older.status === 0 && !link(older) && older.steps.some((x) => x.startsWith('warning: ') && x.includes('does not ask for the setup code') && x.includes('bunx crmrails upgrade')), `an app whose first-admin form does not ask for the setup code gets no link, but a warning to run crmrails upgrade (${JSON.stringify(older.steps).slice(-400)})`)
+    ok(uncalled.status === 0 && !link(uncalled) && uncalled.steps.some((x) => x.startsWith('warning: ') && x.includes('does not ask for the setup code')), `a setup route that no longer calls setupCodeOk (the function still in auth.ts) gets the warning, not the link (${JSON.stringify(uncalled.steps).slice(-300)})`)
     ok(open.status === 0 && !link(open) && open.steps.some((x) => x.includes('sign-up is open by design')), `a tenants app (open sign-up) gets no setup-code link: its sign-up is open by design (${JSON.stringify(open.steps).slice(-300)})`)
   }
 
@@ -1236,34 +1239,50 @@ async function dockerSection() {
   const clean = JSON.parse(dcli({}, 'check').stdout)
   ok(clean.ok, `check passes again with the files as crmrails wrote them (${JSON.stringify(clean.errors).slice(0, 200)})`)
 
-  // Visitors behind the proxy of Render, Railway or Coolify (a private address): the Dockerfile trusts the private ranges, and
-  // each X-Forwarded-For counts on its own; with TRUST_PROXY= (empty, docker run -p straight on a public port) none does.
-  const ranges = '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7'
-  ok(dockerfile.includes(`\nENV TRUST_PROXY=${ranges}\n`) && !/TRUST_PROXY=1\b/.test(dockerfile), `a new app's Dockerfile trusts the proxies on private addresses (${(dockerfile.match(/^ENV TRUST_PROXY=.*$/m) ?? ['none'])[0]})`)
+  // Visitors' addresses in a container: the Dockerfile trusts no forwarding header. With TRUST_PROXY=10.0.0.0/8 set (the
+  // host's environment), each visitor behind a proxy in 10.x counts on its own; unset, they share the proxy's one address
+  // and the app leaves one warning in the error log; a public peer's X-Forwarded-For is never read.
+  ok(!dockerfile.includes('ENV TRUST_PROXY') && dockerfile.includes('# No TRUST_PROXY here:'), `a new app's Dockerfile sets no TRUST_PROXY (${(dockerfile.match(/^ENV TRUST_PROXY=.*$/m) ?? ['none'])[0]})`)
   const bucket = (trust) =>
-    spawnSync('bun', ['-e', `import { Hono } from 'hono'; import { clientIp, rateLimit } from './app/api/_guard.ts'
+    spawnSync('bun', ['-e', `import { Hono } from 'hono'
+import { runMigrations, db } from './app/db/client'
+import { appErrors } from './app/db/schema'
+import { and, eq } from 'drizzle-orm'
+await runMigrations()
+await db.delete(appErrors).where(eq(appErrors.place, 'TRUST_PROXY'))
+const { clientIp, rateLimit } = await import('./app/api/_guard.ts')
 const app = new Hono().post('/x', rateLimit({ max: 2, windowSec: 60 }), (c) => c.text('ok'))
 const hit = async (peer, xff) => (await app.request('/x', { method: 'POST', headers: xff ? { 'x-forwarded-for': xff } : {} }, { ip: peer })).status
 const out = []
 for (const xff of ['198.51.100.1', '198.51.100.1', '198.51.100.1', '198.51.100.2', '198.51.100.3']) out.push(await hit('10.1.2.3', xff))
 const ip = (peer, xff) => clientIp({ req: { header: (n) => (n === 'x-forwarded-for' ? xff : undefined) }, env: { ip: peer } })
-console.log(JSON.stringify({ out, ips: [ip('172.20.0.1', '198.51.100.4'), ip('192.168.5.5', '198.51.100.5'), ip('fd12::1', '198.51.100.6'), ip('203.0.113.9', '198.51.100.7'), ip('100.64.0.1', '198.51.100.8')] }))`], { cwd: dapp, encoding: 'utf8', env: { ...process.env, TRUST_PROXY: trust, FLY_APP_NAME: '' } })
-  const behind = bucket(ranges)
-  const direct = bucket('')
-  ok(behind.stdout.trim() === '{"out":[200,200,429,200,200],"ips":["198.51.100.4","198.51.100.5","198.51.100.6","203.0.113.9","100.64.0.1"]}', `with the Dockerfile's TRUST_PROXY, each visitor behind a proxy in 10.x gets a rate limit of their own; 172.16/12, 192.168/16 and fc00::/7 are read too, a public address is not (${behind.stdout.trim()}${behind.stderr.slice(0, 300)})`)
-  ok(direct.stdout.trim() === '{"out":[200,200,429,429,429],"ips":["172.20.0.1","192.168.5.5","fd12::1","203.0.113.9","100.64.0.1"]}', `with TRUST_PROXY= (empty) no X-Forwarded-For is read: one rate limit per address the request came from (${direct.stdout.trim()}${direct.stderr.slice(0, 300)})`)
+const ips = [ip('203.0.113.9', '198.51.100.7'), ip('10.1.2.3', '198.51.100.8')]
+// More visitors behind the same proxy, and behind a public address (no warning for that one: it is no proxy of a host).
+for (let i = 10; i < 30; i++) ip('10.1.2.3', '198.51.100.' + i), ip('203.0.113.9', '198.51.100.' + i)
+await new Promise((r) => setTimeout(r, 600))
+const warned = await db.select({ level: appErrors.level, kind: appErrors.kind, count: appErrors.count, message: appErrors.message }).from(appErrors).where(and(eq(appErrors.place, 'TRUST_PROXY')))
+console.log(JSON.stringify({ out, ips, warned: warned.map((w) => [w.level, w.kind, w.count, w.message.includes('TRUST_PROXY does not list') && w.message.includes('crmrails help deploy')]) }))
+process.exit(0)`], { cwd: dapp, encoding: 'utf8', env: { ...process.env, TRUST_PROXY: trust, FLY_APP_NAME: '', DATABASE_PATH: join(base, 'proxy-warning.db'), NODE_ENV: 'production' } })
+  const behind = bucket('10.0.0.0/8')
+  const unset = bucket('')
+  ok(behind.stdout.trim() === '{"out":[200,200,429,200,200],"ips":["203.0.113.9","198.51.100.8"],"warned":[]}', `with TRUST_PROXY=10.0.0.0/8 set by the host, each visitor behind a proxy in 10.x gets a rate limit of their own; a public peer's X-Forwarded-For is not read; no warning (${behind.stdout.trim()}${behind.stderr.slice(-300)})`)
+  ok(unset.stdout.trim() === '{"out":[200,200,429,429,429],"ips":["203.0.113.9","10.1.2.3"],"warned":[["warning","background",1,true]]}', `without TRUST_PROXY, visitors behind a proxy in 10.x share its one rate limit, and the error log gets one warning naming TRUST_PROXY (not one per request) (${unset.stdout.trim()}${unset.stderr.slice(-300)})`)
   const deployDoc = readFileSync(join(ROOT, 'src', 'rules', 'topics', 'deploy.md'), 'utf8')
-  ok(deployDoc.includes(`TRUST_PROXY=${ranges}`) && deployDoc.includes('docker run -d --name acme -p 3000:3000 -e TRUST_PROXY= ') && deployDoc.includes('-p 127.0.0.1:3000:3000'), 'crmrails help deploy: the Dockerfile trusts the private ranges; a container straight on a public port runs with -e TRUST_PROXY=, one behind a proxy on 127.0.0.1')
-  // An app of 0.6-0.10.0: its Dockerfile set TRUST_PROXY=1 (now this machine only); upgrade gives it the ranges, word for word.
-  const block = dockerfile.slice(dockerfile.indexOf('# Hosts like Render'), dockerfile.indexOf('\n', dockerfile.indexOf('ENV TRUST_PROXY=')) + 1)
+  ok(deployDoc.includes("set `TRUST_PROXY` to that proxy's range in the host's environment settings") && deployDoc.includes('`TRUST_PROXY=10.0.0.0/8`') && deployDoc.includes('one person\ncan lock everyone out') && deployDoc.includes('-p 127.0.0.1:3000:3000 -e TRUST_PROXY=172.16.0.0/12') && !deployDoc.includes('-e TRUST_PROXY= '), "crmrails help deploy: TRUST_PROXY is set in the host's environment for its proxy's range; without it visitors share one rate limit; a VPS publishes on 127.0.0.1 behind its proxy")
+  // Upgrade: the Dockerfile of 0.6-0.10.0 (TRUST_PROXY=1) and of an earlier 0.10.1 build (the private ranges) get the
+  // comment of a new app, word for word, and a line on setting TRUST_PROXY in the host's environment.
+  const blockAt = dockerfile.indexOf('# No TRUST_PROXY here:')
+  const block = dockerfile.slice(blockAt, dockerfile.indexOf('(crmrails help deploy).\n', blockAt) + '(crmrails help deploy).\n'.length)
   const old0100 = dockerfile.replace(/(UPLOADS_DIR=\/data\/uploads BACKUP_DIR=\/data\/backups)\n/, '$1 TRUST_PROXY=1\n').replace(block, '')
-  writeFileSync(join(dapp, 'Dockerfile'), old0100)
-  const upDocker = dcli({}, 'upgrade')
-  ok(old0100 !== dockerfile && old0100.includes('BACKUP_DIR=/data/backups TRUST_PROXY=1\n') && readFileSync(join(dapp, 'Dockerfile'), 'utf8') === dockerfile && upDocker.stdout.includes('TRUST_PROXY: the private ranges'), `crmrails upgrade gives the Dockerfile of 0.10.0 (TRUST_PROXY=1) the private ranges, word for word (${upDocker.status} ${upDocker.stdout.split('\n').filter((l) => l.includes('Dockerfile')).join(' | ').slice(0, 300)}${upDocker.stderr.slice(0, 200)})`)
-  writeFileSync(join(dapp, 'Dockerfile'), old0100.replace('BACKUP_DIR=/data/backups TRUST_PROXY=1\n', 'BACKUP_DIR=/data/backups\nENV TRUST_PROXY=1\n'))
-  const handDocker = dcli({}, 'upgrade')
-  ok(handDocker.stdout.includes('by hand: Dockerfile: TRUST_PROXY=1 now trusts only this machine') && readFileSync(join(dapp, 'Dockerfile'), 'utf8').includes('ENV TRUST_PROXY=1\n'), `a Dockerfile changed by hand stays as it is, with what to do by hand (${handDocker.status} ${handDocker.stdout.split('\n').filter((l) => l.includes('by hand')).join(' | ').slice(0, 300)})`)
+  const ranges = dockerfile.replace(block, "# Hosts like Render, Railway and Coolify pass every visitor through their proxy on a private address: X-Forwarded-For\n# from those addresses names the visitor (rate limits count each one). On Fly the app reads Fly-Client-IP. A container\n# exposed straight on a public port (docker run -p, no proxy) gets -e TRUST_PROXY= (empty): crmrails help deploy.\nENV TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7\n")
+  for (const [name, older] of [['0.10.0 (TRUST_PROXY=1)', old0100], ['an earlier 0.10.1 build (the private ranges)', ranges]]) {
+    writeFileSync(join(dapp, 'Dockerfile'), older)
+    const up = dcli({}, 'upgrade')
+    ok(older !== dockerfile && readFileSync(join(dapp, 'Dockerfile'), 'utf8') === dockerfile && up.stdout.includes('TRUST_PROXY is no longer set in the image') && up.stdout.includes("by hand: Dockerfile: behind a host's proxy on a private address"), `crmrails upgrade gives the Dockerfile of ${name} the new comment word for word, and says to set TRUST_PROXY in the host's environment (${up.status} ${up.stdout.split('\n').filter((l) => l.includes('Dockerfile')).join(' | ').slice(0, 400)}${up.stderr.slice(0, 200)})`)
+  }
   writeFileSync(join(dapp, 'Dockerfile'), dockerfile)
+  const upNew = dcli({}, 'upgrade')
+  ok(!upNew.stdout.includes('Dockerfile'), `a Dockerfile as a new app has it is left alone, with nothing to do by hand (${upNew.stdout.split('\n').filter((l) => l.includes('Dockerfile')).join(' | ')})`)
 
   // An app made before the Dockerfile: the next add (or ship) brings the deploy files; an edited backup.ts stays the app's.
   const deployFiles = ['Dockerfile', '.dockerignore', 'deploy/entrypoint.sh', 'deploy/start.ts', 'deploy/health.ts', 'deploy/restore.ts', 'deploy/s3.ts']

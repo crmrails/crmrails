@@ -64,28 +64,30 @@ Backups are named by UTC time (`db-2026-01-31T1430Z.db`) and readable by their o
 Rate limits count each visitor by address (`clientIp` in `app/api/_guard.ts`). `X-Forwarded-For` is read only from a
 proxy the app trusts, so nobody picks their own address. `ship` with a domain: Caddy on the server, the app listening on
 127.0.0.1 only (`HOST`, `TRUST_PROXY=1`); without a domain the app answers on its port and the caller's own address
-counts. Fly: `Fly-Client-IP`. `TRUST_PROXY=1` trusts a proxy on the same machine (127.0.0.1, ::1); a proxy elsewhere is
-listed by address or range: `TRUST_PROXY=172.17.0.1` (nginx on the host in front of `docker run`),
-`TRUST_PROXY=10.0.0.0/8,fd00::/8`. The `Dockerfile` trusts the private ranges
-(`TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`), where the proxies of Render, Railway and Coolify
-are; a container exposed straight on a public port needs `-e TRUST_PROXY=` (below). Cloudflare straight to the app: list Cloudflare's ranges
-(cloudflare.com/ips) in `TRUST_PROXY`, or put Caddy in front. Cloudflare in front of Caddy or Fly: visitors count by
-Cloudflare's address, coarser but safe.
+counts. Fly: `Fly-Client-IP`, nothing to set. `TRUST_PROXY=1` trusts a proxy on the same machine (127.0.0.1, ::1); a
+proxy elsewhere is listed by address or range (`TRUST_PROXY=10.0.0.0/8,fd00::/8`). The `Dockerfile` sets none.
+
+Behind a host's proxy on a private address, set `TRUST_PROXY` to that proxy's range in the host's environment settings
+(not in the `Dockerfile`): Render, Railway, Coolify, a Kubernetes ingress: `TRUST_PROXY=10.0.0.0/8` (or the range the
+host documents). Without it every visitor counts as the proxy's one address: they share each rate limit, so one person
+can lock everyone out of sign-in and the public forms. The app notices: requests from a private address carrying
+`X-Forwarded-For` for several visitors leave one warning on the Problems page (`crmrails logs`) naming `TRUST_PROXY`.
+Cloudflare straight to the app: list Cloudflare's ranges (cloudflare.com/ips) in `TRUST_PROXY`, or put Caddy in front.
+Cloudflare in front of Caddy or Fly: visitors count by Cloudflare's address, coarser but safe.
 
 ## Other Docker hosts (Coolify, Render, Railway, a VPS with Docker)
 
 The app's `Dockerfile` runs anywhere: one instance, a persistent volume mounted at `/data`, port 3000, health check
-`GET /api/health`, secrets as environment variables (`APP_URL` too). `crmrails try` builds it when Docker runs here.
+`GET /api/health`, secrets as environment variables (`APP_URL` too; `TRUST_PROXY` on a host with a proxy, above).
+`crmrails try` builds it when Docker runs here. On a VPS of your own, with Caddy or nginx on the host in front:
 
     docker build -t acme .
-    docker run -d --name acme -p 127.0.0.1:3000:3000 -v acme-data:/data --env-file .env.production --restart unless-stopped acme
+    docker run -d --name acme -p 127.0.0.1:3000:3000 -e TRUST_PROXY=172.16.0.0/12 -v acme-data:/data --env-file .env.production --restart unless-stopped acme
 
-On a VPS of your own, put a proxy in front (Caddy or nginx on the host, to `127.0.0.1:3000`): it reaches the container
-through Docker's gateway, a private address the `Dockerfile` already trusts. Without a proxy in front, visitors may also
-arrive through that gateway, and their own `X-Forwarded-For` would then pick the address their rate limit counts. To
-expose the container straight on a public port, turn the trust off with an empty `TRUST_PROXY`:
+The proxy reaches the container through Docker's gateway (172.17.0.1, in 172.16.0.0/12); `-p 127.0.0.1:` keeps
+everyone else out, so only it is trusted. Straight on a public port, with no proxy, leave `TRUST_PROXY` unset:
 
-    docker run -d --name acme -p 3000:3000 -e TRUST_PROXY= -v acme-data:/data --env-file .env.production --restart unless-stopped acme
+    docker run -d --name acme -p 3000:3000 -v acme-data:/data --env-file .env.production --restart unless-stopped acme
 
 Never more than one instance (each would have its own database). These hosts redeploy by themselves: run `crmrails check`
 before pushing, and use their own rollback; the daily backup (and the bucket) runs inside the app (`DAILY_BACKUP=off` stops it).

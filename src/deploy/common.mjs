@@ -216,7 +216,7 @@ export function ensureSetupCode(root, { dry = false } = {}) {
 export const firstAdmin = (url, code) => (code ? `while the app has no users, only the setup code makes its first admin account: open ${url}/#/?setup=${code} (SETUP_CODE in .env.production)` : null)
 
 /**
- * How the deployed app makes its first account, from app/api/auth.ts: 'code' (POST /setup asks for SETUP_CODE), 'old' (a
+ * How the deployed app makes its first account, from app/api/auth.ts: 'code' (the POST /setup route calls setupCodeOk), 'old' (a
  * first-admin form of an earlier version that does not ask: crmrails upgrade adds it), 'open' (crmrails add tenants: anyone
  * signs up with an organization of their own, no setup code), null (no auth.ts).
  */
@@ -224,9 +224,11 @@ export function setupKind(root) {
   const path = join(root, 'app', 'api', 'auth.ts')
   if (!existsSync(path)) return null
   const auth = readFileSync(path, 'utf8')
-  if (auth.includes('setupCodeOk(')) return 'code'
-  if (auth.includes(".post('/setup'")) return 'old'
-  return auth.includes(".post('/signup'") ? 'open' : null
+  const at = auth.indexOf(".post('/setup'")
+  if (at < 0) return auth.includes(".post('/signup'") ? 'open' : null
+  // The setup route itself must ask for the code: from its line to the next route of the router.
+  const next = auth.slice(at + 1).search(/\n {2}\.(get|post|patch|put|delete|use|route)\(/)
+  return /\bsetupCodeOk\(/.test(next < 0 ? auth.slice(at) : auth.slice(at, at + 1 + next)) ? 'code' : 'old'
 }
 
 /** The SETUP_CODE of .env.production (written once), for an app whose first account is made through /setup; else null. */

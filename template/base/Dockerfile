@@ -4,10 +4,10 @@
 FROM oven/bun:1-slim
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 DATA_DIR=/data DATABASE_PATH=/data/data.db UPLOADS_DIR=/data/uploads BACKUP_DIR=/data/backups
-# Hosts like Render, Railway and Coolify pass every visitor through their proxy on a private address: X-Forwarded-For
-# from those addresses names the visitor (rate limits count each one). On Fly the app reads Fly-Client-IP. A container
-# exposed straight on a public port (docker run -p, no proxy) gets -e TRUST_PROXY= (empty): crmrails help deploy.
-ENV TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
+# No TRUST_PROXY here: X-Forwarded-For is not trusted, so nobody picks the address their rate limit counts. On Fly the app
+# reads Fly-Client-IP. Behind a host's proxy on a private address (Render, Railway, Coolify, a Kubernetes ingress), set
+# TRUST_PROXY to its range in the host's environment settings (10.0.0.0/8, say); behind nginx or Caddy on this server, run
+# with -p 127.0.0.1:3000:3000 and TRUST_PROXY=172.16.0.0/12. Without it every visitor shares one rate limit (crmrails help deploy).
 COPY package.json bun.lock ./
 RUN bun install --production --frozen-lockfile
 COPY . .
