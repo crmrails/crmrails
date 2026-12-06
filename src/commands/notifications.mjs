@@ -86,6 +86,7 @@ export const RU = {
   Reminders: 'Напоминания',
   Bookings: 'Записи',
   'Assigned to me': 'Поручено мне',
+  'Problems in the app': 'Проблемы в приложении',
   Saved: 'Сохранено',
   connected: 'подключён',
   'Disconnect Telegram': 'Отключить Telegram',

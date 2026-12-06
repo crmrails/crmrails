@@ -33,8 +33,8 @@ Each `add`, `import` and `crmrails snapshot` saves the code and the data: PGlite
 
 - Put `DATABASE_URL=postgres://…` of a managed Postgres in `.env.production`, then `bunx crmrails ship init root@<ip> --domain <domain>` and `bunx crmrails ship`.
 - Or Postgres on the same server: `bunx crmrails ship init root@<ip> --domain <domain> --with-postgres` installs it (Debian/Ubuntu), makes a database and a user named after the app, and keeps its `DATABASE_URL` in `shared/database.env` on the server (the password never leaves it).
-- `ship init` installs `pg_dump` (postgresql-client). Before each deploy `ship` saves `backups/pre-<release>.dump` (pg_dump, custom format); a failed deploy restores it (the app's tables are dropped and loaded from the dump). A daily timer writes `backups/db-<day>.dump`; `ship backup [--pull]` makes one now. `ship rollback --data` restores the dump from before the current release (ask the user first: data entered since is lost).
-- Restore a backup by hand: `pg_restore --clean --if-exists --no-owner --dbname "$DATABASE_URL" backups/db-<day>.dump`.
+- `ship init` installs `pg_dump` (postgresql-client). Before each deploy `ship` saves `backups/pre-<release>.dump` (pg_dump, custom format); a failed deploy restores it (the app's tables are dropped and loaded from the dump). A daily timer writes `backups/db-<time>.dump` (UTC: db-2026-01-31T1430Z.dump); `ship backup [--pull]` makes one now. `ship rollback --data` restores the dump from before the current release (ask the user first: data entered since is lost).
+- Restore a backup by hand: `pg_restore --clean --if-exists --no-owner --dbname "$DATABASE_URL" backups/db-<time>.dump`.
 
 ## Moving an existing SQLite app to Postgres
 

@@ -5,6 +5,7 @@ import { api } from '../api'
 import { db } from '../db/client'
 import { contacts, deals, mailOutbox, sessions, tickets, users } from '../db/schema'
 import { SESSION_COOKIE, type SessionUser } from '../api/_guard'
+import { hashToken } from '../api/_signin'
 import { pickAssignee } from '../api/_assign'
 import { sendStored } from '../api/_files'
 import { clock, openTickets } from '../api/_helpdesk'
@@ -40,7 +41,7 @@ async function send(cookie: string, method: string, path: string, body?: unknown
 async function staff(role: 'admin' | 'manager') {
   const s = await as(role)
   const sid = crypto.randomUUID()
-  await db.insert(sessions).values({ id: sid, userId: s.user.id, expiresAt: new Date(Date.now() + 86400_000) })
+  await db.insert(sessions).values({ id: hashToken(sid), userId: s.user.id, expiresAt: new Date(Date.now() + 86400_000) })
   return { ...s, send: (method: string, path: string, body?: unknown) => send(`${SESSION_COOKIE}=${sid}`, method, path, body) }
 }
 

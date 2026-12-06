@@ -49,7 +49,7 @@ export async function takeToken(purpose: TokenPurpose, token: string) {
 
 /** Signs the person out on every device, except the session `keepSid` when given. */
 export async function endSessions(userId: number, keepSid?: string) {
-  await db.delete(sessions).where(keepSid ? and(eq(sessions.userId, userId), ne(sessions.id, keepSid)) : eq(sessions.userId, userId))
+  await db.delete(sessions).where(keepSid ? and(eq(sessions.userId, userId), ne(sessions.id, hashToken(keepSid))) : eq(sessions.userId, userId))
 }
 
 /** verifyPassword (./_password) that answers false (instead of throwing) for a malformed hash. */

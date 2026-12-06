@@ -18,9 +18,10 @@ import { hashPassword } from './_password'
 
 const SESSION_DAYS = 30
 
+/** A new session; the cookie gets the id, the table only its hash (a copy of the database signs nobody in). */
 async function startSession(userId: number) {
   const id = crypto.randomUUID() + crypto.randomUUID()
-  await db.insert(sessions).values({ id, userId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400_000) })
+  await db.insert(sessions).values({ id: hashToken(id), userId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400_000) })
   return id
 }
 
@@ -111,7 +112,7 @@ export const authRoutes = new Hono()
   })
   .post('/logout', rateLimit({ max: 30, windowSec: 60 }), async (c) => {
     const sid = getCookie(c, SESSION_COOKIE)
-    if (sid) await db.delete(sessions).where(eq(sessions.id, sid))
+    if (sid) await db.delete(sessions).where(eq(sessions.id, hashToken(sid)))
     deleteCookie(c, SESSION_COOKIE, { path: '/' })
     return c.json({ ok: true })
   })

@@ -28,6 +28,8 @@ export const mailOutbox = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
     sentAt: integer('sent_at', { mode: 'timestamp' }),
+    // The service's own id of the sent message (Telegram's message_id), for questions to its support.
+    providerId: text('provider_id'),
   },
   (t) => [index('mail_outbox_status').on(t.status), index('mail_outbox_to').on(t.channel, t.to)],
 )

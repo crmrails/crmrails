@@ -8,19 +8,21 @@ import { HTTPException } from 'hono/http-exception'
 import { eq, and, gt } from 'drizzle-orm'
 import { db } from '../db/client'
 import { sessions, users, type Role } from '../db/schema'
+import { hashToken } from './_signin'
 
 export type SessionUser = { id: number; email: string; name: string; role: Role }
 export type Env = { Variables: { user: SessionUser } }
 
 export const SESSION_COOKIE = 'sid'
 
+/** The person of a session cookie; sessions are stored as the hash of the cookie (hashToken in ./_signin). */
 export async function userFromSession(sid: string | undefined): Promise<SessionUser | null> {
   if (!sid) return null
   const [row] = await db
     .select({ id: users.id, email: users.email, name: users.name, role: users.role })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
-    .where(and(eq(sessions.id, sid), gt(sessions.expiresAt, new Date())))
+    .where(and(eq(sessions.id, hashToken(sid)), gt(sessions.expiresAt, new Date())))
   return row ?? null
 }
 

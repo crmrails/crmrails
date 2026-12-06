@@ -17,25 +17,89 @@ export function appName(root) {
 export const releaseId = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 export const RELEASE_ID = /^\d{8}T\d{6}Z$/
 
-/** .env.production without the settings ship controls; values never leave this function except to the target. */
-export function productionEnv(root) {
+/**
+ * A dotenv file as Bun reads it: [{ key, value, line, lines }] (line: where it starts, lines: its text). Blank lines and
+ * # comments skipped; `export ` dropped; '…' literal, "…" with \n \t \" \\ escapes, `…` literal (quoted values may span
+ * lines, not across a line that starts another setting); an unquoted value cut at whitespace + # and trimmed; a quote that
+ * never closes is part of the value.
+ */
+export function parseDotenv(text) {
+  const out = []
+  const rows = text.replace(/\r\n?/g, '\n').split('\n')
+  for (let i = 0; i < rows.length; i++) {
+    const m = rows[i].match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s?(.*)$/)
+    if (!m) continue
+    const [, key] = m
+    let rest = m[2].replace(/^\s+/, '')
+    const start = i
+    let value
+    const q = rest[0]
+    if (q === '"' || q === "'" || q === '`') {
+      // the closing quote, maybe on a later line
+      let body = rest.slice(1)
+      let j = i
+      let end = q === '"' ? body.search(/(?<!\\)"/) : body.indexOf(q)
+      // a later line that starts a setting of its own means this quote never closes
+      while (end < 0 && j + 1 < rows.length && !/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=/.test(rows[j + 1])) {
+        j++
+        body += '\n' + rows[j]
+        end = q === '"' ? body.search(/(?<!\\)"/) : body.indexOf(q)
+      }
+      if (end < 0) value = rest.replace(/\s+#.*$/, '').trim()
+      else {
+        value = body.slice(0, end)
+        if (q === '"') value = value.replace(/\\([nrt"\\])/g, (_, c) => ({ n: '\n', r: '\r', t: '\t' })[c] ?? c)
+        i = j
+      }
+    } else value = rest.replace(/(^|\s+)#.*$/, '').trim()
+    out.push({ key, value, line: start + 1, lines: rows.slice(start, i + 1).join('\n') })
+  }
+  return out
+}
+
+/**
+ * `KEY=value` as the server reads it back unchanged (systemd's EnvironmentFile and loadenv in plan.mjs): plain when it can
+ * be, else in '…' or "…"; null when no one-line form exists (a value over several lines, or with both kinds of quotes).
+ */
+export function envLine(key, value) {
+  if (/[\r\n]/.test(value)) return null
+  if (!/^[\s'"`]/.test(value) && !/\s$/.test(value) && !/\s#/.test(value) && !value.includes('\\')) return `${key}=${value}`
+  if (!value.includes("'")) return `${key}='${value}'`
+  if (!value.includes('"') && !value.includes('\\')) return `${key}="${value}"`
+  return null
+}
+
+/** Settings of a dotenv file that cannot reach the server as they are (envLine is null): [{ key, line }]. */
+export function unshippableEnv(path) {
+  if (!existsSync(path)) return []
+  return parseDotenv(readFileSync(path, 'utf8'))
+    .filter((e) => envLine(e.key, e.value) === null)
+    .map(({ key, line }) => ({ key, line }))
+}
+
+/**
+ * .env.production without the settings ship controls, each value as Bun reads it (quotes, `export` and comments), written
+ * in the form the target reads back unchanged: for a server envLine (systemd and loadenv), for Fly (`fly secrets import`,
+ * which keeps quotes) the bare value, a value over several lines in """…""". Values never leave this function except to
+ * the target.
+ */
+export function productionEnv(root, { fly = false } = {}) {
   const path = join(root, '.env.production')
   if (!existsSync(path)) return null
   const kept = []
   const dropped = []
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const key = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/)?.[1]
-    if (key && RESERVED_ENV.includes(key)) dropped.push(key)
-    else if (key) kept.push(line.replace(/^\s*export\s+/, ''))
+  for (const e of parseDotenv(readFileSync(path, 'utf8'))) {
+    if (RESERVED_ENV.includes(e.key)) dropped.push(e.key)
+    else if (fly) kept.push({ key: e.key, line: /\n/.test(e.value) ? `${e.key}="""${e.value}"""` : `${e.key}=${e.value}` })
+    else kept.push({ key: e.key, line: envLine(e.key, e.value) ?? e.lines.replace(/^\s*export\s+/, '') })
   }
-  return { text: kept.join('\n') + '\n', count: kept.length, dropped, keys: kept.map((l) => l.split('=')[0].trim()) }
+  return { text: kept.map((k) => k.line).join('\n') + '\n', count: kept.length, dropped, keys: kept.map((k) => k.key) }
 }
 
-/** One value of a dotenv file (quotes taken off), or undefined. */
+/** One value of a dotenv file (as Bun reads it), or undefined. */
 export function envValue(path, key) {
   if (!existsSync(path)) return undefined
-  const m = readFileSync(path, 'utf8').match(new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=\\s*(.*)$`, 'm'))
-  return m ? m[1].trim().replace(/^(["'])(.*)\1$/, '$2') : undefined
+  return parseDotenv(readFileSync(path, 'utf8')).findLast((e) => e.key === key)?.value
 }
 
 /**

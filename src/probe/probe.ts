@@ -63,7 +63,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { decodeBody } from './decode'
 import { MARK_RE, markersIn, rightsKit, type Actor, type Rights } from './rights'
 import { leakProbes } from './leaks'
@@ -106,6 +106,22 @@ const NEUTRAL = 'crmrails-probe'
 const STAFF_ONLY = 'crmrails-staffonly'
 // Text columns of a public-read table that `// crmrails:public-fields: <table>.<column> …` does not list: staff-only.
 const PRIVATE = 'crmrails-private'
+
+const hashedGuards = new Map<string, boolean>()
+/**
+ * The id of a session row for the cookie value `raw`: its SHA-256 where the guard `file` looks sessions up by hash
+ * (hashToken(sid), crmrails 0.10), else `raw` (an app not upgraded yet; the signin probe flags it).
+ */
+function sessionRowId(file: string, raw: string) {
+  if (!hashedGuards.has(file)) {
+    let text = ''
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch {}
+    hashedGuards.set(file, /[sS]essions\.id,\s*hashToken\(sid\)/.test(text))
+  }
+  return hashedGuards.get(file) ? createHash('sha256').update(raw).digest('hex') : raw
+}
 
 /** Tables visitors may read: `// crmrails:public-read: products, product_images` anywhere in app/db/*.ts (SQL or export names). */
 /** Tables named in `// crmrails:<marker>: a, b` comments anywhere in app/db/*.ts (SQL or export names). */
@@ -353,8 +369,9 @@ async function main() {
     const name = tenant && orgId === orgA ? `${ORG_CANARY}-users ${n}` : `Probe ${n}`
     const [u] = await db.insert(users).values({ email: `probe-${n}@crmrails.invalid`, name, passwordHash: 'x', role, ...(tenant ? { orgId } : {}) }).returning()
     const id = crypto.randomUUID()
-    await db.insert(sessions).values({ id, userId: u.id, expiresAt: later })
-    return { id: u.id as number, cookie: `${sid}=${id}`, session: id }
+    const row = sessionRowId(join(apiDir, '_guard.ts'), id)
+    await db.insert(sessions).values({ id: row, userId: u.id, expiresAt: later })
+    return { id: u.id as number, cookie: `${sid}=${id}`, session: row }
   }
   const A = await manager('a')
   const B = await manager('b')
@@ -696,7 +713,7 @@ async function main() {
       const account = async (record: Record<string, unknown>, name: string, email: string) => {
         const [row] = await db.insert(schema[`${kind}Accounts`]).values({ [cfg.recordKey]: record.id, email, name, passwordHash: 'x' }).returning()
         const id = crypto.randomUUID()
-        await db.insert(schema[`${kind}Sessions`]).values({ id, accountId: row.id, expiresAt: later })
+        await db.insert(schema[`${kind}Sessions`]).values({ id: sessionRowId(join(apiDir, `_${kind}.ts`), id), accountId: row.id, expiresAt: later })
         return { row, cookie: `${cookieName}=${id}` }
       }
       const a = await account(recordA, `${CANARY}-${kind}`, `${CANARY}-${kind}-a@crmrails.invalid`)
@@ -3345,9 +3362,12 @@ async function signinProbe(ctx: {
       .returning()
     return row as { id: number; email: string }
   }
+  const guardFile = join(root, 'app', 'api', '_guard.ts')
+  /** The session row's id for a cookie value (its hash once the app stores sessions hashed). */
+  const stored = (raw: string) => sessionRowId(guardFile, raw)
   const sessionFor = async (userId: number) => {
     const id = crypto.randomUUID()
-    await db.insert(sessions).values({ id, userId, expiresAt: new Date(Date.now() + 3600_000) })
+    await db.insert(sessions).values({ id: stored(id), userId, expiresAt: new Date(Date.now() + 3600_000) })
     return id
   }
   const cookie = (session: string) => `${sid}=${session}`
@@ -3410,7 +3430,7 @@ async function signinProbe(ctx: {
       if ((await hashOf(b.id)) !== bHash) flag(reset, `POST ${reset.shown} with account A's link changed the password of account B named in the body`, "find the account only by the link's token row (its userId), never by an e-mail or id in the body")
       else if (!ok(used.status) || (await hashOf(a.id)) === aHash) skipped(`POST ${reset.shown}`, `a fresh link from POST ${forgot.shown} did not set a new password (answered ${used.status} ${used.text.slice(0, 100)})`)
       else {
-        if ((await sessionIds(a.id)).includes(aSession)) flag(reset, `POST ${reset.shown} set a new password but left the account signed in elsewhere`, 'end every session of the account after a reset: endSessions(userId) from ./_signin')
+        if ((await sessionIds(a.id)).includes(stored(aSession))) flag(reset, `POST ${reset.shown} set a new password but left the account signed in elsewhere`, 'end every session of the account after a reset: endSessions(userId) from ./_signin')
         const afterFirst = (await hashOf(a.id))
         const again = await call(reset.router, 'POST', '/reset', undefined, { token, password: 'probe-third-password-1' })
         if (ok(again.status) || (await hashOf(a.id)) !== afterFirst) flag(reset, `a reset link worked twice (POST ${reset.shown} answered ${again.status} the second time)`, 'mark the link used in the same update that checks it: takeToken from ./_signin')
@@ -3522,7 +3542,32 @@ async function signinProbe(ctx: {
       if (!ok(res.status) || (await hashOf(u.id)) === before) skipped(`POST ${change.shown}`, `it did not change the password with the right current one (answered ${res.status} ${res.text.slice(0, 100)})`)
       else {
         checked.push('password')
-        if ((await sessionIds(u.id)).includes(elsewhere)) flag(change, `POST ${change.shown} changed the password but left the person's other sessions signed in`, "sign out the other sessions: endSessions(user.id, getCookie(c, SESSION_COOKIE)) from ./_signin")
+        if ((await sessionIds(u.id)).includes(stored(elsewhere))) flag(change, `POST ${change.shown} changed the password but left the person's other sessions signed in`, "sign out the other sessions: endSessions(user.id, getCookie(c, SESSION_COOKIE)) from ./_signin")
+      }
+    }
+  }
+
+  // ---- sessions: a row of the table (a copied database, a backup) must not work as a cookie ----
+  const signInRoute = route('public', 'POST', '/login')
+  const meRoute = route('public', 'GET', '/me')
+  if (signInRoute && meRoute) {
+    const u = await person()
+    const before = new Set(await sessionIds(u.id))
+    const signed = await call(signInRoute.router, 'POST', '/login', undefined, { email: u.email, password: PW })
+    const fresh = (await sessionIds(u.id)).filter((s) => !before.has(s))
+    if (!ok(signed.status) || !fresh.length) skipped(`sessions of POST ${signInRoute.shown}`, `a right password did not sign in (answered ${signed.status} ${signed.text.slice(0, 100)})`)
+    else {
+      checked.push('sessions')
+      for (const s of fresh) {
+        const me = await call(meRoute.router, 'GET', '/me', cookie(s))
+        let who: unknown = null
+        try {
+          who = JSON.parse(me.text).user ?? null
+        } catch {}
+        if (who) {
+          flag(signInRoute, `a session is stored as the cookie itself in table sessions: anyone who reads the database (a backup) can sign in as anyone signed in`, "store only its hash: insert { id: hashToken(id) } in startSession (app/api/auth.ts), look it up and delete it by hashToken(sid) in app/api/_guard.ts, auth.ts and endSessions; bunx crmrails upgrade does it where the files are as crmrails wrote them")
+          break
+        }
       }
     }
   }

@@ -30,7 +30,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureCleanLogs, ensureDeployFiles, ensureErrorLog, ensureI18n, ensureInspector, ensureNotify, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureCleanLogs, ensureDeployFiles, ensureErrorLog, ensureHashedSessions, ensureI18n, ensureInspector, ensureNotify, ensureNotifyKinds, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -352,6 +352,21 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of quiet.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.10: sessions stored as the hash of the cookie, so a copy of the database (a backup) signs nobody in.
+  const hashed = ensureHashedSessions(root)
+  if (hashed.changed.length) {
+    console.log(`Changed: sessions are stored hashed (crmrails ${VERSION}): ${hashed.changed.join('; ')}. Everyone signed in now signs in again once this version runs (the sessions they have stop working)`)
+    rights.other = true
+  }
+  for (const h of hashed.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.10: an admin routes the problems of the app to Telegram or SMS; the outbox keeps the service's id of a message.
+  const kinds = ensureNotifyKinds(root)
+  if (kinds.changed.length) {
+    console.log(`Changed: notifications (crmrails ${VERSION}): ${kinds.changed.join('; ')}`)
+    rights.other = true
+  }
+  if (kinds.migrate) console.log(`migration: ${generateMigration(root).message}`)
+  for (const h of kinds.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   return rights
 }
 

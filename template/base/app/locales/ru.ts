@@ -283,7 +283,7 @@ export default {
   'E-mail': 'Эл. почта',
   'Telegram': 'Telegram',
   'SMS': 'SMS',
-  'Ask your developer to look at it; the details below are for them.': 'Попросите разработчика разобраться; подробности ниже — для него.',
+  'Ask your developer to look at it.': 'Попросите разработчика разобраться.',
   'Opening “{area}” failed with an error': 'Открытие раздела «{area}» завершилось ошибкой',
   'Saving in “{area}” failed with an error': 'Сохранение в разделе «{area}» завершилось ошибкой',
   'Saving changes in “{area}” failed with an error': 'Сохранение изменений в разделе «{area}» завершилось ошибкой',

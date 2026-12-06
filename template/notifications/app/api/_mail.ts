@@ -21,9 +21,10 @@ export type Message = Mail & { channel: string; kind?: string | null }
 
 /**
  * A way to reach people. ready: its provider is configured (else rows stay 'logged'). send throws when it failed; an error
- * with permanent: true (a blocked bot, a number that opted out) is not tried again.
+ * with permanent: true (a blocked bot, a number that opted out) is not tried again. It may answer the service's id of the
+ * message (kept as providerId).
  */
-export type Channel = { ready: () => boolean; send: (row: OutboxRow) => Promise<void> }
+export type Channel = { ready: () => boolean; send: (row: OutboxRow) => Promise<string | void> }
 
 export const MAIL_MAX_ATTEMPTS = 5
 const backoffMs = () => Number(process.env.OUTBOX_BACKOFF_MS) || 60_000
@@ -92,8 +93,8 @@ async function deliver(id: number) {
   const attempts = row.attempts + 1
   try {
     if (!channel) throw new Error(`no provider for ${row.channel} now`)
-    await channel.send(row)
-    await db.update(mailOutbox).set({ status: 'sent', attempts, error: null, nextAt: null, sentAt: new Date() }).where(eq(mailOutbox.id, id))
+    const providerId = await channel.send(row)
+    await db.update(mailOutbox).set({ status: 'sent', attempts, error: null, nextAt: null, sentAt: new Date(), providerId: providerId || null }).where(eq(mailOutbox.id, id))
   } catch (e) {
     const last = attempts >= MAIL_MAX_ATTEMPTS || (e as { permanent?: boolean })?.permanent === true
     await db

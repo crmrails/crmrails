@@ -11,7 +11,7 @@
 // apps' tests use PGlite as always; the app servers the smoke test starts use a real Postgres (a throwaway cluster made with
 // initdb in the work folder: the Postgres binaries must be installed, e.g. brew install postgresql@17).
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createHmac, randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
@@ -1007,6 +1007,8 @@ async function shipSection() {
     const r2 = sh(scli('ship'))
     ok(r2.ok && r2.release && r2.release !== r1.release && (await health()).release === r2.release, `a second ship deploys a new release (${JSON.stringify(r2)})`)
     ok((await live('GET', '/contacts')).body.total === 3 && existsSync(join(srv, 'backups', `pre-${r2.release}.${ext}`)), `the data survives the deploy and backups/pre-<id>.${ext} was written`)
+    const modeOf = (f) => (statSync(f).mode & 0o777).toString(8)
+    ok(modeOf(join(srv, 'backups', `pre-${r2.release}.${ext}`)) === '600', `the copy before a deploy is readable by its owner only (mode ${modeOf(join(srv, 'backups', `pre-${r2.release}.${ext}`))})`)
 
     // A broken type stops the deploy before anything is uploaded.
     const homePath = join(sapp, 'app', 'ui', 'pages', 'Home.tsx')
@@ -1044,6 +1046,15 @@ async function shipSection() {
     }
     const kept = existsSync(bk) ? readdirSync(bk).filter((f) => f.startsWith('db-') && f.endsWith(`.${ext}`)).sort() : []
     ok(kept.join() === `db-2026-01-03.${ext},db-2026-01-04.${ext}`, `backup.ts with KEEP=2 keeps the newest two (${kept.join()})`)
+    // Without BACKUP_DATE: the UTC time to the minute, so two backups of one day are two files, in order; mode 600.
+    const bk2 = join(base, 'bk2')
+    const backupNow = (at) => spawnSync('bun', ['deploy/backup.ts'], { cwd: sapp, encoding: 'utf8', env: { ...shipEnv, KEEP: '5', BACKUP_DIR: bk2, ...(at ? { BACKUP_DATE: at } : {}), ...(PG ? { DATABASE_URL: pgUrl(join(srv, 'shared')) } : { DATABASE_PATH: liveDb }) } })
+    const plain = backupNow()
+    backupNow('2026-01-04T0900Z')
+    backupNow('2026-01-04T1730Z')
+    const timed = readdirSync(bk2).filter((f) => f.startsWith('db-')).sort()
+    const listed = JSON.parse(spawnSync('bun', ['deploy/restore.ts', '--list'], { cwd: sapp, encoding: 'utf8', env: { ...shipEnv, BACKUP_DIR: bk2 } }).stdout.trim().split('\n').pop() || '{}')
+    ok(plain.status === 0 && timed.length === 3 && new RegExp(`^db-\\d{4}-\\d\\d-\\d\\dT\\d{4}Z\\.${ext}$`).test(timed[2]) && timed[0] === `db-2026-01-04T0900Z.${ext}` && timed[1] === `db-2026-01-04T1730Z.${ext}` && timed.every((f) => modeOf(join(bk2, f)) === '600') && JSON.stringify(listed.here?.filter((f) => f.startsWith('db-'))) === JSON.stringify(timed), `backup names carry the UTC time (two the same day are two files), restore --list shows them in order, each readable by its owner only (${JSON.stringify({ timed, modes: timed.map((f) => modeOf(join(bk2, f))), listed: listed.here })})`)
     const pulled = sh(scli('ship', 'backup', '--pull'))
     ok(pulled.ok && pulled.pulled?.some((f) => f.startsWith('.crmrails/backups/db-')) && pulled.pulled.every((f) => existsSync(join(sapp, f))), `ship backup --pull copies the newest backup to .crmrails/backups (${JSON.stringify(pulled)})`)
 
@@ -1285,7 +1296,19 @@ console.log(JSON.stringify([
 ]))`], { encoding: 'utf8' })
     ok(vectors.stdout.trim() === JSON.stringify(['f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41', '98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd', '34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7']), `deploy/s3.ts signs AWS's three published Signature V4 examples exactly (${vectors.stdout.trim()}${vectors.stderr.slice(-200)})`)
 
-    writeFileSync(join(sapp, '.env.production'), s3Env(SPORT3, PG ? `DATABASE_URL=${pgUrl(join(srv, 'shared'))}\n` : ''))
+    // Quoted as people paste them (R2's dashboard, a password manager): Bun strips the quotes, so must the server.
+    const quotedEnv = (endpoint) =>
+      [
+        '# off-server backups',
+        "export BACKUP_S3_BUCKET='smoke-backups'",
+        `BACKUP_S3_ENDPOINT='${endpoint}'   # the fake bucket`,
+        'BACKUP_S3_REGION="auto"',
+        "BACKUP_S3_ACCESS_KEY_ID='smoke-key'",
+        'BACKUP_S3_SECRET_ACCESS_KEY="smoke-secret-value"',
+        ...(PG ? [`DATABASE_URL='${pgUrl(join(srv, 'shared'))}'`] : []),
+        '',
+      ].join('\n')
+    writeFileSync(join(sapp, '.env.production'), quotedEnv(`http://127.0.0.1:${SPORT3}`))
     const SPORT = await freePort()
     const live = session(SPORT)
     const init = sh(scli('ship', 'init', `local:${srv}`, '--port', String(SPORT)))
@@ -1295,22 +1318,53 @@ console.log(JSON.stringify([
     await live('POST', '/auth/setup', { email: 'boss@s3.test', password: 'secret123', name: 'Boss' })
     for (const n of ['Ann', 'Bob']) await addPerson(live, { email: `${n.toLowerCase()}@s3.test`, name: n, port: SPORT })
     const r2 = sh(scli('ship'))
-    ok(r2.ok && r2.offsite?.startsWith('1 file(s) copied to s3://smoke-backups/app/') && inBucket().includes(`pre-${r2.release}.${ext}`), `the copy before a deploy goes to the bucket too (${JSON.stringify({ offsite: r2.offsite, bucket: inBucket() })})`)
+    ok(r2.ok && r2.offsite?.startsWith('1 file(s) copied to s3://smoke-backups/app/') && inBucket().includes(`pre-${r2.release}.${ext}`) && !r2.warnings, `with the values of .env.production in quotes ('…' and "…", export, a comment), the copy before a deploy goes to the bucket too (${JSON.stringify({ offsite: r2.offsite, warnings: r2.warnings, bucket: inBucket() })})`)
     const b = sh(scli('ship', 'backup'))
-    const day = new Date().toISOString().slice(0, 10)
-    ok(b.ok && b.offsite?.includes('copied to s3://smoke-backups/app/') && inBucket().includes(`db-${day}.${ext}`) && !b.note, `ship backup copies the daily backup to the bucket (${JSON.stringify(b)})`)
+    const daily = String(b.db ?? '').split('/').pop()
+    ok(b.ok && new RegExp(`^db-\\d{4}-\\d\\d-\\d\\dT\\d{4}Z\\.${ext}$`).test(daily) && b.offsite?.includes('copied to s3://smoke-backups/app/') && inBucket().includes(daily) && !b.note, `ship backup copies the daily backup, named by its UTC time, to the bucket (${JSON.stringify(b)})`)
+    // ship status lists the bucket's backups too, with sizes and times.
+    const st = sh(scli('ship', 'status'))
+    const inStatus = st.bucket?.newest?.find((f) => f.name === daily)
+    ok(st.ok && st.bucket?.files === inBucket().length && inStatus?.size > 0 && !Number.isNaN(Date.parse(inStatus?.modified)) && st.bucket.newest.some((f) => f.name === `pre-${r2.release}.${ext}`), `ship status lists the backups in the bucket with sizes and times (${JSON.stringify(st.bucket)})`)
     ok((await stats()).rejected.length === 0, `the fake bucket checked every signature with its own code and refused none (${JSON.stringify((await stats()).rejected)})`)
 
     // Losing the server's disk: the backups folder is gone; restore fetches the daily copy from the bucket.
     const usersBefore = (await live('GET', '/users')).body
     await addPerson(live, { email: 'late@s3.test', name: 'Late', port: SPORT })
     rmSync(join(srv, 'backups'), { recursive: true, force: true })
-    const restored = sh(scli('ship', 'restore', `db-${day}.${ext}`))
+    const restored = sh(scli('ship', 'restore', daily))
     const usersAfter = (await live('GET', '/users')).body
     const names = (u) => (Array.isArray(u) ? u : (u?.rows ?? [])).map((x) => x.email).sort().join(',')
-    ok(restored.ok && restored.restored?.startsWith(`restore: the database from db-${day}.${ext}`) && names(usersAfter) === names(usersBefore) && !names(usersAfter).includes('late@') && readdirSync(join(srv, 'backups')).some((f) => f.startsWith('replaced-')), `ship restore fetches the backup from the bucket, puts it back with the app stopped and keeps the replaced data (${JSON.stringify({ restored, before: names(usersBefore), after: names(usersAfter) })})`)
+    ok(restored.ok && restored.restored?.startsWith(`restore: the database from ${daily}`) && names(usersAfter) === names(usersBefore) && !names(usersAfter).includes('late@') && readdirSync(join(srv, 'backups')).some((f) => f.startsWith('replaced-')), `ship restore fetches the backup from the bucket, puts it back with the app stopped and keeps the replaced data (${JSON.stringify({ restored, before: names(usersBefore), after: names(usersAfter) })})`)
     const missing = sh(scli('ship', 'restore', 'db-1999-01-01.db'))
     ok(missing.ok === false && /no backup db-1999-01-01\.db/.test(missing.error) && missing.running === true, `a restore of a backup that exists nowhere fails plainly and the app is up again (${missing.error})`)
+
+    // A backup of another version of the app (its migrations differ from the code's): refused in plain words before
+    // anything changes; --force puts it back anyway.
+    const otherVersion = (name, sql) => {
+      const from = join(srv, 'backups', daily)
+      const to = join(srv, 'backups', name)
+      if (PG) {
+        const url = pgUrl(join(base, name))
+        spawnSync(join(PG_BIN, 'pg_restore'), ['--no-owner', '--dbname', url, from], { encoding: 'utf8' })
+        spawnSync(join(PG_BIN, 'psql'), [url, '-v', 'ON_ERROR_STOP=1', '-q', '-c', sql.replaceAll('__drizzle_migrations', 'drizzle.__drizzle_migrations')], { encoding: 'utf8' })
+        spawnSync(join(PG_BIN, 'pg_dump'), ['--format=custom', '--no-owner', '--no-privileges', '--file', to, url], { encoding: 'utf8' })
+      } else {
+        writeFileSync(to, readFileSync(from))
+        sqliteFile(to, `(db) => db.run(${JSON.stringify(sql)})`)
+      }
+      return name
+    }
+    const usersNow = names((await live('GET', '/users')).body)
+    // The last migration recorded a moment earlier than the code's: drizzle would run it again ("table already exists").
+    const shifted = otherVersion(`db-2026-03-01T1000Z.${ext}`, 'UPDATE __drizzle_migrations SET created_at = created_at - 1 WHERE created_at = (SELECT max(created_at) FROM __drizzle_migrations)')
+    const refused = sh(scli('ship', 'restore', shifted))
+    ok(refused.ok === false && refused.error?.includes('this backup is from another version of the app') && refused.error.includes('--force') && refused.running === true && names((await live('GET', '/users')).body) === usersNow, `a backup whose migrations are not the code's is refused in plain words; the app runs on its data as before (${refused.error})`)
+    const newer = otherVersion(`db-2026-03-02T1000Z.${ext}`, "INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('from-a-newer-version', (SELECT max(created_at) FROM __drizzle_migrations) + 1000)")
+    const refusedNewer = sh(scli('ship', 'restore', newer))
+    const forced = sh(scli('ship', 'restore', newer, '--force'))
+    ok(refusedNewer.ok === false && refusedNewer.error?.includes('another version') && forced.restored?.startsWith(`restore: the database from ${newer}`) && /migrations/.test(forced.error ?? '') && (await fetchAgain(`http://127.0.0.1:${SPORT}/api/health`)).status === 200, `a backup of a newer version is refused too; --force puts it back, and ship says the release has fewer migrations than the data (${JSON.stringify({ refusedNewer: refusedNewer.error, forced })})`)
+    ok(sh(scli('ship', 'restore', daily)).ok, 'the matching backup goes back in without --force')
 
     // Retention in the bucket, and a wrong key fails loudly.
     const bk = join(base, 'bk')
@@ -1320,6 +1374,17 @@ console.log(JSON.stringify([
     ok(kept.join() === `db-2026-02-02.${ext},db-2026-02-03.${ext}`, `BACKUP_S3_KEEP=2 keeps the newest two daily copies in the bucket (${kept.join()})`)
     const wrong = spawnSync('bun', ['deploy/backup.ts'], { cwd: sapp, encoding: 'utf8', env: backupEnv({ BACKUP_S3_SECRET_ACCESS_KEY: 'not-the-secret' }) })
     ok(wrong.status !== 0 && /403 SignatureDoesNotMatch/.test(wrong.stderr), `a wrong secret key makes the backup fail with the bucket's answer (${wrong.stderr.trim().split('\n').find((l) => l.includes('403'))})`)
+
+    // A broken endpoint: the deploy goes on, and its warning names the real error (not Bun's version line).
+    writeFileSync(join(sapp, '.env.production'), quotedEnv('http//no-colon.example'))
+    const r5 = sh(scli('ship'))
+    const offWarn = (r5.warnings ?? []).find((w) => w.includes('not copied to the bucket')) ?? ''
+    ok(r5.ok && /TypeError: .*cannot be parsed as a URL/.test(offWarn) && !/Bun v\d/.test(offWarn), `a broken BACKUP_S3_ENDPOINT: the deploy warns with the error itself (${JSON.stringify(r5.warnings ?? r5).slice(0, 400)})`)
+    // A value no server reads back as Bun does (over two lines): check warns.
+    writeFileSync(join(sapp, '.env.production'), quotedEnv(`http://127.0.0.1:${SPORT3}`) + 'SIGNING_KEY="first line\nsecond line"\n')
+    const envCheck = JSON.parse(scli('check').stdout)
+    ok(envCheck.warnings.some((w) => w.check === 'env' && w.file === '.env.production' && w.message.startsWith('SIGNING_KEY:')) && !envCheck.warnings.some((w) => w.check === 'env' && /BACKUP_S3/.test(w.message)), `check warns about a value of .env.production a server cannot read as it is, not about quoted ones (${JSON.stringify(envCheck.warnings.filter((w) => w.check === 'env'))})`)
+    writeFileSync(join(sapp, '.env.production'), quotedEnv(`http://127.0.0.1:${SPORT3}`))
   } finally {
     if (existsSync(join(srv, 'bin', 'svc'))) spawnSync(join(srv, 'bin', 'svc'), ['stop'])
     fake.kill()
@@ -1418,14 +1483,15 @@ async function flySection() {
     const status = sh(fcli({}, 'ship', 'status'))
     ok(status.ok && status.current === r2.release && status.previous === r1.release && status.running === true && status.health?.release === r2.release, `ship status on Fly (${JSON.stringify(status).slice(0, 300)})`)
     const pulled = sh(fcli({}, 'ship', 'backup', '--pull'))
-    const day = new Date().toISOString().slice(0, 10)
-    ok(pulled.ok && pulled.offsite?.includes('copied') && pulled.pulled?.some((f) => f === `.crmrails/backups/db-${day}.${ext}`) && pulled.pulled.every((f) => existsSync(join(fapp, f))), `ship backup --pull on Fly: backed up in the machine, copied to the bucket and here (${JSON.stringify(pulled)})`)
+    // the daily backup, named by its UTC time (db-2026-01-31T1430Z.db)
+    const daily = String(pulled.db ?? '').split('/').pop()
+    ok(pulled.ok && new RegExp(`^db-\\d{4}-\\d\\d-\\d\\dT\\d{4}Z\\.${ext}$`).test(daily) && pulled.offsite?.includes('copied') && pulled.pulled?.some((f) => f === `.crmrails/backups/${daily}`) && pulled.pulled.every((f) => existsSync(join(fapp, f))), `ship backup --pull on Fly: backed up in the machine, copied to the bucket and here (${JSON.stringify(pulled)})`)
 
     // The volume loses its backups; restore fetches the daily copy from the bucket and the app restarts on it.
     await live('POST', '/contacts', { name: 'After the backup' })
-    rmSync(join(vol, 'backups', `db-${day}.${ext}`))
-    const rs = sh(fcli({}, 'ship', 'restore', `db-${day}.${ext}`))
-    ok(rs.ok && rs.release === r2.release && rs.restored?.startsWith(`restore: the database from db-${day}.${ext}`) && contactNames((await live('GET', '/contacts')).body) === before, `ship restore on Fly brings the backup from the bucket back (${JSON.stringify(rs).slice(0, 300)})`)
+    rmSync(join(vol, 'backups', daily))
+    const rs = sh(fcli({}, 'ship', 'restore', daily))
+    ok(rs.ok && rs.release === r2.release && rs.restored?.startsWith(`restore: the database from ${daily}`) && contactNames((await live('GET', '/contacts')).body) === before, `ship restore on Fly brings the backup from the bucket back (${JSON.stringify(rs).slice(0, 300)})`)
 
     const wentBack = new Date(Date.now() - 1000)
     const back = sh(fcli({ FAKE_FLY_IMAGE_STOPPED: '1' }, 'ship', 'rollback'))
@@ -3274,6 +3340,22 @@ async function accountsSection() {
     }
   })()
   ok(triedLeak.status === 1 && triedLeak.stdout.includes('✗ resident accounts:') && triedLeak.stdout.includes('lists a row of another resident'), `try fails on a resident list without mine(), and says where (${triedLeak.stdout.split('\n').filter((l) => l.startsWith('✗') || l.startsWith('    ')).join(' | ')})`)
+  // Accounts made before 0.10 stored their sessions as the cookie: upgrade hashes them (guard, sign-out, test) as add accounts writes them now.
+  const rawResident = [
+    ['app/api/_resident.ts', 'eq(residentSessions.id, hashToken(sid))', 'eq(residentSessions.id, sid)'],
+    ['app/api/_resident.ts', 'values({ id: hashToken(id), accountId,', 'values({ id, accountId,'],
+    ['app/api/resident-auth.ts', 'eq(residentSessions.id, hashToken(sid))', 'eq(residentSessions.id, sid)'],
+    ['app/test/resident-accounts.test.ts', 'values({ id: hashToken(sid), accountId', 'values({ id: sid, accountId'],
+    ['app/test/resident-accounts.test.ts', "import { COOKIE, hashToken } from '../api/_resident'", "import { COOKIE } from '../api/_resident'"],
+  ]
+  const residentAsWritten = new Map()
+  for (const [rel, from, to] of rawResident) {
+    const before = edit(join(aapp, rel), from, to)
+    if (!residentAsWritten.has(rel)) residentAsWritten.set(rel, before)
+  }
+  const accUp = acli('upgrade')
+  const accDiffer = [...residentAsWritten].filter(([rel, text]) => readFileSync(join(aapp, rel), 'utf8') !== text).map(([rel]) => rel)
+  ok(accUp.status === 0 && accUp.stdout.includes('resident sessions') && accDiffer.length === 0, `upgrade stores the sessions of an older app's resident accounts hashed, as add accounts writes them now (${accUp.stdout.split('\n').find((l) => l.includes('sessions')) ?? accUp.stdout.slice(-300)}; differ: ${accDiffer.join(', ')})`)
   const back = checkOf()
   ok(back.ok, `putting everything back makes check green (${brief(back)})`)
 
@@ -3961,6 +4043,16 @@ async function signinSection() {
     ['an invite link that works twice', [[auth, 'and(eq(invites.tokenHash, hashToken(token)), isNull(invites.usedAt), gt(invites.expiresAt, now))', 'and(eq(invites.tokenHash, hashToken(token)), gt(invites.expiresAt, now))']], 'signin', 'an invite link worked twice'],
     ['an invite link that never expires', [[auth, 'and(eq(invites.tokenHash, hashToken(token)), isNull(invites.usedAt), gt(invites.expiresAt, now))', 'and(eq(invites.tokenHash, hashToken(token)), isNull(invites.usedAt))']], 'signin', 'an invite link still worked 31 days later'],
     ['/forgot without a rate limit', [[auth, "  .post('/forgot', rateLimit({ max: 5, windowSec: 600 }), ", "  .post('/forgot', "]], 'auth', 'public POST endpoint has no rate limit'],
+    [
+      'sessions stored as the cookie itself',
+      [
+        [auth, 'values({ id: hashToken(id), userId,', 'values({ id, userId,'],
+        [auth, 'eq(sessions.id, hashToken(sid))', 'eq(sessions.id, sid)'],
+        ['app/api/_guard.ts', 'eq(sessions.id, hashToken(sid))', 'eq(sessions.id, sid)'],
+      ],
+      'signin',
+      'stored as the cookie itself',
+    ],
   ]
   for (const [what, edits, check, message] of breaks) {
     const originals = new Map()
@@ -3994,6 +4086,14 @@ async function signinSection() {
     ok((await mia('POST', '/auth/accept-invite', { token: inviteToken, password: 'mia-password-1' })).status === 200 && (await mia('GET', '/auth/me')).body.user?.email === 'mia@example.com', 'the invited person sets a password from the link and is signed in')
     ok((await visitor('POST', '/auth/accept-invite', { token: inviteToken, password: 'other-password-1' })).status === 400 && !(await boss('GET', '/users/invites')).body.some((i) => i.email === 'mia@example.com'), 'the invite link works once and leaves the list')
     ok((await mia('POST', '/users/invites', { email: 'x@example.com', name: 'X', role: 'admin' })).status === 403, 'a manager cannot invite')
+
+    // A copy of the database (a backup in a bucket): every value in its sessions table, tried as the cookie, signs nobody in.
+    const storedSessions = sqlite(file('data.db'), "(db) => db.query('SELECT id FROM sessions').all().map((r) => r.id)")
+    const meWith = async (sid) => (await (await fetchAgain(`http://localhost:${SPORT}/api/auth/me`, { headers: { cookie: `sid=${sid}` } })).json()).user ?? null
+    const fromCopy = []
+    for (const sid of storedSessions) fromCopy.push(await meWith(sid))
+    const bossSid = boss.cookie().slice('sid='.length)
+    ok(storedSessions.length >= 2 && fromCopy.every((u) => u === null) && !storedSessions.includes(bossSid) && (await meWith(bossSid))?.email === 'boss@example.com', `a session row of a copied database does not work as a cookie (${storedSessions.length} tried); the real cookies still sign in (${JSON.stringify(fromCopy)})`)
 
     // forgot / reset
     const known = await visitor('POST', '/auth/forgot', { email: 'mia@example.com' })
@@ -4047,6 +4147,28 @@ async function signinSection() {
   }
   const tried = scli('try')
   ok(tried.status === 0 && tried.stdout.includes('invites managers') && tried.stdout.trim().endsWith('all passed'), `try invites the managers through the link (${tried.stdout.trim()})`)
+
+  // An app made before 0.10 stores the cookie itself; upgrade hashes its sessions where the files are as crmrails wrote
+  // them (tests too), says everyone signs in again, and check is green.
+  const rawSessions = [
+    [auth, 'values({ id: hashToken(id), userId,', 'values({ id, userId,'],
+    [auth, 'eq(sessions.id, hashToken(sid))', 'eq(sessions.id, sid)'],
+    ['app/api/_guard.ts', 'eq(sessions.id, hashToken(sid))', 'eq(sessions.id, sid)'],
+    ['app/api/_guard.ts', "import { hashToken } from './_signin'\n", ''],
+    [helpers, 'ne(sessions.id, hashToken(keepSid))', 'ne(sessions.id, keepSid)'],
+    ['app/test/harness.ts', 'values({ id: hashToken(sid), userId', 'values({ id: sid, userId'],
+    ['app/test/harness.ts', "import { hashToken } from '../api/_signin'\n", ''],
+  ]
+  const asWritten = new Map()
+  for (const [rel, from, to] of rawSessions) {
+    const before = edit(file(rel), from, to)
+    if (!asWritten.has(rel)) asWritten.set(rel, before)
+  }
+  const oldApp = checkOf()
+  const upgraded = scli('upgrade')
+  const sameAsNew = [...asWritten].filter(([rel, text]) => readFileSync(file(rel), 'utf8') !== text).map(([rel]) => rel)
+  ok(!oldApp.ok && oldApp.errors.some((e) => e.check === 'signin' && e.message.includes('stored as the cookie itself')) && upgraded.status === 0 && upgraded.stdout.includes('sessions are stored hashed') && upgraded.stdout.includes('signs in again') && sameAsNew.length === 0, `an app storing sessions as the cookie fails check; upgrade stores them hashed, as a new app does, and says people sign in again (${upgraded.stdout.split('\n').find((l) => l.includes('sessions')) ?? upgraded.stdout.slice(-300)}; differ: ${sameAsNew.join(', ')})`)
+  ok(checkOf().ok, 'check is green after the upgrade')
 }
 
 // ---- leads from the website: a form on other sites (CORS allowlist), a webhook mapped like an import, UTM, round-robin ----
@@ -5745,6 +5867,19 @@ async function notificationsSection() {
     const reached = await wait(async () => (await fakeLog()).telegram.some((m) => m.chat === '9001' && m.text.includes('Call the supplier')))
     const lead = await boss('POST', '/tasks', { title: 'Own task', due: new Date(Date.now() + 86400_000).toISOString() })
     ok(task.status === 200 && reached && lead.status === 200 && outbox(`kind = 'assignment'`).length === 1, `a task the boss gives Mia reaches her Telegram (one fetch to the Bot API); the boss's own task notifies nobody (${JSON.stringify(outbox(`kind = 'assignment'`))})`)
+    // The outbox row keeps Telegram's message_id (the fake answers its count of messages).
+    const sentRow = sqlite(file('data.db'), `(db) => db.query("SELECT provider_id AS providerId FROM mail_outbox WHERE channel = 'telegram' AND kind = 'assignment' AND status = 'sent'").get()`)
+    const tgSent = (await fakeLog()).telegram
+    const tgIndex = tgSent.findIndex((m) => m.chat === '9001' && m.text.includes('Call the supplier'))
+    ok(sentRow?.providerId === String(tgIndex + 1), `the outbox row of a sent Telegram message keeps Telegram's message_id (${JSON.stringify({ sentRow, tgIndex })})`)
+
+    // Problems of the app: an admin may route them to Telegram; a manager cannot choose that kind.
+    await tgUpdate(`/start ${codeOf(await boss('POST', '/notify/telegram'))}`, 9100)
+    const bossKinds = (await boss('GET', '/notify')).body.kinds?.map((k) => k.key) ?? []
+    const miaKinds = (await mia('GET', '/notify')).body.kinds?.map((k) => k.key) ?? []
+    const bossProblems = await boss('PUT', '/notify', { choices: { problems: 'telegram' } })
+    const miaProblems = await mia('PUT', '/notify', { choices: { assignment: 'telegram', problems: 'telegram' } })
+    ok(bossKinds.includes('problems') && !miaKinds.includes('problems') && bossProblems.status === 200 && bossProblems.body.choices?.problems === 'telegram' && miaProblems.status === 400, `an admin routes the app's problems to Telegram; a manager is not offered that kind and cannot choose it (${JSON.stringify({ boss: bossProblems.status, mia: miaProblems.status, miaError: miaProblems.body?.error })})`)
     await mia('PUT', '/notify', { choices: { assignment: 'telegram', reminder: 'email' } })
     const miaRows = () => outbox(`"to" = 'mia@notify.test' AND channel = 'email'`)
     const before = miaRows().length
@@ -6102,8 +6237,16 @@ process.exit(0)`
     const vrun = (...args) => spawnSync('node', [CLI, ...args], { cwd: dir, encoding: 'utf8' })
     const vread = (rel) => (existsSync(join(dir, rel)) ? readFileSync(join(dir, rel), 'utf8') : '')
     ok(made.status === 0 && made.stdout.includes('crmrails 0.9.2') && !existsSync(join(dir, 'app', 'api', '_errors.ts')), `crmrails 0.9.2 makes an app without the error log (${(made.stdout + made.stderr).trim().slice(-200)})`)
+    // Telegram added by 0.9.2 itself: its _notify.ts knows no 'problems', its outbox keeps no message id.
+    const vtg = spawnSync('node', [join(v092src, 'bin', 'crmrails.mjs'), 'add', 'notifications', '--channels', 'telegram'], { cwd: dir, encoding: 'utf8' })
+    ok(vtg.status === 0 && !vread('app/api/_notify.ts').includes('ADMIN_KINDS') && vread('app/api/_guard.ts').includes('eq(sessions.id, sid)'), `crmrails 0.9.2 adds Telegram to it; sessions are stored as the cookie (${vtg.stderr.trim().slice(-200)})`)
     const vup = vrun('upgrade')
     const sqls = existsSync(join(dir, 'drizzle')) ? readdirSync(join(dir, 'drizzle')).filter((f) => f.endsWith('.sql')).map((f) => vread(`drizzle/${f}`)).join('\n') : ''
+    ok(
+      vup.stdout.includes('sessions are stored hashed') && vup.stdout.includes('signs in again') && vread('app/api/_guard.ts').includes('eq(sessions.id, hashToken(sid))') && vread('app/api/auth.ts').includes('values({ id: hashToken(id), userId,') && vread('app/test/harness.ts').includes('id: hashToken(sid)') &&
+        vread('app/api/_notify.ts').includes('ADMIN_KINDS') && vread('app/api/_notify.ts').includes('kinds: await kindsOf(p)') && vread('app/db/mail.ts').includes("providerId: text('provider_id')") && vread('app/api/_telegram.ts').includes('message_id') && /provider_id/.test(sqls),
+      `upgrade of the 0.9.2 app stores sessions hashed (and says people sign in again), lets admins route problems to Telegram and keeps Telegram's message id, with its migration (${vup.stdout.split('\n').filter((l) => /sessions|notifications|by hand/.test(l)).join(' | ').slice(0, 500)})`,
+    )
     ok(
       vup.status === 0 && vup.stdout.includes('the error log and the Problems page added') && ['app/api/_errors.ts', 'app/api/_clean.ts', 'app/db/errors.ts', 'app/problems.ts', 'app/api/problems.ts', 'app/ui/pages/Problems.tsx'].every((rel) => existsSync(join(dir, rel))) &&
         vread('app/db/schema.ts').includes("export * from './errors'") && vread('app/api/index.ts').includes(".use('*', errorWatch)") && vread('app/api/index.ts').includes(".route('/problems', problemRoutes)") &&

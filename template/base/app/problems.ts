@@ -26,7 +26,7 @@ function channelOf(channel: string) {
   return { name: t('E-mail'), settings: 'MAIL_PROVIDER, RESEND_API_KEY / POSTMARK_TOKEN' }
 }
 
-const ASK = () => t('Ask your developer to look at it; the details below are for them.')
+const ASK = () => t('Ask your developer to look at it.')
 
 /** { title: what happened, todo: what the owner can do }. */
 export function plainProblem(p: ProblemFacts): { title: string; todo: string } {

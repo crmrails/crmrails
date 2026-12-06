@@ -20,7 +20,8 @@ export const telegram: Channel = {
   ready: () => !!process.env.TELEGRAM_BOT_TOKEN,
   async send(row) {
     const res = await post('sendMessage', { chat_id: row.to, text: row.text.slice(0, 4096), link_preview_options: { is_disabled: true } })
-    if (res.ok) return
+    // Telegram's id of the message, kept in the outbox row (providerId) for questions to its support.
+    if (res.ok) return String(((await res.json().catch(() => null)) as { result?: { message_id?: number } } | null)?.result?.message_id ?? '')
     const answer = (await res.text()).slice(0, 200)
     // 403: the person blocked the bot; 400 "chat not found": the chat is gone. Trying again cannot help: e-mail from now on.
     if (res.status === 403 || (res.status === 400 && /chat not found/i.test(answer))) {

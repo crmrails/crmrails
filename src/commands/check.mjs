@@ -10,6 +10,7 @@ import { importConfigProblems, lineOfKey } from '../import/config.mjs'
 import { TABLE_FN, dialectOf } from '../lib/dialect.mjs'
 import { themeWarnings } from '../lib/theme.mjs'
 import { LANGUAGE_NAMES, written } from '../lib/i18n.mjs'
+import { unshippableEnv } from '../deploy/common.mjs'
 
 const MAX_ERRORS = 25
 
@@ -91,6 +92,20 @@ function secrets(root) {
     }
   }
   return errors
+}
+
+/**
+ * Settings of .env and .env.production that a server cannot read back as Bun does (ship writes each as one KEY=value line
+ * that systemd and its own loader read unchanged): a value over several lines, or one with both kinds of quotes.
+ */
+function envQuotes(root) {
+  const warnings = []
+  for (const file of ['.env', '.env.production']) {
+    for (const { key, line } of unshippableEnv(join(root, file))) {
+      warnings.push({ check: 'env', file, line, message: `${key}: a value over several lines or with both ' and " cannot be passed to a server as it is`, fix: `write ${key} on one line, with only one kind of quote in it (e.g. replace line breaks with \\n and read them back in code)` })
+    }
+  }
+  return warnings
 }
 
 /** Import configs (imports/*.json): readable, and no credentials in them; those live in .env. */
@@ -555,7 +570,7 @@ export function runCheck(root) {
     ...migrationDrift(root),
     ...dockerRules(root),
   ]
-  const warnings = [...(probe?.warnings ?? []), ...translations(root, config), ...themeWarnings(root, config)]
+  const warnings = [...(probe?.warnings ?? []), ...translations(root, config), ...themeWarnings(root, config), ...envQuotes(root)]
   if (!bun) warnings.push({ check: 'probe', message: 'bun is not installed: routes were not called, only a text check for requireUser/requireRole ran; tests did not run' })
   const result = {
     ok: errors.length === 0,
