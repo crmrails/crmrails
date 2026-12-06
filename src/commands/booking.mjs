@@ -528,22 +528,25 @@ export function helperCommon(N) {
   const { R, B, OFF } = N
   const rk = R.key
   const rS = words(R.singular)
+  const desk = `rightOf(user.role, '${B}')?.rows === 'all' ? null : []`
   const own = N.userKey
     ? `export async function ownRows(user: SessionUser): Promise<number[] | null> {
   if (user.role === 'admin') return null
   const mine = await db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.${N.userKey}, user.id))
-  return mine.length ? mine.map((r) => r.id) : null
+  if (mine.length) return mine.map((r) => r.id)
+  // No ${rS} links to this account: a role with rows: 'all' on ${B} in app/rights.ts (the front desk) works on every one, any other on none.
+  return ${desk}
 }`
     : `export async function ownRows(user: SessionUser): Promise<number[] | null> {
-  // ${pascal(words(R.table))} have no link to accounts: everyone signed in works on every one. With a user:ref:users field on ${R.table}:
-  //   if (user.role === 'admin') return null
+  // ${pascal(words(R.table))} have no link to accounts: a role with rows: 'all' on ${B} in app/rights.ts (the front desk) works on every
+  // one, any other on none. With a user:ref:users field on ${R.table}, each linked person gets their own:
   //   const mine = await db.select({ id: ${R.table}.id }).from(${R.table}).where(eq(${R.table}.userId, user.id))
-  //   return mine.length ? mine.map((r) => r.id) : null
-  return null
+  //   if (mine.length) return mine.map((r) => r.id)
+  return ${desk}
 }`
   return `
 /**
- * The ${words(R.table)} \`user\` works on: null = every one (admins, and the front desk${N.userKey ? ` — everyone whose account no ${rS} links to` : ''}).
+ * The ${words(R.table)} \`user\` works on: null = every one (admins, and the front desk: rows: 'all' on ${B} in app/rights.ts${N.userKey ? `, whose account no ${rS} links to` : ''}).
  * ${N.userKey ? `${an(rS).replace(/^a/, 'A')} whose row links to an account (${R.table}.${N.userKey}) is that person: they see and change only their own bookings.` : `Link ${words(R.table)} to accounts (a user:ref:users field) to give each one a schedule of their own.`}
  */
 ${own}
@@ -642,6 +645,7 @@ import { shownDay, t } from '../i18n'
 import type { SessionUser } from './_guard'
 import { notify } from './_notify'
 import { notFound } from './_owned'
+import { rightOf } from './_rights'
 import { appLink, hashToken, newToken } from './_signin'
 import { addDays, localDate, localTime, weekday, zonedTime } from './_zone'
 

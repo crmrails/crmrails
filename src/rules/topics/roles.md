@@ -8,6 +8,8 @@
 
 - `--can <table>:read`: GET only; `:write`: also add, change, delete. Rows: the ones the person owns; `:all`: every row.
 - `--sees <table> --by <field>`: the rows whose `<field>` (a `ref:users` field, e.g. `assignee:ref:users`) is the person. Read only, unless `--can <table>:write` too.
+- Bookings (`add booking`): `--can appointments:write:all` is the front desk (every booking); `--can appointments:write` (or `--sees appointments`) gives the bookings of the resource row linked to the person's account (a rule in `ROW_RULES`; the resource needs a `user:ref:users` field). A person of any other role whose account no resource links to works on no booking.
+- Every role opens Home and My account (password, phone code at sign-in); `/api/users/names` (ids and names of the team, for pickers) answers every signed-in person by design.
 - A table the role is not given answers 403, and its pages leave the role's navigation. A table added later: 403 until you add it.
 - An admin invites a person with the role from the Team page (`POST /api/users/invites` with `role`); they set their password from the link.
 

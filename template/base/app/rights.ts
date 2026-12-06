@@ -48,10 +48,10 @@ export const GLOBAL_UNIQUE: string[] = [
  */
 export const ADMIN_ONLY: string[] = ['changes', 'appErrors']
 
-/** Whether a staff page opens for this role: admins and managers see every page, other roles Home and the tables they may read. */
+/** Whether a staff page opens for this role: admins and managers see every page, other roles Home, My account and the tables they may read. */
 export function pageOpens(role: Role, path: string) {
   if (role === 'admin' || role === 'manager') return true
   const table = path.split('/')[1]
   const rights = (RIGHTS as Record<string, Rights | undefined>)[role]
-  return !table || !!(rights?.[table] ?? rights?.['*'])?.can.includes('read')
+  return !table || table === 'account' || !!(rights?.[table] ?? rights?.['*'])?.can.includes('read')
 }

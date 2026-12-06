@@ -181,7 +181,7 @@ export function planViews({ pages, people, roles = {}, ids = {}, only }) {
     if (role === 'admin' || role === 'manager') return true
     const table = path.split('/')[1]
     const r = roles[role] ?? {}
-    return !table || !!(r[table] ?? r['*'])
+    return !table || table === 'account' || !!(r[table] ?? r['*'])
   }
   /** The page's URL for this viewer, or what it needs that try does not have. */
   const fill = (path, viewer) => {

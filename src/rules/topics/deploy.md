@@ -28,6 +28,7 @@ the volume and a volume snapshot. Postgres apps need `DATABASE_URL=postgres://â€
 - Have one: the person runs `ssh-copy-id root@<ip>` once, then `bunx crmrails ship init root@<ip> --domain <domain>`
   (bun, a systemd service, a daily backup timer, Caddy with HTTPS). Point the domain's A record at the server.
 - Every update: `bunx crmrails ship` (`--dry-run` prints the commands only). Uploaded files live in `shared/uploads`.
+- The first admin account of a deployed app (Fly or a server) needs the setup code ship writes to `.env.production` (`SETUP_CODE`) and prints with a link (`firstAdmin`): give the person that link; whoever opens the app first without it gets 403. `bun run dev` needs no code.
 
 ## Backups off the server (every target)
 

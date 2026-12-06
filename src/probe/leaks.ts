@@ -1,7 +1,8 @@
 // Probes of check 2.1 (crmrails 0.8.1): what the rights matrix of probe.ts does not see, because the leak is not a column
 // in an answer but an effect. Run by probe.ts at the end, with its planted rows, sessions and rights kit.
 //   own rows   — each role (and manager B) owns rows of every table it may read; its own lists and records must show them;
-//   reassign   — a write that gives a row another owner (ownerId, or the column the role's rows are, assigneeId) needs reassign;
+//   reassign   — a write that gives a row another owner (ownerId, or the column the role's rows are, assigneeId) needs reassign,
+//                also a move under another person's parent row (the owner follows the link); a parent it may not see is refused;
 //   side writes — a write on a row of one's own changes no row of someone else (a price that recomputes other people's deals);
 //   existence  — a unique value or a delete answers the same whether another person's invisible row has it or nobody does;
 //   search     — a search or filter given the text of rows one may not see finds nothing more than for random text;
@@ -267,6 +268,40 @@ export async function leakProbes(x: LeakCtx) {
           if (made.some((m: Row) => m[col] === other.id)) {
             errors.push({ check: 'rights', file: f.file, line: lineOfRoute(f.text, 'POST', post.path), message: `POST ${post.shown} let ${label(actor)} add a row of ${exp} given to another person (${col}) without reassign; app/rights.ts gives it ${kit.given(actor, exp)}`, fix: reassignFix(actor, exp, col) })
           }
+        }
+      }
+    }
+    // PATCH of the role's own row moved to a row of another person's (its patient, its deal): a row that takes its owner from
+    // that link follows the new row's owner, so the move hands it over and needs reassign; a row the role may not see is refused.
+    for (const [exp, row] of mine) {
+      if (kit.may(actor, exp, 'reassign') || !kit.may(actor, exp, 'update')) continue
+      const t = schema[exp]
+      const f = routerOf(exp)
+      const patch = f ? (routeIn(f, 'PATCH', '/:id') ?? routeIn(f, 'PUT', '/:id')) : undefined
+      if (!f || !patch || flagged(f, patch.method, patch.shown)) continue
+      for (const l of x.linksOf(t)) {
+        const pexp = x.expOf(l.parent)
+        if (!pexp || l.parent === t || l.parent === users || !owned.some(([e]) => e === pexp)) continue
+        const theirs = await x.seed(l.parent, { id: undefined, ownerId: other.id, ...('createdBy' in cols(l.parent) ? { createdBy: other.id } : {}) }, { canary: false }).catch(() => null)
+        if (!theirs) continue
+        const unseen = await kit.denied(actor, pexp, theirs.id, 'id')
+        const was = (await db.select().from(t).where(orm.eq(t.id, row.id)))[0]
+        if (!was) continue
+        ran.reassign++
+        await call(patch.router, patch.method, fill(patch.path, String(row.id)), cookie, { [l.key]: theirs.id })
+        const now = (await db.select().from(t).where(orm.eq(t.id, row.id)))[0]
+        await db.update(t).set(was).where(orm.eq(t.id, row.id)).catch(() => {})
+        await db.delete(l.parent).where(orm.eq(l.parent.id, theirs.id)).catch(() => {})
+        if (!now || now[l.key] !== theirs.id) continue
+        const handed = handColumns(actor, exp).find((k) => now[k] !== was[k] && now[k] === other.id)
+        const line = lineOfRoute(f.text, patch.method, patch.path)
+        if (unseen) {
+          errors.push({ check: 'rights', file: f.file, line, message: `${patch.method} ${patch.shown} let ${label(actor)} move its own row of ${exp} to a row of ${pexp} it may not see (${l.key}); app/rights.ts gives it ${kit.given(actor, pexp)}`, fix: `look the new ${l.key} up with visibleTo(user, ${pexp}.ownerId) and answer 404 when it is not there (assertVisible from ./_owned, or the router's ownerOf function)` })
+          break
+        }
+        if (handed) {
+          errors.push({ check: 'rights', file: f.file, line, message: `${patch.method} ${patch.shown} let ${label(actor)} move its own row of ${exp} under another person's row of ${pexp} (${l.key}), which hands the row to that person (${handed}) without reassign; app/rights.ts gives it ${kit.given(actor, exp)}`, fix: `after taking the owner from the new ${pexp} row, answer 403 when handsOver(user, '${exp}', { ...data, ...owner }, before) && !can(user, '${exp}', 'reassign') (from ./_rights); if the ${roleOf(actor)} should move ${exp} between people, add 'reassign' to its line in app/rights.ts (ask the user)` })
+          break
         }
       }
     }

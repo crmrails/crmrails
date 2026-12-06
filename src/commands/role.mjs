@@ -11,12 +11,14 @@ import { hasBun } from '../lib/run.mjs'
 import { takeSnapshot } from './snapshot.mjs'
 import { generateMigration } from './db.mjs'
 import { an, findTable, lit, localeKeys } from './entity.mjs'
+import { ensureImport } from './total.mjs'
 import { addTexts, written } from '../lib/i18n.mjs'
 
 const USAGE = `usage: crmrails add role <name> [--can <table>:read|write[:all]]... [--sees <table> --by <field>]... [--title <label>]
   --can requests:write      = may read and change requests; rows: the ones the person owns
   --can clients:read:all    = may look at every client, change none
   --sees requests --by assignee = rows of requests whose assignee (a ref:users field) is the person; add --can requests:write to let them change those
+  --can appointments:write  = bookings (add booking): those of the resource linked to the person's account; :all = every booking (the front desk)
   example: crmrails add role technician --sees requests --by assignee --can requests:write --can clients:read:all`
 
 function parseArgs(argv) {
@@ -49,18 +51,42 @@ function parseArgs(argv) {
   return out
 }
 
+/** The rule of ROW_RULES (app/api/_rights.ts) for the bookings of the resource linked to the person (add booking with a user link). */
+export const bookingRule = (b) => `my${b.charAt(0).toUpperCase()}${b.slice(1)}`
+
+/** Bookings (crmrails add booking) have no owner: every booking (the front desk), or those of the resource linked to the person. */
+function bookingRows(config, b, flag) {
+  const B = config.bookings[b]
+  if (!B.userField) throw new Error(`${flag}: a role sees either every booking (--can ${b}:read:all or ${b}:write:all, the front desk) or the bookings of the ${config.entities?.[B.resource]?.singular ?? B.resource} linked to their account; ${B.resource} has no link to accounts (a user:ref:users field), so give it every booking`)
+  return bookingRule(b)
+}
+
+/** ROW_RULES line for bookingRule(b): bookings whose resource row links to the person's account. */
+function bookingRuleLine(config, b) {
+  const B = config.bookings[b]
+  const R = B.resource
+  const key = `${config.entities?.[R]?.singular ?? R.replace(/s$/, '')}Id`
+  return `${bookingRule(b)}: (user) => inArray(schema.${b}.${key}, db.select({ id: schema.${R}.id }).from(schema.${R}).where(eq(schema.${R}.${B.userField}, user.id))),`
+}
+
 /** The role's rights per table for app/rights.ts, from --can and --sees. */
 function rightsOf(opts, config) {
   const entities = { ...(config.entities ?? {}), ...Object.fromEntries([...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {})].map((b) => [b, { shared: false, fields: [], booking: true }])) }
+  const bookings = config.bookings ?? {}
   const rights = {}
   for (const c of opts.can) {
     if (!entities[c.table]) throw new Error(`--can ${c.table}: no entity ${c.table} (made by crmrails add entity); entities: ${Object.keys(entities).join(', ') || 'none yet'}`)
     if (rights[c.table]) throw new Error(`--can ${c.table} is given twice`)
-    rights[c.table] = { can: c.can, rows: c.all ? 'all' : 'own' }
+    rights[c.table] = { can: c.can, rows: c.all ? 'all' : bookings[c.table] ? bookingRows(config, c.table, `--can ${c.table}:${c.can}`) : 'own' }
   }
   for (const s of opts.sees) {
     const ent = entities[s.table]
     if (!ent) throw new Error(`--sees ${s.table}: no entity ${s.table}; entities: ${Object.keys(entities).join(', ') || 'none yet'}`)
+    if (bookings[s.table]) {
+      if (rights[s.table]?.rows === 'all') throw new Error(`--sees ${s.table} and --can ${s.table}:…:all: the role sees either every booking or those of its own ${bookings[s.table].resource}, not both`)
+      rights[s.table] = { can: rights[s.table]?.can ?? 'read', rows: bookingRows(config, s.table, `--sees ${s.table}`) }
+      continue
+    }
     if (ent.shared) throw new Error(`--sees ${s.table}: ${s.table} is shared, so everyone who may read it sees every row; --sees is for owned tables`)
     const people = (ent.fields ?? []).filter((f) => f.ref === 'users')
     if (!s.by) {
@@ -153,6 +179,16 @@ export async function addRole(argv, { root = findRoot() } = {}) {
   const out = []
   writeFileSync(authPath, authText.replace(AUTH_ROLES, `export const ROLES = [${[...known, opts.name].map((r) => `'${r}'`).join(', ')}] as const`))
   addRoleRights(root, opts.name, Object.fromEntries(Object.entries(rights).map(([t, r]) => [t, { rows: r.rows, can: r.can === 'write' ? 'WORK' : 'LOOK' }])))
+  // Bookings of the resource linked to the person: a rule in ROW_RULES that app/rights.ts names (ownRows reads the same link).
+  for (const [t, r] of Object.entries(rights)) {
+    if (!config.bookings?.[t] || r.rows !== bookingRule(t)) continue
+    const rulesPath = join(root, 'app', 'api', '_rights.ts')
+    if (!readFileSync(rulesPath, 'utf8').includes(`${r.rows}: (user)`)) {
+      insertAtMarker(root, { file: 'app/api/_rights.ts', marker: 'row-rules', line: `// ${t} whose ${config.bookings[t].resource} row links to the person's account (crmrails add role)` })
+      insertAtMarker(root, { file: 'app/api/_rights.ts', marker: 'row-rules', line: bookingRuleLine(config, t) })
+      writeFileSync(rulesPath, ensureImport(ensureImport(readFileSync(rulesPath, 'utf8'), ['eq', 'inArray'], 'drizzle-orm'), ['db'], '../db/client'))
+    }
+  }
   const unwired = []
   for (const f of tableFiles(config)) if (!addAllow(root, f) && existsSync(join(root, f.file))) unwired.push(f.file)
   const appPath = join(root, 'app', 'ui', 'App.tsx')
@@ -170,7 +206,7 @@ export async function addRole(argv, { root = findRoot() } = {}) {
   fresh2.roles = { ...(fresh2.roles ?? {}), [opts.name]: rights }
   saveConfig(root, fresh2)
 
-  const said = Object.entries(rights).map(([t, r]) => `${t} ${r.can === 'write' ? 'read+write' : 'read'}, ${r.rows === 'own' ? 'own rows' : r.rows === 'all' ? 'all rows' : `rows where ${r.rows} is them`}`)
+  const said = Object.entries(rights).map(([t, r]) => `${t} ${r.can === 'write' ? 'read+write' : 'read'}, ${r.rows === 'own' ? 'own rows' : r.rows === 'all' ? 'all rows' : config.bookings?.[t] ? `those of the ${config.bookings[t].resource} row linked to them (ROW_RULES.${r.rows})` : `rows where ${r.rows} is them`}`)
   const closed = Object.keys(config.entities ?? {}).filter((t) => !rights[t])
   out.unshift(
     `added role ${opts.name}: ${said.join('; ')}${closed.length ? `; 403 on ${closed.join(', ')}` : ''}`,

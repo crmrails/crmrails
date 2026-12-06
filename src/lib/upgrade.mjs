@@ -1110,3 +1110,137 @@ export function ensureFirstLook(root) {
   if (texts.length) out.changed.push(`${localeFile(appLang(root))} (${texts.length} texts)`)
   return out
 }
+
+// ---- generated-code fixes before 0.10 (a journey of three apps): moves under another person's row, the payments router,
+// staff of bookings with no row of their own, the first admin of a deployed app, My account for every role ----
+
+/** Texts of these fixes (Russian in template/base/app/locales/ru.ts). */
+export const GEN_FIX_TEXTS = ['Setup code', 'Shown when the app was put online (SETUP_CODE in .env.production).', 'the setup code is wrong']
+
+const DENY_HAND = "throw new HTTPException(403, { message: 'your role may not hand rows to another person' })"
+const OLD_ME = "    return c.json({ user, needsSetup: total === 0 })\n"
+const NEW_ME = "    return c.json({ user, needsSetup: total === 0, setupCode: total === 0 && !!process.env.SETUP_CODE })\n"
+const OLD_SETUP = `  // Only works while there are no users: creates the first admin.
+  .post('/setup', rateLimit({ max: 10, windowSec: 600 }), body(credentials.extend({ name: z.string().min(1) })), async (c) => {
+    const [{ total }] = await db.select({ total: count() }).from(users)
+    if (total > 0) throw new HTTPException(403, { message: 'already set up; ask an admin to add you' })
+`
+const NEW_SETUP = `  // Only works while there are no users: creates the first admin. On a server, with the setup code ship printed.
+  .post('/setup', rateLimit({ max: 10, windowSec: 600 }), body(credentials.extend({ name: z.string().min(1), setupCode: z.string().max(200).optional() })), async (c) => {
+    const [{ total }] = await db.select({ total: count() }).from(users)
+    if (total > 0) throw new HTTPException(403, { message: 'already set up; ask an admin to add you' })
+    if (!setupCodeOk(c.req.valid('json').setupCode)) throw new HTTPException(403, { message: 'the setup code is wrong' })
+`
+const APP_SETUP = [
+  ['  if (!me.data.user) return <SignIn setup={me.data.needsSetup} onDone={me.reload} />', '  if (!me.data.user) return <SignIn setup={me.data.needsSetup} setupCode={me.data.setupCode} onDone={me.reload} />'],
+  [
+    "function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {\n  const [form, setForm] = useState({ name: '', email: '', password: '', code: '' })\n",
+    "function SignIn({ setup, setupCode, onDone }: { setup: boolean; setupCode?: boolean; onDone: () => void }) {\n  // The setup code of a server comes in the link crmrails ship prints (#/?setup=…), or is typed in.\n  const [form, setForm] = useState({ name: '', email: '', password: '', code: '', setupCode: new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('setup') ?? '' })\n",
+  ],
+  [
+    "          {setup && (\n            <Field label={t('Name')}>\n",
+    "          {setup && setupCode && (\n            <Field label={t('Setup code')} help={t('Shown when the app was put online (SETUP_CODE in .env.production).')}>\n              <Input value={form.setupCode} onChange={set('setupCode')} autoComplete=\"off\" required />\n            </Field>\n          )}\n          {setup && (\n            <Field label={t('Name')}>\n",
+  ],
+]
+const OLD_PAGE_OPENS = "  return !table || !!(rights?.[table] ?? rights?.['*'])?.can.includes('read')\n"
+
+/**
+ * Generated code of earlier versions, where it is as crmrails wrote it: a PATCH that moves a row under another person's row
+ * (its owner follows the link) needs reassign; the payments router answers through allow('payments'); a person of a
+ * booking's staff whose account no resource links to works on every booking only with rows: 'all' on it; the first admin
+ * of a deployed app needs the setup code ship prints (SETUP_CODE); My account opens for every role. Returns { changed, byHand }.
+ */
+export function ensureGenFixes(root) {
+  const out = { changed: [], byHand: [] }
+  const read = (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null)
+  const save = (rel, text, what) => {
+    writeFileSync(join(root, rel), text)
+    out.changed.push(`${rel} (${what})`)
+  }
+  let config = {}
+  try {
+    config = loadConfig(root)
+  } catch {}
+
+  // A: rows that take their owner from a link (ownerOf<Parent>): a move to another person's parent hands the row over.
+  const moved = /^ {4}\/\/ Moved to another ([^\n:]*): it now belongs to that \1's owner\.\n {4}const owner = data\.(\w+) === undefined \? \{\} : \{ ownerId: await (\w+)\(user, data\.\2\) \}\n/m
+  for (const [T, e] of Object.entries(config.entities ?? {})) {
+    if (e.shared || !e.ownerFrom) continue
+    const rel = `app/api/${T}.ts`
+    const text = read(rel)
+    const m = text && moved.exec(text)
+    if (!m) continue
+    const patchAt = text.lastIndexOf(".patch('/:id'", m.index)
+    if (patchAt < 0 || !/const \[before\] = await db\.select\(\)\.from\(\w+\)\.where\(visibleRow\(user, id\)\)/.test(text.slice(patchAt, m.index)) || !text.includes("from 'hono/http-exception'")) {
+      out.byHand.push(`${rel}: in PATCH /:id, after the owner is taken from the new ${m[1]}, answer 403 when handsOver(user, '${T}', { ...data, ...owner }, before) && !can(user, '${T}', 'reassign') (from ./_rights): a move under another person's ${m[1]} hands the row to them`)
+      continue
+    }
+    const now = `    // Moved to another ${m[1]}: it now belongs to that ${m[1]}'s owner; a move that hands it to another person needs reassign.\n    const owner = data.${m[2]} === undefined ? {} : { ownerId: await ${m[3]}(user, data.${m[2]}) }\n    if (handsOver(user, '${T}', { ...data, ...owner }, before) && !can(user, '${T}', 'reassign')) ${DENY_HAND}\n`
+    save(rel, withImport(withImport(text.replace(m[0], now), 'can', './_rights'), 'handsOver', './_rights'), `a move under another person's ${m[1]} needs reassign`)
+  }
+
+  // B: the payments router of crmrails add payments, through allow('payments').
+  const pay = read('app/api/payments.ts')
+  const bare = "export const paymentRoutes = new Hono<Env>()\n  .use('*', requireUser)\n"
+  // Only on a payments.ts of 0.9.2 or later (the earlier upgrade of payments did its part, or named it by hand).
+  if (pay?.includes(bare) && pay.includes('function rowGone(') && !pay.includes("allow('payments')")) {
+    const next = pay.replace(bare, "export const paymentRoutes = new Hono<Env>()\n  // app/rights.ts: a role without payments (or with read only) gets 403 on what it may not do: charge, pay, mark paid.\n  .use('*', requireUser, allow('payments'))\n")
+    save('app/api/payments.ts', next.includes("import { rightOf } from './_rights'\n") ? next.replace("import { rightOf } from './_rights'\n", "import { allow, rightOf } from './_rights'\n") : withImport(next, 'allow', './_rights'), "allow('payments'): roles without payments rights may not charge")
+  } else if (pay?.includes('export const paymentRoutes') && !pay.includes("allow('payments')")) out.byHand.push("app/api/payments.ts: start the router with .use('*', requireUser, allow('payments')) from ./_rights, so a role without payments in app/rights.ts may not charge, pay or mark paid")
+
+  // C: ownRows of add booking: no resource linked to the person = every booking only for rows: 'all' (the front desk).
+  for (const [B, b] of Object.entries(config.bookings ?? {})) {
+    const rel = `app/api/_${B}.ts`
+    const text = read(rel)
+    if (!text || text.includes(`rightOf(user.role, '${B}')`)) continue
+    const R = b.resource
+    const desk = `rightOf(user.role, '${B}')?.rows === 'all' ? null : []`
+    const linked = b.userField && `  const mine = await db.select({ id: ${R}.id }).from(${R}).where(eq(${R}.${b.userField}, user.id))\n  return mine.length ? mine.map((r) => r.id) : null\n}`
+    const unlinked = new RegExp(`  // ([^\\n]*) have no link to accounts: everyone signed in works on every one\\. With a user:ref:users field on ${R}:\\n  //   if \\(user\\.role === 'admin'\\) return null\\n  //   const mine = ([^\\n]*)\\n  //   return mine\\.length \\? mine\\.map\\(\\(r\\) => r\\.id\\) : null\\n  return null\\n\\}`)
+    const one = (singular) => `No ${singular} links to this account: a role with rows: 'all' on ${B} in app/rights.ts (the front desk) works on every one, any other on none.`
+    let next = null
+    if (linked && text.split(linked).length === 2) {
+      const singular = config.entities?.[R]?.singular?.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase() ?? R
+      next = text.replace(linked, `  const mine = await db.select({ id: ${R}.id }).from(${R}).where(eq(${R}.${b.userField}, user.id))\n  if (mine.length) return mine.map((r) => r.id)\n  // ${one(singular)}\n  return ${desk}\n}`)
+    } else if (!b.userField && unlinked.test(text)) {
+      next = text.replace(unlinked, (_, name, mine) => `  // ${name} have no link to accounts: a role with rows: 'all' on ${B} in app/rights.ts (the front desk) works on every\n  // one, any other on none. With a user:ref:users field on ${R}, each linked person gets their own:\n  //   const mine = ${mine}\n  //   if (mine.length) return mine.map((r) => r.id)\n  return ${desk}\n}`)
+    }
+    if (!next) {
+      out.byHand.push(`${rel}: in ownRows, a person whose account no ${R} row links to works on every booking only when app/rights.ts gives their role rows: 'all' on ${B} (the front desk); answer [] for any other role (rightOf(user.role, '${B}') from ./_rights)`)
+      continue
+    }
+    next = next.replace(/null = every one \(admins, and the front desk( — everyone whose account no ([^)]*) links to)?\)\./, (_, x, who) => `null = every one (admins, and the front desk: rows: 'all' on ${B} in app/rights.ts${who ? `, whose account no ${who} links to` : ''}).`)
+    const owned = "import { notFound } from './_owned'\n"
+    next = !/^import [^\n]*\brightOf\b/m.test(next) && next.includes(owned) ? next.replace(owned, `${owned}import { rightOf } from './_rights'\n`) : withImport(next, 'rightOf', './_rights')
+    save(rel, next, `a person with no ${R} row of their own works on every booking only with rows: 'all'`)
+  }
+
+  // D: the first admin of a deployed app needs SETUP_CODE (crmrails ship writes and prints it). Server and page together.
+  const auth = read('app/api/auth.ts')
+  const app = read('app/ui/App.tsx')
+  if (auth?.includes(OLD_SETUP) && !auth.includes('setupCodeOk(')) {
+    const tpl = readFileSync(join(TEMPLATE_DIR, 'app', 'api', 'auth.ts'), 'utf8')
+    const fnAt = tpl.indexOf('/**\n * SETUP_CODE')
+    const fn = tpl.slice(fnAt, tpl.indexOf('\n}\n', fnAt) + 3)
+    const anchor = 'const password = z.string()'
+    // App.tsx may have the field already (ensureTheme writes a new app's App.tsx over an untouched earlier one).
+    if (auth.includes(OLD_ME) && auth.includes(anchor) && app && APP_SETUP.every(([a, b]) => app.includes(a) || app.includes(b))) {
+      const next = auth.replace('  // Current user, and whether the app still needs its first (admin) account.\n', '  // Current user, and whether the app still needs its first (admin) account (and its setup code).\n').replace(OLD_ME, NEW_ME).replace(OLD_SETUP, NEW_SETUP).replace(anchor, `${fn}\n${anchor}`)
+      const hono = "import { Hono } from 'hono'\n"
+      const crypto = "import { createHash, timingSafeEqual } from 'node:crypto'\n"
+      save('app/api/auth.ts', next.includes(hono) ? next.replace(hono, crypto + hono) : withImport(next, 'createHash, timingSafeEqual', 'node:crypto'), 'the first admin of a deployed app needs the setup code')
+      if (APP_SETUP.some(([a]) => app.includes(a))) save('app/ui/App.tsx', APP_SETUP.reduce((t, [a, b]) => t.replace(a, b), app), 'the setup code field of the first admin')
+    } else out.byHand.push("app/api/auth.ts and app/ui/App.tsx: while SETUP_CODE is set (crmrails ship writes it to .env.production), POST /api/auth/setup answers 403 unless the body's setupCode matches it, GET /api/auth/me says setupCode: true, and the first-admin form asks for it, as in a new app")
+  }
+
+  // F: My account (password, two-factor sign-in) opens for every role, not only admins and managers.
+  const rights = read('app/rights.ts')
+  if (rights?.includes(OLD_PAGE_OPENS)) {
+    save('app/rights.ts', rights.replace(OLD_PAGE_OPENS, "  return !table || table === 'account' || !!(rights?.[table] ?? rights?.['*'])?.can.includes('read')\n").replace('other roles Home and the tables they may read', 'other roles Home, My account and the tables they may read'), 'My account opens for every role')
+  }
+  if (out.changed.length) {
+    const texts = ensureTexts(root, GEN_FIX_TEXTS)
+    if (texts.length) out.changed.push(`${localeFile(appLang(root))} (${texts.length} texts)`)
+  }
+  return out
+}

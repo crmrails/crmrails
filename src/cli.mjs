@@ -30,7 +30,7 @@ import { addBulk, addCalendar, addComments, addTasks, addViews } from './command
 import { addView } from './commands/view.mjs'
 import { addCatalog } from './commands/catalog.mjs'
 import { theme, parseThemeArgs, THEME_OPTIONS } from './commands/theme.mjs'
-import { ensureChanges, ensureCleanLogs, ensureDates, ensureDeployFiles, ensureErrorLog, ensureFirstLook, ensureHashedSessions, ensureI18n, ensureInspector, ensureNotify, ensureNotifyKinds, ensureReviewFixes, ensureTheme } from './lib/upgrade.mjs'
+import { ensureChanges, ensureCleanLogs, ensureDates, ensureDeployFiles, ensureErrorLog, ensureFirstLook, ensureHashedSessions, ensureI18n, ensureInspector, ensureNotify, ensureNotifyKinds, ensureReviewFixes, ensureGenFixes, ensureTheme } from './lib/upgrade.mjs'
 import { SKILL_FILE, renderSkill } from './lib/packs.mjs'
 import { leakFixes } from './lib/leakfix.mjs'
 import { ensureRights, RIGHTS_RU } from './lib/rights.mjs'
@@ -379,6 +379,13 @@ function upgradeTheme() {
     rights.other = true
   }
   for (const h of review.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
+  // 0.10: generated code as crmrails wrote it: moves under another person's row, payments rights, booking staff, setup code, My account.
+  const gen = ensureGenFixes(root)
+  if (gen.changed.length) {
+    console.log(`Changed: fixes of generated code (crmrails ${VERSION}): ${gen.changed.join('; ')}`)
+    rights.other = true
+  }
+  for (const h of gen.byHand) rights.byHand.push(h), console.log(`  by hand: ${h}`)
   // 0.10: an admin routes the problems of the app to Telegram or SMS; the outbox keeps the service's id of a message.
   const kinds = ensureNotifyKinds(root)
   if (kinds.changed.length) {
