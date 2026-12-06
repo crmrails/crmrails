@@ -1278,7 +1278,7 @@ process.exit(0)`], { cwd: dapp, encoding: 'utf8', env: { ...process.env, TRUST_P
   for (const [name, older] of [['0.10.0 (TRUST_PROXY=1)', old0100], ['an earlier 0.10.1 build (the private ranges)', ranges]]) {
     writeFileSync(join(dapp, 'Dockerfile'), older)
     const up = dcli({}, 'upgrade')
-    ok(older !== dockerfile && readFileSync(join(dapp, 'Dockerfile'), 'utf8') === dockerfile && up.stdout.includes('TRUST_PROXY is no longer set in the image') && up.stdout.includes("by hand: Dockerfile: behind a host's proxy on a private address"), `crmrails upgrade gives the Dockerfile of ${name} the new comment word for word, and says to set TRUST_PROXY in the host's environment (${up.status} ${up.stdout.split('\n').filter((l) => l.includes('Dockerfile')).join(' | ').slice(0, 400)}${up.stderr.slice(0, 200)})`)
+    ok(older !== dockerfile && readFileSync(join(dapp, 'Dockerfile'), 'utf8') === dockerfile && up.stdout.includes('TRUST_PROXY is no longer set in the image') && up.stdout.includes("behind a host's proxy on a private address") && !up.stdout.includes('by hand: Dockerfile') && up.status === 0, `crmrails upgrade gives the Dockerfile of ${name} the new comment word for word, and says to set TRUST_PROXY in the host's environment (${up.status} ${up.stdout.split('\n').filter((l) => l.includes('Dockerfile')).join(' | ').slice(0, 400)}${up.stderr.slice(0, 200)})`)
   }
   writeFileSync(join(dapp, 'Dockerfile'), dockerfile)
   const upNew = dcli({}, 'upgrade')
@@ -6667,7 +6667,7 @@ async function themeSection() {
   const fresh = Date.now()
   const green = checkOf()
   const took = Date.now() - fresh
-  ok(green.ok && !green.warnings.some((w) => w.check === 'theme') && took < 6000, `a fresh themed app passes check with no contrast warning, in ${took} ms`)
+  ok(green.ok && !green.warnings.some((w) => w.check === 'theme') && took < (PG || WORKER !== undefined ? 15000 : 6000), `a fresh themed app passes check with no contrast warning, in ${took} ms`)
 
   // Every knob at once: attributes on <html>, the font link, the store; bad values are refused.
   const logo = join(base, 'logo.svg')

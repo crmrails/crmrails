@@ -1268,11 +1268,11 @@ export function ensureGenFixes(root) {
     const envLine = /^(ENV NODE_ENV=production PORT=3000 DATA_DIR=\/data (?:DATABASE_PATH=\/data\/data\.db|DATABASE_URL=pglite:\/data\/data\.pglite) UPLOADS_DIR=\/data\/uploads BACKUP_DIR=\/data\/backups) TRUST_PROXY=1\n/m
     const none = "# No TRUST_PROXY: under docker run -p every request comes through Docker's gateway, so forwarding headers are not trusted;\n# on Fly the app reads Fly-Client-IP. Behind a proxy of your own, set TRUST_PROXY to its address (crmrails help deploy).\n"
     const ranges = "# Hosts like Render, Railway and Coolify pass every visitor through their proxy on a private address: X-Forwarded-For\n# from those addresses names the visitor (rate limits count each one). On Fly the app reads Fly-Client-IP. A container\n# exposed straight on a public port (docker run -p, no proxy) gets -e TRUST_PROXY= (empty): crmrails help deploy.\nENV TRUST_PROXY=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7\n"
-    const what = 'TRUST_PROXY is no longer set in the image: forwarding headers are trusted only where the host sets it'
+    const what = "TRUST_PROXY is no longer set in the image: forwarding headers are trusted only where the host sets it; behind a host's proxy on a private address (Render, Railway, Coolify, a Kubernetes ingress) set TRUST_PROXY to that proxy's range in the host's environment settings, or every visitor shares one rate limit (crmrails help deploy)"
     const next = from < 0 ? null : envLine.test(dockerfile) ? dockerfile.replace(envLine, (_, env) => `${env}\n${block}`) : dockerfile.split(ranges).length === 2 ? dockerfile.replace(ranges, block) : dockerfile.split(none).length === 2 ? dockerfile.replace(none, block) : null
     if (next) {
+      // A note, not a step by hand: most apps need nothing, and a step by hand makes upgrade exit 1.
       save('Dockerfile', next, what)
-      out.byHand.push("Dockerfile: behind a host's proxy on a private address (Render, Railway, Coolify, a Kubernetes ingress) set TRUST_PROXY to that proxy's range in the host's environment settings (10.0.0.0/8, say), or every visitor shares one rate limit (crmrails help deploy)")
     }
   }
 
