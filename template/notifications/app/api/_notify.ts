@@ -29,6 +29,15 @@ export const KINDS = () => [
   { key: 'booking', label: t('Bookings') },
   { key: 'assignment', label: t('Assigned to me') },
 ]
+/** Kinds only admins get, so only admins choose a channel for them: problems in the app (app/api/_errors.ts). */
+export const ADMIN_KINDS = () => [{ key: 'problems', label: t('Problems in the app') }]
+
+/** The kinds this person picks a channel for: KINDS, and ADMIN_KINDS for a staff admin. */
+async function kindsOf(p: Omit<Person, 'email'>) {
+  if (p.person !== 'user') return KINDS()
+  const [row] = await db.select({ role: users.role }).from(users).where(eq(users.id, p.personId))
+  return row?.role === 'admin' ? [...KINDS(), ...ADMIN_KINDS()] : KINDS()
+}
 
 /** Outside accounts (crmrails add accounts) by kind: how to find one by id or e-mail. */
 const ACCOUNTS: Record<string, (by: { id?: number; email?: string }) => Promise<{ id: number; email: string } | undefined>> = {
@@ -122,7 +131,7 @@ export async function settingsOf(p: Person) {
   const c = await contactOf(p)
   return {
     email: p.email,
-    kinds: KINDS(),
+    kinds: await kindsOf(p),
     channels: Object.keys(CHANNELS) as NotifyChannel[],
     choices: c?.choices ?? {},
     telegram: { connected: !!c?.telegramChatId },
@@ -134,7 +143,7 @@ export async function settingsOf(p: Person) {
 /** A channel per kind; Telegram only once connected, SMS only from a verified number that did not reply STOP. */
 export async function saveChoices(p: Person, choices: Record<string, NotifyChannel>) {
   const c = await contactOf(p)
-  const kinds = new Set(KINDS().map((k) => k.key))
+  const kinds = new Set((await kindsOf(p)).map((k) => k.key))
   for (const [kind, channel] of Object.entries(choices)) {
     if (!kinds.has(kind)) throw new HTTPException(400, { message: `no such kind: ${kind}` })
     if (!CHANNELS[channel]) throw new HTTPException(400, { message: `this app does not send by ${channel}` })

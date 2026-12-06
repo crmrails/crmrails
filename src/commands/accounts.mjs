@@ -335,7 +335,7 @@ export async function accountFromSession(sid: string | undefined): Promise<Accou
     .select({ id: ${k}Accounts.id, ${R}: ${k}Accounts.${R}, email: ${k}Accounts.email, name: ${k}Accounts.name })
     .from(${k}Sessions)
     .innerJoin(${k}Accounts, eq(${k}Accounts.id, ${k}Sessions.accountId))
-    .where(and(eq(${k}Sessions.id, sid), gt(${k}Sessions.expiresAt, new Date())))
+    .where(and(eq(${k}Sessions.id, hashToken(sid)), gt(${k}Sessions.expiresAt, new Date())))
   return row ?? null
 }
 
@@ -353,9 +353,10 @@ export function mine(account: Account, column: SQLiteColumn) {
   return eq(column, account.${R})
 }
 
+/** A new session; the cookie gets the id, the table only its hash (a copy of the database signs nobody in). */
 export async function startSession(accountId: number) {
   const id = crypto.randomUUID() + crypto.randomUUID()
-  await db.insert(${k}Sessions).values({ id, accountId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400_000) })
+  await db.insert(${k}Sessions).values({ id: hashToken(id), accountId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400_000) })
   return id
 }
 
@@ -463,7 +464,7 @@ function authFile(a) {
   body.push(`  })`)
   body.push(`  .post('/logout', rateLimit({ max: 30, windowSec: 60 }), async (c) => {`)
   body.push(`    const sid = getCookie(c, COOKIE)`)
-  body.push(`    if (sid) await db.delete(${k}Sessions).where(eq(${k}Sessions.id, sid))`)
+  body.push(`    if (sid) await db.delete(${k}Sessions).where(eq(${k}Sessions.id, hashToken(sid)))`)
   body.push(`    deleteCookie(c, COOKIE, { path: '/' })`)
   body.push(`    return c.json({ ok: true })`)
   body.push(`  })`)
@@ -1121,7 +1122,7 @@ function testFile(a) {
   T.push(`async function ${k}(${R}: number) {`)
   T.push(`  const [account] = await db.insert(${k}Accounts).values({ ${R}, email: \`${k}-\${crypto.randomUUID()}@example.test\`, name: 'Test ${words(k)}', passwordHash: 'x' }).returning()`)
   T.push(`  const sid = crypto.randomUUID()`)
-  T.push(`  await db.insert(${k}Sessions).values({ id: sid, accountId: account.id, expiresAt: new Date(Date.now() + 86400_000) })`)
+  T.push(`  await db.insert(${k}Sessions).values({ id: hashToken(sid), accountId: account.id, expiresAt: new Date(Date.now() + 86400_000) })`)
   T.push(`  return { account, request: (method: string, path: string, json?: unknown) => send(\`\${COOKIE}=\${sid}\`, method, path, json) }`)
   T.push(`}`)
   T.push('')
@@ -1252,7 +1253,7 @@ function testFile(a) {
   const tables = [...new Set([rec.plural, ...(S ? [S.plural] : []), ...(F ? [F.e.plural] : []), ...(S?.create ? S.input.filter((f) => f.type === 'ref' && f.required).map((f) => f.ref) : []), `${k}Accounts`, `${k}Sessions`, 'mailOutbox'])]
   H.push(`import { ${tables.join(', ')} } from '../db/schema'`)
   H.push(`import { api } from '../api'`)
-  H.push(`import { COOKIE } from '../api/_${k}'`)
+  H.push(`import { COOKIE, hashToken } from '../api/_${k}'`)
   H.push(`import { as, seed } from './harness'`)
   return H.join('\n') + '\n\n' + awaitHelpers(code, ['as', 'seed', 'newOrg', k]) + '\n'
 }

@@ -205,7 +205,7 @@ function signedIn(fly) {
 
 /** Staged secrets from .env.production: they reach the machine with the next deploy; values go on stdin only. */
 function stageSecrets(root, fly, app) {
-  const env = productionEnv(root)
+  const env = productionEnv(root, { fly: true })
   if (!env || !env.count) return 'no .env.production here: no secrets on Fly; put API keys in .env.production and ship again'
   const r = fly.run(['secrets', 'import', '--app', app, '--stage'], { input: env.text, timeout: 120_000 })
   if (r.status !== 0) throw new Error(`fly secrets import failed: ${tail(r)}`)
@@ -445,7 +445,7 @@ export function restoreFly(root, o, t, name) {
   if (problem) return print({ ok: false, step: 'sign-in', error: problem }) ?? 1
   const cur = fly.dry ? 'current' : machineHealth(fly, t.app)?.health?.release
   if (!cur) return print({ ok: false, error: 'the app on Fly does not answer; fly status and fly logs show why' }) ?? 1
-  const r = redeploy(fly, t, cur, [`CRMRAILS_RESTORE=${name}@${releaseId()}`])
+  const r = redeploy(fly, t, cur, [`CRMRAILS_RESTORE=${name}@${releaseId()}${o.force ? '@force' : ''}`])
   if (fly.dry) return print({ ok: true, note: 'dry run: nothing changed' }) ?? 0
   const h = r.error ? { ok: false, error: r.error } : verify(r.machine, cur)
   const restored = r.machine?.restored?.[1] ?? ''

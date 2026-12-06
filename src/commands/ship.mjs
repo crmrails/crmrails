@@ -27,11 +27,12 @@ const USAGE = `usage:
   crmrails ship [--name prod] [--dry-run]
   crmrails ship rollback [--data] [--name prod]
   crmrails ship backup [--pull] [--name prod]
-  crmrails ship restore <backup name> [--name prod]
+  crmrails ship restore <backup name> [--force] [--name prod]
+                                     (--force: also a backup made by another version of the app)
   crmrails ship status [--name prod]`
 
 function parseArgs(argv) {
-  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, domain: null, port: null, withPostgres: false, provider: null, region: null, size: null, app: null, org: null, memory: null }
+  const out = { sub: null, args: [], name: 'prod', dry: false, data: false, pull: false, force: false, domain: null, port: null, withPostgres: false, provider: null, region: null, size: null, app: null, org: null, memory: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const value = () => {
@@ -45,6 +46,7 @@ function parseArgs(argv) {
     else if (a === '--dry-run') out.dry = true
     else if (a === '--data') out.data = true
     else if (a === '--pull') out.pull = true
+    else if (a === '--force') out.force = true
     else if (a === '--with-postgres') out.withPostgres = true
     else if (a === '--provider') out.provider = value()
     else if (a === '--region') out.region = value()
@@ -59,6 +61,7 @@ function parseArgs(argv) {
   if (!/^[a-z][a-z0-9-]*$/.test(out.name)) throw new Error('--name: lowercase letters, digits and -, e.g. --name staging')
   if (out.memory !== null && !FLY_MEMORY.includes(out.memory)) throw new Error(`--memory: one of ${FLY_MEMORY.join(', ')} (the Fly machine's memory; default 512mb)`)
   if (out.memory !== null && out.sub !== 'fly') throw new Error(`--memory is for crmrails ship fly\n${USAGE}`)
+  if (out.force && out.sub !== 'restore') throw new Error(`--force is for crmrails ship restore\n${USAGE}`)
   if (out.port !== null && !(Number.isInteger(out.port) && out.port > 0 && out.port < 65536)) throw new Error('--port must be a port number, e.g. --port 3000')
   return out
 }
@@ -336,11 +339,11 @@ async function backup(root, o) {
 /** Put a backup back; the service is stopped meanwhile, then checked like after a deploy. */
 async function restore(root, o) {
   const name = o.args[0]
-  if (!name || o.args.length > 1 || !/^[\w.-]+$/.test(name)) throw new Error(`give one backup name, e.g. crmrails ship restore db-2026-01-31.db (ship status lists the newest)\n${USAGE}`)
+  if (!name || o.args.length > 1 || !/^[\w.-]+$/.test(name)) throw new Error(`give one backup name, e.g. crmrails ship restore db-2026-01-31T1430Z.db (ship status lists the newest)\n${USAGE}`)
   if (isFly(root, o.name)) return restoreFly(root, o, flyTarget(root, o.name), name)
   const t = targetOf(root, o.name)
   const tr = makeTransport(t, { dry: o.dry })
-  const r = exec(tr, plan.restoreScript(t, name), 'restore')
+  const r = exec(tr, plan.restoreScript(t, name, { force: o.force }), 'restore')
   if (!r.ok) {
     // The app was stopped for the restore and started again: say whether it answers.
     const up = r.release && !o.dry ? verifyHealth(exec(tr, plan.healthScript(t, r.release), 'health'), r.release) : null
@@ -354,6 +357,21 @@ async function restore(root, o) {
   const h = verifyHealth(exec(tr, plan.healthScript(t, r.release), 'health'), r.release)
   print({ ok: h.ok, release: r.release, restored: r.restored, ...(h.ok ? {} : { error: `restored, but the app does not answer: ${h.error}` }) })
   return h.ok ? 0 : 1
+}
+
+/** The bucket's backups for ship status (BACKUP_S3_*): how many, and the newest ten with size and time, newest first. */
+function bucketSummary(r) {
+  if (r.bucketfail !== undefined) return { error: `the bucket could not be listed: ${r.bucketfail}` }
+  if (r.bucket === undefined) return null
+  let list = null
+  try {
+    list = JSON.parse(r.bucket)
+  } catch {}
+  // A release made before 0.10 lists names only.
+  const files = list?.bucketFiles ?? list?.bucket?.map((name) => ({ name, size: null, modified: null }))
+  if (!files) return null
+  const newest = [...files].sort((a, b) => (a.modified && b.modified ? (a.modified < b.modified ? 1 : -1) : a.name < b.name ? 1 : -1)).slice(0, 10)
+  return { files: files.length, newest }
 }
 
 async function status(root, o) {
@@ -370,7 +388,8 @@ async function status(root, o) {
     health = JSON.parse(r.health || 'null')
   } catch {}
   const problems = r.problems === undefined ? null : problemSummary(errorsReport(r.problems), o.name)
-  print({ ok: true, target: o.name, host: tr.describe, current: r.current || null, previous: r.previous || null, running: r.running === 'yes', health, backups: r.backup ?? [], ...(problems ? { problems } : {}) })
+  const bucket = bucketSummary(r)
+  print({ ok: true, target: o.name, host: tr.describe, current: r.current || null, previous: r.previous || null, running: r.running === 'yes', health, backups: r.backup ?? [], ...(bucket ? { bucket } : {}), ...(problems ? { problems } : {}) })
   return 0
 }
 

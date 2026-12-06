@@ -9,8 +9,8 @@
 //   shared/live-since   "<id> <time>": when the current release went live (a deploy or a rollback), for ship status
 //   shared/data.db      the database (SQLite); shared/uploads/ the uploaded files; shared/app.log (local: targets)
 //   shared/database.env DATABASE_URL of a Postgres made on the server by ship init --with-postgres (Postgres apps)
-//   backups/            pre-<id>.db before each deploy, db-<day>.db and uploads-<day>.tgz daily (Postgres apps: pg_dump
-//                       files, pre-<id>.dump and db-<day>.dump); with BACKUP_S3_BUCKET in shared/.env each is also copied to
+//   backups/            pre-<id>.db before each deploy, db-<time>.db and uploads-<time>.tgz daily (Postgres apps: pg_dump
+//                       files, pre-<id>.dump and db-<time>.dump); with BACKUP_S3_BUCKET in shared/.env each is also copied to
 //                       that bucket by the release's deploy/backup.ts (deploy/s3.ts)
 //   etc/                the systemd units and the Caddyfile, as written (installed only on a real server)
 //   bin/svc             local: targets only — start/stop/restart/status instead of systemctl
@@ -23,6 +23,13 @@ export const KEEP_RELEASES = 5
 export const UPLOAD_EXCLUDES = ['node_modules', 'data.db*', 'data.pglite', '.env*', '.crmrails', 'uploads', 'backups', '.git']
 /** Settings ship controls; kept out of shared/.env so a copied .env.example cannot point the server at another database. */
 export const RESERVED_ENV = ['NODE_ENV', 'PORT', 'DATABASE_PATH', 'UPLOADS_DIR', 'TRUST_PROXY', 'CRMRAILS_RELEASE', 'DATA_DIR', 'BACKUP_DIR', 'CRMRAILS_RESTORE']
+
+/**
+ * A dotenv file into the environment, line by line, as Bun and dotenv read it (never evaluated by sh): blank lines and
+ * # comments skipped, an `export ` prefix dropped, a value in '…' or "…" taken without its quotes, an unquoted value cut
+ * at ` #` and trimmed. shared/.env is written by ship in this form already (productionEnv in common.mjs).
+ */
+const LOADENV = `loadenv() { [ -f "$1" ] || return 0; while IFS= read -r line || [ -n "$line" ]; do line=\${line%"$CR"}; line=\${line#"\${line%%[![:space:]]*}"}; case "$line" in ''|'#'*) continue ;; 'export '*) line=\${line#export}; line=\${line#"\${line%%[![:space:]]*}"} ;; esac; case "$line" in *=*) ;; *) continue ;; esac; k=\${line%%=*}; k=\${k%"\${k##*[![:space:]]}"}; v=\${line#*=}; v=\${v#"\${v%%[![:space:]]*}"}; case "$v" in \\"*) v=\${v#?}; v=\${v%%\\"*} ;; \\'*) v=\${v#?}; v=\${v%%\\'*} ;; *) v=\${v%%[[:space:]]#*}; v=\${v%"\${v##*[![:space:]]}"} ;; esac; export "$k=$v"; done < "$1"; }`
 
 /** Variables and helpers every script starts with. */
 function preamble(t) {
@@ -42,15 +49,17 @@ function preamble(t) {
     'svc_alive() { if [ "$MODE" = local ]; then "$DIR/bin/svc" status >/dev/null 2>&1; else systemctl is-active --quiet "$UNIT"; fi; }',
     'release_of() { r=$(readlink "$DIR/current" 2>/dev/null || true); echo "${r##*/}"; }',
     'log_tail() { if [ "$MODE" = local ]; then tail -n 30 "$DIR/shared/app.log" 2>/dev/null; else journalctl -u "$UNIT" -n 30 --no-pager 2>/dev/null; fi; }',
-    // A consistent copy of the live database (also while the app writes to it): VACUUM INTO, source read-only.
-    `db_copy() { "$BUN" -e 'import { Database } from "bun:sqlite"; const [src, dest] = process.argv.slice(-2); const d = new Database(src, { readonly: true }); d.run("VACUUM INTO ?", [dest]); d.close()' "$1" "$2"; }`,
+    // A consistent copy of the live database (also while the app writes to it): VACUUM INTO, source read-only; mode 600.
+    `db_copy() { (umask 077; "$BUN" -e 'import { Database } from "bun:sqlite"; const [src, dest] = process.argv.slice(-2); const d = new Database(src, { readonly: true }); d.run("VACUUM INTO ?", [dest]); d.close()' "$1" "$2"); }`,
     'BUN=$(command -v bun || true)',
-    // A dotenv file into the environment, line by line (no sh evaluation of the values).
-    `loadenv() { [ -f "$1" ] || return 0; while IFS= read -r line || [ -n "$line" ]; do case "$line" in ''|'#'*) continue ;; esac; k=\${line%%=*}; v=\${line#*=}; v=\${v#\\"}; v=\${v%\\"}; export "$k=$v"; done < "$1"; }`,
+    // A dotenv file into the environment (LOADENV above: quotes, export and comments as Bun reads them).
+    `CR=$(printf '\\r')`,
+    LOADENV,
     // The app's settings for deploy/*.ts: secrets (the bucket), the database, the folders.
     `app_env() { loadenv "$DIR/shared/.env"; loadenv "$DIR/shared/database.env"; ${t.db === 'postgres' ? '' : 'export DATABASE_PATH="$DIR/shared/data.db"; '}export UPLOADS_DIR="$DIR/shared/uploads" BACKUP_DIR="$DIR/backups" KEEP=${q(t.keep)}; }`,
-    // The message of a failed bun script (its "error: …" line), else its last line.
-    `last_error() { e=$(printf '%s\\n' "$1" | grep -E '^(error|Error): ' | tail -n 1); if [ -n "$e" ]; then echo "\${e#*: }"; else printf '%s\\n' "$1" | grep -v '^[[:space:]]*$' | tail -n 1; fi; }`,
+    // The message of a failed bun script: its last "error: …" or "<Name>Error: …" line (TypeError, SyntaxError…), else its
+    // last line that is not Bun's version banner.
+    `last_error() { e=$(printf '%s\\n' "$1" | grep -E '^([A-Za-z]*Error|error)( \\[[A-Za-z_]+\\])?: ' | tail -n 1); if [ -n "$e" ]; then case "$e" in error:*|Error:*) echo "\${e#*: }" ;; *) echo "$e" ;; esac; else printf '%s\\n' "$1" | grep -v '^[[:space:]]*$' | grep -v '^Bun v[0-9]' | tail -n 1; fi; }`,
     // Copy a backup to the bucket with the given release's deploy/backup.ts, when a bucket is set up there.
     `offsite() { grep -q '^BACKUP_S3_BUCKET=.' "$DIR/shared/.env" 2>/dev/null || return 0; [ -f "$2/deploy/s3.ts" ] || { echo "@@offsite@@not copied: this release has no deploy/s3.ts"; return 0; }; o=$( (app_env; "$BUN" "$2/deploy/backup.ts" --upload "$1") 2>&1) && echo "@@offsite@@$(echo "$o" | tail -n 1 | sed 's/^offsite: //')" || echo "@@offsitefail@@$(last_error "$o")"; }`,
     ...(t.db === 'postgres' ? postgresHelpers() : []),
@@ -68,7 +77,7 @@ function postgresHelpers() {
     // the first DATABASE_URL line, quotes taken off (\042 and \047 are " and ')
     `db_url() { sed -n 's/^DATABASE_URL=//p' "$DIR/shared/database.env" "$DIR/shared/.env" 2>/dev/null | head -n 1 | tr -d '\\042\\047'; }`,
     'need_pg() { command -v pg_dump >/dev/null 2>&1 && command -v pg_restore >/dev/null 2>&1 && command -v psql >/dev/null 2>&1 || fail "pg_dump, pg_restore and psql are needed on the target (Debian/Ubuntu: crmrails ship init installs postgresql-client)"; [ -n "$(db_url)" ] || fail "DATABASE_URL is not set on the target: put DATABASE_URL=postgres://... in .env.production (or run ship init --with-postgres)"; }',
-    'pg_save() { pg_dump --format=custom --no-owner --no-privileges --file "$2" "$1"; }',
+    'pg_save() { (umask 077; pg_dump --format=custom --no-owner --no-privileges --file "$2" "$1"); }',
     `pg_put() {
   psql "$1" -v ON_ERROR_STOP=1 -q >/dev/null <<'CRMRAILS_SQL' || return 1
 DROP SCHEMA IF EXISTS drizzle CASCADE;
@@ -136,14 +145,8 @@ BUN=@BUN@
 PID="$DIR/shared/app.pid"
 LOG="$DIR/shared/app.log"
 running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
-loadenv() {
-  [ -f "$1" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ''|'#'*) continue ;; esac
-    k=\${line%%=*}; v=\${line#*=}; v=\${v#\\"}; v=\${v%\\"}
-    export "$k=$v"
-  done < "$1"
-}
+CR=$(printf '\\r')
+${LOADENV}
 start() {
   running && return 0
   cd "$DIR/current" || exit 1
@@ -435,13 +438,13 @@ echo "@@ok@@"
  * Put a backup back (deploy/restore.ts of the live release): it is fetched from the bucket unless it is in backups/; the
  * service is stopped while the database or the uploads are replaced (the replaced copy is kept in backups/), then started.
  */
-export function restoreScript(t, name) {
+export function restoreScript(t, name, { force = false } = {}) {
   return `${preamble(t)}
 [ -f "$DIR/current/deploy/restore.ts" ] || fail "the live release has no deploy/restore.ts: ship once, then restore"
 echo "@@release@@$(release_of)"
 ${t.db === 'postgres' ? 'need_pg\n' : ''}cd "$DIR" || fail "no $DIR"
 svc stop
-out=$( (app_env; ${t.db === 'postgres' ? 'export DATABASE_URL="$(db_url)"; ' : ''}"$BUN" "$DIR/current/deploy/restore.ts" ${q(name)}) 2>&1)
+out=$( (app_env; ${t.db === 'postgres' ? 'export DATABASE_URL="$(db_url)"; ' : ''}"$BUN" "$DIR/current/deploy/restore.ts" ${q(name)}${force ? ' --force' : ''}) 2>&1)
 code=$?
 svc start || fail "the app did not start again after the restore"
 [ $code -eq 0 ] || fail "$(last_error "$out")"
@@ -450,7 +453,10 @@ echo "@@ok@@"
 `
 }
 
-/** Current and previous release, health, newest backups, the problems recorded since the current release went live. */
+/**
+ * Current and previous release, health, newest backups (on the target's disk; with BACKUP_S3_BUCKET in shared/.env also
+ * the bucket's, from deploy/restore.ts --list of the live release), the problems recorded since the current release went live.
+ */
 export function statusScript(t) {
   return `${preamble(t)}
 cur=$(release_of)
@@ -459,6 +465,11 @@ echo "@@previous@@$(ls -1 "$DIR/releases" 2>/dev/null | sort | awk -v c="$cur" '
 echo "@@running@@$(svc_alive && echo yes || echo no)"
 echo "@@health@@$(curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/health" 2>/dev/null || true)"
 ls -1t "$DIR/backups" 2>/dev/null | head -n 5 | while IFS= read -r f; do echo "@@backup@@$f"; done
+if grep -q '^BACKUP_S3_BUCKET=.' "$DIR/shared/.env" 2>/dev/null && [ -f "$DIR/current/deploy/restore.ts" ]; then
+  o=$( (app_env; ${t.db === 'postgres' ? 'export DATABASE_URL="$(db_url)"; ' : ''}cd "$DIR" && "$BUN" "$DIR/current/deploy/restore.ts" --list) 2>&1)
+  json=$(printf '%s\n' "$o" | grep '^{' | tail -n 1)
+  if [ -n "$json" ]; then printf '@@bucket@@%s\n' "$json"; else echo "@@bucketfail@@$(last_error "$o")"; fi
+fi
 # since the current release went live: the time it was switched to (a rollback too), else its own id
 since="$cur"
 live=$(cat "$DIR/shared/live-since" 2>/dev/null || true)

@@ -1216,7 +1216,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { ${['mailOutbox', C, E, ...(tableTeacher ? [T.table] : []), ...(acc ? [`${acc.k}Accounts`, `${acc.k}Sessions`, acc.record] : [])].join(', ')} } from '../db/schema'
 import { addDays, localDate, zonedTime } from '../api/_zone'
-${acc ? `import { api } from '../api'\nimport { COOKIE } from '../api/_${acc.k}'\n` : ''}import { anon, as${tableTeacher || acc ? ', seed' : ''} } from './harness'
+${acc ? `import { api } from '../api'\nimport { COOKIE, hashToken } from '../api/_${acc.k}'\n` : ''}import { anon, as${tableTeacher || acc ? ', seed' : ''} } from './harness'
 
 const later = (days: number) => addDays(localDate(new Date()), days)
 // A moment on the local day later(days) (APP_TZ), so the class is on that day whatever the time of the test run.
@@ -1420,7 +1420,7 @@ test('public: a bot that fills the hidden field gets ok and takes nothing; one a
     const record = seed(${acc.record})
     const [row] = await db.insert(${acc.k}Accounts).values({ ${acc.recordKey}: record.id, email: \`${acc.k}-\${n}-\${crypto.randomUUID().slice(0, 6)}@example.test\`, name: \`Account \${n}\`, passwordHash: 'x' }).returning()
     const sid = crypto.randomUUID()
-    await db.insert(${acc.k}Sessions).values({ id: sid, accountId: row.id, expiresAt: new Date(Date.now() + 86400_000) })
+    await db.insert(${acc.k}Sessions).values({ id: hashToken(sid), accountId: row.id, expiresAt: new Date(Date.now() + 86400_000) })
     const send = async (method: string, path: string, json?: unknown) => {
       const res = await api.request(\`/api/${N.accFile}\${path}\`, { method, headers: { 'content-type': 'application/json', cookie: \`\${COOKIE}=\${sid}\` }, body: json === undefined ? undefined : JSON.stringify(json) }, { ip: \`account-\${n}\` })
       return { status: res.status, body: await res.json() }

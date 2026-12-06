@@ -1,7 +1,8 @@
 // How the app starts in a container (the Dockerfile's CMD): a restore that ship asked for, the daily backup, the app.
-//   CRMRAILS_RESTORE=<backup>@<time>   put that backup back before the app opens the database, once per value (Fly:
-//                                      ship rollback --data and ship restore deploy with it); the result is kept in
-//                                      $BACKUP_DIR/.restored, which deploy/health.ts reports
+//   CRMRAILS_RESTORE=<backup>@<time>[@force]   put that backup back before the app opens the database, once per value
+//                                      (Fly: ship rollback --data and ship restore deploy with it; @force: also one made by
+//                                      another version of the app); the result is kept in $BACKUP_DIR/.restored, which
+//                                      deploy/health.ts reports
 //   DAILY_BACKUP=off                   no daily deploy/backup.ts in here (when the host backs the volume up by itself)
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,7 +16,8 @@ const marker = join(dir, '.restored')
 if (asked && !(existsSync(marker) && readFileSync(marker, 'utf8').split('\n')[0] === asked)) {
   let result: string
   try {
-    result = await restore(asked.split('@')[0])
+    const [name, , flag] = asked.split('@')
+    result = await restore(name, { force: flag === 'force' })
   } catch (e) {
     // The app still starts on the data it has; ship reads this line and tells the person.
     result = `error: ${(e as Error).message}`

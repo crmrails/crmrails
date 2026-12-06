@@ -23,6 +23,8 @@ const fields = {
   nextAt: mailOutbox.nextAt,
   createdAt: mailOutbox.createdAt,
   sentAt: mailOutbox.sentAt,
+  // the service's id of a sent message (Telegram's message_id), for its support
+  providerId: mailOutbox.providerId,
 }
 
 export const outboxRoutes = new Hono<Env>()

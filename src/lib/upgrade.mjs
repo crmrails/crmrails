@@ -1,6 +1,6 @@
 // Pieces of template/base that generators need, added to apps created before the pieces existed.
 // Each function adds only what is missing and returns the paths it changed (for the generator's summary).
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { insertAtMarker } from './packs.mjs'
 import { listFiles, loadConfig, saveConfig } from './project.mjs'
@@ -234,9 +234,25 @@ export function ensureDeployFiles(root) {
   else {
     const text = readFileSync(backup, 'utf8')
     const legacy = ['backup.sqlite.ts', 'backup.postgres.ts'].map((f) => readFileSync(join(FRAMEWORK_ROOT, 'src', 'deploy', 'legacy', f), 'utf8'))
+    // 0.6-0.9: one name a day (a second backup that day replaced the first) and files readable by anyone on the server.
+    const before010 = ['backup.sqlite.0.6.ts', 'backup.postgres.0.6.ts'].map((f) => readFileSync(join(FRAMEWORK_ROOT, 'src', 'deploy', 'legacy', f), 'utf8'))
     if (legacy.includes(text)) {
       copyFileSync(now, backup)
       changed.push('deploy/backup.ts (untouched, so with copies to an S3 bucket)')
+    } else if (before010.includes(text)) {
+      copyFileSync(now, backup)
+      changed.push('deploy/backup.ts (untouched: the time in each name, files readable by their owner only)')
+    }
+  }
+  // 0.10: restore refuses a backup of another version of the app (--force), lists the bucket's sizes and times.
+  for (const [rel, old, why] of [
+    ['deploy/restore.ts', 'restore.0.6.ts', 'refuses a backup of another version of the app'],
+    ['deploy/start.ts', 'start.0.6.ts', 'passes --force of ship restore'],
+  ]) {
+    const path = join(root, rel)
+    if (existsSync(path) && readFileSync(path, 'utf8') === readFileSync(join(FRAMEWORK_ROOT, 'src', 'deploy', 'legacy', old), 'utf8')) {
+      copyFileSync(join(TEMPLATE_DIR, rel), path)
+      changed.push(`${rel} (untouched: ${why})`)
     }
   }
   return changed
@@ -411,7 +427,7 @@ export function ensureChanges(root) {
 
 // ---- the error log (crmrails 0.10): the table errors, app/api/_errors.ts, the Problems page ----
 /** The texts of the error log (0.10): the Problems page and the messages to the owner, for an app not in English. */
-export const PROBLEMS_TEXTS = ['Problems', 'What went wrong in the app and what to do about it.', 'Show', 'Not fixed', 'Fixed', 'No problems', 'When something fails, it shows here in plain words.', 'Slow', 'Mark as fixed', 'Last time', 'How many times', 'Who it happened to', 'People: {n}', 'Details for the developer', 'visitor', 'account', 'the app itself', 'E-mail', 'Telegram', 'SMS', 'Ask your developer to look at it; the details below are for them.', 'Opening “{area}” failed with an error', 'Saving in “{area}” failed with an error', 'Saving changes in “{area}” failed with an error', 'Deleting in “{area}” failed with an error', 'People saw an error message there. {ask}', 'The scheduled job “{name}” failed', 'It runs again at its next time. {ask}', 'The reminders “{name}” could not be sent', 'People may not get these reminders. {ask}', 'Reminders by {channel}', 'Messages by {channel}', '{what} could not be sent: {why}', 'the service rejects the key', 'the service refused them', 'the service says too many were sent', 'the service had a failure', 'the service is not set up', 'the service could not be reached', 'Ask your developer to check the settings {settings}.', 'A payment confirmation from {provider} was refused: the signature does not match', 'Nothing is broken if it is rare: anyone can send such a request. If it repeats, the app tells you.', 'Payment confirmations from {provider} are refused: the signature does not match', 'Payments may stay unpaid in the app. Ask your developer to check the webhook secret of {provider}.', 'Payment confirmations from {provider} failed', 'Payments may stay unpaid in the app. {ask}', 'The app could not start: updating the database failed', 'Ask your developer before you try again.', 'A page is slow: “{area}” took {s} s', 'Nothing is broken. If people find it slow, ask your developer to speed it up.', 'A database query took {s} s', 'Something failed in the background', 'First on {time}; times: {n}', 'A problem in the app: {title}', 'Problems in the app: {n}', 'Every problem and its details for your developer are on the Problems page.', 'problem']
+export const PROBLEMS_TEXTS = ['Problems', 'What went wrong in the app and what to do about it.', 'Show', 'Not fixed', 'Fixed', 'No problems', 'When something fails, it shows here in plain words.', 'Slow', 'Mark as fixed', 'Last time', 'How many times', 'Who it happened to', 'People: {n}', 'Details for the developer', 'visitor', 'account', 'the app itself', 'E-mail', 'Telegram', 'SMS', 'Ask your developer to look at it.', 'Opening “{area}” failed with an error', 'Saving in “{area}” failed with an error', 'Saving changes in “{area}” failed with an error', 'Deleting in “{area}” failed with an error', 'People saw an error message there. {ask}', 'The scheduled job “{name}” failed', 'It runs again at its next time. {ask}', 'The reminders “{name}” could not be sent', 'People may not get these reminders. {ask}', 'Reminders by {channel}', 'Messages by {channel}', '{what} could not be sent: {why}', 'the service rejects the key', 'the service refused them', 'the service says too many were sent', 'the service had a failure', 'the service is not set up', 'the service could not be reached', 'Ask your developer to check the settings {settings}.', 'A payment confirmation from {provider} was refused: the signature does not match', 'Nothing is broken if it is rare: anyone can send such a request. If it repeats, the app tells you.', 'Payment confirmations from {provider} are refused: the signature does not match', 'Payments may stay unpaid in the app. Ask your developer to check the webhook secret of {provider}.', 'Payment confirmations from {provider} failed', 'Payments may stay unpaid in the app. {ask}', 'The app could not start: updating the database failed', 'Ask your developer before you try again.', 'A page is slow: “{area}” took {s} s', 'Nothing is broken. If people find it slow, ask your developer to speed it up.', 'A database query took {s} s', 'Something failed in the background', 'First on {time}; times: {n}', 'A problem in the app: {title}', 'Problems in the app: {n}', 'Every problem and its details for your developer are on the Problems page.', 'problem']
 
 const ERROR_LOG_FILES = ['app/api/_errors.ts', 'app/api/_clean.ts', 'app/db/errors.ts', 'app/problems.ts', 'app/api/problems.ts', 'app/ui/pages/Problems.tsx', 'app/test/problems.test.ts', 'deploy/errors.ts']
 const ENV_PROBLEMS = '# The error log (crmrails help problems)'
@@ -642,3 +658,154 @@ export function ensureDates(root) {
 
 /** The texts of DayInput, for the dictionary of an app not in English. */
 export const DATE_TEXTS = ['Write a date like {example}', 'Pick a date', 'Time']
+
+// ---- sessions stored hashed (crmrails 0.10): a copy of the database (a backup) no longer signs anyone in ----
+/** An import of `name` from `from` at the end of the imports at the top of `text`, unless the file imports `name` already. */
+function withImport(text, name, from) {
+  if (new RegExp(`^import [^\\n]*\\b${name}\\b[^\\n]*$`, 'm').test(text)) return text
+  const same = text.match(new RegExp(`^import \\{([^}\\n]*)\\} from '${from.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}'$`, 'm'))
+  if (same) return text.replace(same[0], `import {${same[1].replace(/\s*$/, '')}, ${name} } from '${from}'`)
+  const imports = [...text.matchAll(/^import [^\n]*\n/gm)]
+  const at = imports.length ? imports[imports.length - 1].index + imports[imports.length - 1][0].length : 0
+  return text.slice(0, at) + `import { ${name} } from '${from}'\n` + text.slice(at)
+}
+
+/**
+ * Sessions of staff and of outside accounts (crmrails add accounts) kept as the cookie itself in older apps: anyone who
+ * reads a backup could sign in as anyone signed in. Where the files are as crmrails wrote them, a session is stored as
+ * hashToken(id) and looked up and deleted by hashToken(sid); the app's tests insert hashed rows too. Sessions that exist
+ * stop working (everyone signs in again). A file changed by hand is listed in byHand. Returns { changed, byHand }.
+ */
+export function ensureHashedSessions(root) {
+  const out = { changed: [], byHand: [] }
+  const read = (rel) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null)
+  const groups = []
+  // Staff: _guard.ts looks up, auth.ts stores and signs out, _signin.ts ends the other sessions.
+  const guard = read('app/api/_guard.ts')
+  if (guard !== null && /\bsessions\.id\b/.test(guard) && !guard.includes('eq(sessions.id, hashToken(sid))')) {
+    groups.push({
+      what: 'staff sessions',
+      edits: [
+        ['app/api/_guard.ts', 'eq(sessions.id, sid)', 'eq(sessions.id, hashToken(sid))', './_signin'],
+        ['app/api/auth.ts', 'await db.insert(sessions).values({ id, userId,', 'await db.insert(sessions).values({ id: hashToken(id), userId,', './_signin'],
+        ['app/api/auth.ts', 'if (sid) await db.delete(sessions).where(eq(sessions.id, sid))', 'if (sid) await db.delete(sessions).where(eq(sessions.id, hashToken(sid)))', './_signin'],
+      ],
+      optional: [['app/api/_signin.ts', 'ne(sessions.id, keepSid)', 'ne(sessions.id, hashToken(keepSid))', null]],
+      hand: "app/api/_guard.ts, auth.ts, _signin.ts: store a session as hashToken(id) (from ./_signin) in startSession and find and delete it by hashToken(sid) (userFromSession, logout, endSessions' keepSid), as a new app's files do; sessions stored as the cookie let anyone with a backup sign in",
+    })
+  }
+  // Outside accounts: app/api/_<kind>.ts looks up and stores (its own hashToken), <kind>-auth.ts signs out.
+  let kinds = []
+  try {
+    kinds = Object.keys(loadConfig(root).accounts ?? {})
+  } catch {}
+  for (const k of kinds) {
+    const g = read(`app/api/_${k}.ts`)
+    if (g === null || g.includes(`eq(${k}Sessions.id, hashToken(sid))`) || !/^export const hashToken\b/m.test(g)) {
+      if (g !== null && !g.includes(`eq(${k}Sessions.id, hashToken(sid))`)) out.byHand.push(`app/api/_${k}.ts: store ${k} sessions as hashToken(id) and look them up by hashToken(sid), as crmrails add accounts writes it now`)
+      continue
+    }
+    groups.push({
+      what: `${k} sessions`,
+      edits: [
+        [`app/api/_${k}.ts`, `eq(${k}Sessions.id, sid)`, `eq(${k}Sessions.id, hashToken(sid))`, null],
+        [`app/api/_${k}.ts`, `await db.insert(${k}Sessions).values({ id, accountId,`, `await db.insert(${k}Sessions).values({ id: hashToken(id), accountId,`, null],
+        [`app/api/${k}-auth.ts`, `if (sid) await db.delete(${k}Sessions).where(eq(${k}Sessions.id, sid))`, `if (sid) await db.delete(${k}Sessions).where(eq(${k}Sessions.id, hashToken(sid)))`, `./_${k}`],
+      ],
+      optional: [],
+      hand: `app/api/_${k}.ts and ${k}-auth.ts: store ${k} sessions as hashToken(id) in startSession and find and delete them by hashToken(sid), as crmrails add accounts writes them now`,
+    })
+  }
+  for (const g of groups) {
+    const texts = new Map()
+    const get = (rel) => (texts.has(rel) ? texts.get(rel) : texts.set(rel, read(rel)).get(rel))
+    // All or nothing: a session stored hashed but looked up raw (or the other way) would sign everyone out for good.
+    if (!g.edits.every(([rel, from]) => get(rel)?.includes(from))) {
+      out.byHand.push(g.hand)
+      continue
+    }
+    for (const [rel, from, to, importFrom] of [...g.edits, ...g.optional]) {
+      let text = get(rel)
+      if (!text?.includes(from)) continue
+      text = text.split(from).join(to)
+      if (importFrom) text = withImport(text, 'hashToken', importFrom)
+      texts.set(rel, text)
+    }
+    for (const [rel, text] of texts) {
+      if (text !== null && text !== read(rel)) writeFileSync(join(root, rel), text)
+    }
+    out.changed.push(`${g.what} (${[...texts.keys()].join(', ')})`)
+  }
+  // The app's tests sign people in with a session row of their own: hashed too (best effort; check runs them).
+  const testDir = join(root, 'app', 'test')
+  if (out.changed.length && existsSync(testDir) && existsSync(join(root, 'app', 'api', '_signin.ts'))) {
+    for (const f of readdirSync(testDir).filter((n) => n.endsWith('.ts'))) {
+      const rel = `app/test/${f}`
+      const text = read(rel)
+      let from = '../api/_signin'
+      const next = text.replace(/(\.insert\((\w*)[sS]essions\)\.values\(\{ id: )sid,/g, (_, head, kind) => {
+        // an account kind's test takes hashToken from its own guard file, as add accounts writes it
+        if (kind && kinds.includes(kind)) from = `../api/_${kind}`
+        return `${head}hashToken(sid),`
+      })
+      if (next === text) continue
+      writeFileSync(join(root, rel), withImport(next, 'hashToken', from))
+      out.changed.push(`${rel} (its signed-in sessions)`)
+    }
+  }
+  return out
+}
+
+// ---- notifications (crmrails 0.10): problems by the channel an admin picks, the service's id of each sent message ----
+/**
+ * An app with crmrails add notifications from before 0.10: the kind 'problems' (the owner's messages about the error log)
+ * becomes one an admin picks a channel for (ADMIN_KINDS in app/api/_notify.ts), and the outbox keeps the service's id of a
+ * sent message (providerId: Telegram's message_id). Only in files as crmrails wrote them; others get a by-hand line.
+ * Returns { changed, byHand, migrate }.
+ */
+export function ensureNotifyKinds(root) {
+  const out = { changed: [], byHand: [], migrate: false }
+  const rel = (r) => join(root, r)
+  const read = (r) => (existsSync(rel(r)) ? readFileSync(rel(r), 'utf8') : null)
+  const notify = read('app/api/_notify.ts')
+  // the e-mail-only _notify.ts of every app has no settings page, so no kinds to pick
+  if (notify === null || !notify.includes('export async function saveChoices')) return out
+  if (!notify.includes('ADMIN_KINDS')) {
+    const fresh = readFileSync(join(TEMPLATE_DIR, '..', 'notifications', 'app', 'api', '_notify.ts'), 'utf8')
+    const block = fresh.slice(fresh.indexOf('/** Kinds only admins get'), fresh.indexOf('/** Outside accounts (crmrails add accounts)'))
+    const end = "  { key: 'assignment', label: t('Assigned to me') },\n]\n"
+    const pieces = [end, '    kinds: KINDS(),', '  const kinds = new Set(KINDS().map((k) => k.key))']
+    if (pieces.every((p) => notify.includes(p)) && /^import \{[^}]*\beq\b[^}]*\} from 'drizzle-orm'$/m.test(notify) && /^import \{[^}]*\busers\b[^}]*\} from '\.\.\/db\/schema'$/m.test(notify)) {
+      writeFileSync(
+        rel('app/api/_notify.ts'),
+        notify.replace(end, `${end}${block.trimEnd()}\n`).replace('    kinds: KINDS(),', '    kinds: await kindsOf(p),').replace('  const kinds = new Set(KINDS().map((k) => k.key))', '  const kinds = new Set((await kindsOf(p)).map((k) => k.key))'),
+      )
+      addTexts(root, { known: { 'Problems in the app': 'Проблемы в приложении' } })
+      out.changed.push("app/api/_notify.ts (admins pick a channel for 'problems')")
+    } else out.byHand.push("app/api/_notify.ts: add ADMIN_KINDS ({ key: 'problems' }) and let an admin pick a channel for them in settingsOf and saveChoices, as in a new app (kindsOf); without it PUT /api/notify refuses 'problems'")
+  }
+  // providerId: the column, the delivery that keeps it, Telegram's message_id.
+  const mailDb = read('app/db/mail.ts')
+  const mail = read('app/api/_mail.ts')
+  if (mailDb === null || mail === null || mailDb.includes('providerId')) return out
+  const sentAt = mailDb.match(/^ {4}sentAt: [^\n]*\n/m)
+  const type = 'send: (row: OutboxRow) => Promise<void> }'
+  const deliver = "    await channel.send(row)\n    await db.update(mailOutbox).set({ status: 'sent', attempts, error: null, nextAt: null, sentAt: new Date() })"
+  if (!sentAt || !mail.includes(type) || !mail.includes(deliver)) {
+    out.byHand.push("app/db/mail.ts, app/api/_mail.ts: keep the service's id of a sent message as a new app does (providerId: text('provider_id'), returned by Channel.send and stored when the row is sent)")
+    return out
+  }
+  writeFileSync(rel('app/db/mail.ts'), mailDb.replace(sentAt[0], `${sentAt[0]}    // The service's own id of the sent message (Telegram's message_id), for questions to its support.\n    providerId: text('provider_id'),\n`))
+  writeFileSync(rel('app/api/_mail.ts'), mail.replace(type, 'send: (row: OutboxRow) => Promise<string | void> }').replace(deliver, "    const providerId = await channel.send(row)\n    await db.update(mailOutbox).set({ status: 'sent', attempts, error: null, nextAt: null, sentAt: new Date(), providerId: providerId || null })"))
+  out.changed.push('app/db/mail.ts, app/api/_mail.ts (the id the service gives a sent message)')
+  out.migrate = true
+  const tg = read('app/api/_telegram.ts')
+  const sent = '    if (res.ok) return\n'
+  if (tg?.includes(sent)) {
+    writeFileSync(rel('app/api/_telegram.ts'), tg.replace(sent, "    // Telegram's id of the message, kept in the outbox row (providerId) for questions to its support.\n    if (res.ok) return String(((await res.json().catch(() => null)) as { result?: { message_id?: number } } | null)?.result?.message_id ?? '')\n"))
+    out.changed.push("app/api/_telegram.ts (keeps Telegram's message_id)")
+  }
+  const ob = read('app/api/outbox.ts')
+  if (ob?.includes('  sentAt: mailOutbox.sentAt,\n}')) writeFileSync(rel('app/api/outbox.ts'), ob.replace('  sentAt: mailOutbox.sentAt,\n}', "  sentAt: mailOutbox.sentAt,\n  // the service's id of a sent message (Telegram's message_id), for its support\n  providerId: mailOutbox.providerId,\n}"))
+  return out
+}

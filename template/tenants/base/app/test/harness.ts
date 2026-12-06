@@ -23,6 +23,7 @@ import { db } from '../db/client'
 import { organizations, sessions, users, type Role } from '../db/schema'
 import { api } from '../api'
 import { SESSION_COOKIE, type SessionUser } from '../api/_guard'
+import { hashToken } from '../api/_signin'
 
 // Response bodies are checked with expect(), so they are typed loosely on purpose.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -69,7 +70,7 @@ export async function as(role: Role, { name, org }: { name?: string; org?: numbe
     .values({ email: `test-${counter}-${crypto.randomUUID()}@example.test`, name: name ?? `Test ${role} ${counter}`, passwordHash: 'not-a-hash', role, orgId: org ?? (await testOrg()) })
     .returning({ id: users.id, email: users.email, name: users.name, role: users.role, orgId: users.orgId })
   const sid = crypto.randomUUID()
-  await db.insert(sessions).values({ id: sid, userId: user.id, expiresAt: new Date(Date.now() + 86400_000) })
+  await db.insert(sessions).values({ id: hashToken(sid), userId: user.id, expiresAt: new Date(Date.now() + 86400_000) })
   const cookie = `${SESSION_COOKIE}=${sid}`
   return { user, request: (method: Method, path: string, json?: unknown) => send(cookie, `test-user-${user.id}`, method, path, json) }
 }

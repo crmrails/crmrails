@@ -40,18 +40,23 @@ Without a bucket the backups stay on the same disk as the app. Add to `.env.prod
     BACKUP_S3_SECRET_ACCESS_KEY=…                                      # a key for this bucket only
 
 Then the daily backup and the copy before each deploy also go to the bucket (newest 30 daily copies kept, `BACKUP_S3_KEEP`).
+Values may be quoted ('…' or "…") as Bun reads them; ship writes each to the server as one line it reads back unchanged.
+Backups are named by UTC time (`db-2026-01-31T1430Z.db`) and readable by their owner only (mode 600).
 
 ## After it is online
 
-- `bunx crmrails ship status` — what runs, its health, the newest backups, `problems` seen since the live release went out
+- `bunx crmrails ship status` — what runs, its health, the newest backups (and the bucket's: `bucket`, with sizes and
+  times), `problems` seen since the live release went out
   (`crmrails logs --target <name>` lists them; `crmrails help problems`). A deploy whose new release records a new problem
   while it is checked ends with `newProblems` and a warning; it stays live (rollback follows the health check).
 - `bunx crmrails ship backup [--pull]` — back up now (`--pull` copies it to `.crmrails/backups/` here).
 - `bunx crmrails ship rollback` — the previous release, code only. `ship rollback --data` also puts back the data from
   before the current deploy and LOSES what was entered since: ask the person first, in plain words.
-- `bunx crmrails ship restore <backup>` — puts a backup back (`db-2026-01-31.db`, `pre-<release>.db`, `uploads-<day>.tgz`;
-  `.dump` in Postgres apps), from the target or the bucket. Everything entered after that backup is gone: ask first. The
-  replaced data is kept as `backups/replaced-<time>`. After losing a server: set up a new one, ship, then restore.
+- `bunx crmrails ship restore <backup>` — puts a backup back (`db-2026-01-31T1430Z.db`, `pre-<release>.db`,
+  `uploads-<time>.tgz`; `.dump` in Postgres apps), from the target or the bucket. Everything entered after that backup is
+  gone: ask first. The replaced data is kept as `backups/replaced-<time>`. A backup made by another version of the app
+  (other migrations) is refused: restore it into the code it came from; `--force` puts it back anyway. After losing a
+  server: set up a new one, ship, then restore.
 
 ## Other Docker hosts (Coolify, Render, Railway, a VPS with Docker)
 
