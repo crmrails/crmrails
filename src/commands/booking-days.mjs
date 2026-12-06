@@ -44,6 +44,7 @@ import { shownDay, t } from '../i18n'
 import type { SessionUser } from './_guard'
 import { notify } from './_notify'
 import { notFound } from './_owned'
+import { rightOf } from './_rights'
 import { appLink, hashToken, newToken } from './_signin'
 import { addDays, localDate, zonedTime } from './_zone'
 

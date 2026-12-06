@@ -58,7 +58,7 @@ function SignedIn() {
   }, [me.reload])
 
   if (!me.data) return <Loading error={me.error} />
-  if (!me.data.user) return <SignIn setup={me.data.needsSetup} onDone={me.reload} />
+  if (!me.data.user) return <SignIn setup={me.data.needsSetup} setupCode={me.data.setupCode} onDone={me.reload} />
   return (
     <UserContext.Provider value={me.data.user}>
       <Shell user={me.data.user} onSignOut={me.reload} />
@@ -89,8 +89,9 @@ function Shell({ user, onSignOut }: { user: SessionUser; onSignOut: () => void }
   )
 }
 
-function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
-  const [form, setForm] = useState({ name: '', email: '', password: '', code: '' })
+function SignIn({ setup, setupCode, onDone }: { setup: boolean; setupCode?: boolean; onDone: () => void }) {
+  // The setup code of a server comes in the link crmrails ship prints (#/?setup=…), or is typed in.
+  const [form, setForm] = useState({ name: '', email: '', password: '', code: '', setupCode: new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('setup') ?? '' })
   // Two-factor sign-in: the server asks for a code from the authenticator app (or a recovery code) after the password.
   const [needsCode, setNeedsCode] = useState(false)
   const action = useAction(async () => {
@@ -109,6 +110,11 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   return (
     <AuthCard title={setup ? t('Create the admin account') : t('Sign in')}>
         <form onSubmit={submit}>
+          {setup && setupCode && (
+            <Field label={t('Setup code')} help={t('Shown when the app was put online (SETUP_CODE in .env.production).')}>
+              <Input value={form.setupCode} onChange={set('setupCode')} autoComplete="off" required />
+            </Field>
+          )}
           {setup && (
             <Field label={t('Name')}>
               <Input value={form.name} onChange={set('name')} required />

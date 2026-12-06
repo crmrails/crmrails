@@ -1,5 +1,6 @@
 // What every ship target shares: the app's name, the release id, .env.production without the settings ship controls,
 // the Postgres rule, the local list of releases, and the output (progress on stderr, one JSON object on stdout).
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { readJSON } from '../lib/project.mjs'
@@ -193,3 +194,23 @@ export function ownerNotice(report) {
   const at = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ')
   return `The owner has not been sent a message about ${waiting.length === 1 ? 'this new problem' : `these ${waiting.length} new problems`} yet: the app sends at most one message about problems a day, and the last one went out at ${at(last)} UTC. It will be in the next one, after ${at(last + 24 * 3600_000)} UTC (outside quiet hours); the Problems page shows it already.`
 }
+
+/**
+ * SETUP_CODE in .env.production, written once (mode 600): while the deployed app has no users, its first admin account
+ * needs this code (app/api/auth.ts), so whoever opens a new server first cannot take it. bun run dev needs none. Returns
+ * the code; null in a dry run of an app that has none yet.
+ */
+export function ensureSetupCode(root, { dry = false } = {}) {
+  const path = join(root, '.env.production')
+  const have = envValue(path, 'SETUP_CODE')
+  if (have) return have
+  if (dry) return null
+  const code = randomBytes(9).toString('base64url')
+  const before = existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const sep = before && !before.endsWith('\n') ? '\n' : ''
+  writeFileSync(path, `${before}${sep}# The first admin account of the deployed app needs this code (crmrails ship); it opens nothing once someone signed up.\nSETUP_CODE=${code}\n`, { mode: 0o600 })
+  return code
+}
+
+/** What ship says about the first admin: the link with the setup code, which works only while the app has no users. */
+export const firstAdmin = (url, code) => (code ? `while the app has no users, only the setup code makes its first admin account: open ${url}/#/?setup=${code} (SETUP_CODE in .env.production)` : null)

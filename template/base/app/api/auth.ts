@@ -1,6 +1,7 @@
 // crmrails:public — sign-in endpoints must be reachable before signing in.
 // Every route that takes input is rate-limited. /forgot answers the same whether or not the e-mail has an account.
 // One-time links (password reset, invite) come from app/api/_signin.ts; recipe: bunx crmrails help signin.
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { Hono } from 'hono'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import { HTTPException } from 'hono/http-exception'
@@ -33,21 +34,33 @@ const cookieOptions = {
   maxAge: SESSION_DAYS * 86400,
 }
 
+/**
+ * SETUP_CODE (crmrails ship puts one in .env.production and prints it): while it is set, the first admin account needs it,
+ * so whoever opens a new server first cannot take it. Without it (bun run dev) the first account needs none.
+ */
+function setupCodeOk(given: string | undefined) {
+  const want = process.env.SETUP_CODE
+  if (!want) return true
+  const digest = (s: string) => createHash('sha256').update(s).digest()
+  return timingSafeEqual(digest(given ?? ''), digest(want))
+}
+
 const password = z.string().min(8).max(200)
 const credentials = z.object({ email: z.email().toLowerCase(), password })
 const linkToken = z.string().min(10).max(200)
 
 export const authRoutes = new Hono()
-  // Current user, and whether the app still needs its first (admin) account.
+  // Current user, and whether the app still needs its first (admin) account (and its setup code).
   .get('/me', async (c) => {
     const user = await userFromSession(getCookie(c, SESSION_COOKIE))
     const [{ total }] = await db.select({ total: count() }).from(users)
-    return c.json({ user, needsSetup: total === 0 })
+    return c.json({ user, needsSetup: total === 0, setupCode: total === 0 && !!process.env.SETUP_CODE })
   })
-  // Only works while there are no users: creates the first admin.
-  .post('/setup', rateLimit({ max: 10, windowSec: 600 }), body(credentials.extend({ name: z.string().min(1) })), async (c) => {
+  // Only works while there are no users: creates the first admin. On a server, with the setup code ship printed.
+  .post('/setup', rateLimit({ max: 10, windowSec: 600 }), body(credentials.extend({ name: z.string().min(1), setupCode: z.string().max(200).optional() })), async (c) => {
     const [{ total }] = await db.select({ total: count() }).from(users)
     if (total > 0) throw new HTTPException(403, { message: 'already set up; ask an admin to add you' })
+    if (!setupCodeOk(c.req.valid('json').setupCode)) throw new HTTPException(403, { message: 'the setup code is wrong' })
     const { email, password, name } = c.req.valid('json')
     const [user] = await db
       .insert(users)

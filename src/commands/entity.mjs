@@ -690,7 +690,8 @@ function apiFile(e) {
     const moved = e.changes ? `${label} + changesOf(before, row, '${T}')` : St ? `${label} + (row.${St.key} !== before.${St.key} ? \` → \${row.${St.key}}\` : '')` : label
     // A write that sets ownerId (--assign) or a link to users (an assignee) may hand the row to someone else: reassign.
     const handing = owned && (e.assign || e.links.some((L) => L.table === 'users'))
-    const needBefore = !!St || e.changes || handing
+    // A row that takes its owner from a link (O) changes owner when the link moves: needs before and reassign too.
+    const needBefore = !!St || e.changes || handing || (owned && !!O)
     L_.push(`  .patch('/:id', body(${patchInput}), async (c) => {`)
     L_.push(`    const user = c.get('user')`)
     L_.push(`    const id = Number(c.req.param('id'))`)
@@ -703,11 +704,12 @@ function apiFile(e) {
         L_.push(`    const [before] = await db.select().from(${T}).where(visibleRow(user, id))`)
         L_.push(`    if (!before) notFound('${words(S)}')`)
         if (e.flow) L_.push(`    checkMove(before.${St.key}, data.${St.key})`)
-        if (handing) L_.push(`    if (handsOver(user, '${T}', data, before) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
+        if (handing && !O) L_.push(`    if (handsOver(user, '${T}', data, before) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
       }
       if (O) {
-        L_.push(`    // Moved to another ${words(O.name)}: it now belongs to that ${words(O.name)}'s owner.`)
+        L_.push(`    // Moved to another ${words(O.name)}: it now belongs to that ${words(O.name)}'s owner; a move that hands it to another person needs reassign.`)
         L_.push(`    const owner = data.${O.key} === undefined ? {} : { ownerId: await ${ownerFn}(user, data.${O.key}) }`)
+        L_.push(`    if (handsOver(user, '${T}', { ...data, ...owner }, before) && !can(user, '${T}', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })`)
         L_.push(`    const [row] = ${write(`db.update(${T}).set({ ...data, ...owner }).where(visibleRow(user, id)).returning()`)}`)
       } else if (e.assign) {
         L_.push(`    // Handed to another person: the rows that take their owner from it go along (add entity adds later tables at the marker).`)

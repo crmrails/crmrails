@@ -15,7 +15,7 @@ import { PAYABLE } from './_payable'
 import { chargeFor, markPaid, markRefunded, newPayLink, payableOf, payableRow, returnUrl, startPayment } from './_billing'
 import { amount, logEvent, onlyFor } from './_events'
 import { t } from '../i18n'
-import { rightOf } from './_rights'
+import { allow, rightOf } from './_rights'
 
 const STATUS = ['due', 'pending', 'paid', 'failed', 'refunded'] as const
 const listQuery = z.object({
@@ -78,7 +78,8 @@ function paidLine(p: { amountCents: number; currency: string; paidTable: string;
 const paidWhat = (p: { paidTable: string; paidId: number; period: string }) => `${t(p.paidTable.charAt(0).toUpperCase() + p.paidTable.slice(1))} #${p.paidId}${p.period ? `, ${p.period}` : ''}`
 
 export const paymentRoutes = new Hono<Env>()
-  .use('*', requireUser)
+  // app/rights.ts: a role without payments (or with read only) gets 403 on what it may not do: charge, pay, mark paid.
+  .use('*', requireUser, allow('payments'))
   .get('/', query(listQuery), async (c) => {
     const f = c.req.valid('query')
     const where = and(

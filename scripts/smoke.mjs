@@ -507,6 +507,11 @@ function dropChangesPage(dir) {
   edit(rights, "export const ADMIN_ONLY: string[] = ['changes', 'appErrors']", "export const ADMIN_ONLY: string[] = ['appErrors']")
 }
 
+/** The setup code ship wrote to the app's .env.production (the first admin of a deployed app needs it). */
+function setupCodeOf(dir) {
+  return existsSync(join(dir, '.env.production')) ? readFileSync(join(dir, '.env.production'), 'utf8').match(/^SETUP_CODE=(\S+)$/m)?.[1] : undefined
+}
+
 /** Replace `from` in a file; fails loudly when the generated code no longer has it, so a test never breaks nothing. */
 function edit(path, from, to) {
   const text = readFileSync(path, 'utf8')
@@ -1008,7 +1013,13 @@ async function shipSection() {
     const h1 = await health().catch(() => ({}))
     ok(r1.ok && r1.release && h1.release === r1.release && h1.migrations === journal(), `ship on a fresh app: ok, /api/health serves the release with every migration (${JSON.stringify({ r1, h1 })})`)
 
-    await live('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss' })
+    // The first admin of a deployed app: only with the setup code ship wrote to .env.production and printed.
+    const code = setupCodeOf(sapp)
+    const thief = await live('POST', '/auth/setup', { email: 'thief@example.com', password: 'secret123', name: 'Thief' })
+    const wrong = await live('POST', '/auth/setup', { email: 'thief@example.com', password: 'secret123', name: 'Thief', setupCode: 'guess' })
+    const asks = (await live('GET', '/auth/me')).body
+    const made = await live('POST', '/auth/setup', { email: 'boss@example.com', password: 'secret123', name: 'Boss', setupCode: code })
+    ok(code && r1.firstAdmin?.includes(`/#/?setup=${code}`) && readFileSync(join(srv, 'shared', '.env'), 'utf8').includes(`SETUP_CODE=${code}`) && thief.status === 403 && wrong.status === 403 && asks.needsSetup && asks.setupCode === true && made.status === 200, `a deployed app makes its first admin only with the setup code ship printed (${JSON.stringify({ code: !!code, firstAdmin: r1.firstAdmin, thief: thief.status, wrong: wrong.status, asks, made: made.status })})`)
     for (const name of ['One', 'Two', 'Three']) await live('POST', '/contacts', { name })
     const r2 = sh(scli('ship'))
     ok(r2.ok && r2.release && r2.release !== r1.release && (await health()).release === r2.release, `a second ship deploys a new release (${JSON.stringify(r2)})`)
@@ -1095,7 +1106,8 @@ async function shipSection() {
   const dev = session(DPORT)
   const localDb = join(sapp, 'data.db')
   await startServer({}, { cwd: sapp, port: DPORT })
-  await dev('POST', '/auth/setup', { email: 'dev@example.com', password: 'secret123', name: 'Dev' })
+  const devSetup = await dev('POST', '/auth/setup', { email: 'dev@example.com', password: 'secret123', name: 'Dev' })
+  ok(devSetup.status === 200 && !!setupCodeOf(sapp), `on this computer (bun server.ts, no SETUP_CODE in .env) the first admin needs no setup code (${devSetup.status})`)
   await stopServer()
   ok(scli('snapshot').stdout.includes('database'), 'snapshot includes the database')
   await startServer({}, { cwd: sapp, port: DPORT })
@@ -1321,7 +1333,7 @@ console.log(JSON.stringify([
     ok(init.ok, `ship init local:<dir> with a bucket in .env.production (${JSON.stringify(init).slice(0, 200)})`)
     const r1 = sh(scli('ship'))
     ok(r1.ok, `first ship (${JSON.stringify(r1).slice(0, 300)})`)
-    await live('POST', '/auth/setup', { email: 'boss@s3.test', password: 'secret123', name: 'Boss' })
+    await live('POST', '/auth/setup', { email: 'boss@s3.test', password: 'secret123', name: 'Boss', setupCode: setupCodeOf(sapp) })
     for (const n of ['Ann', 'Bob']) await addPerson(live, { email: `${n.toLowerCase()}@s3.test`, name: n, port: SPORT })
     const r2 = sh(scli('ship'))
     ok(r2.ok && r2.offsite?.startsWith('1 file(s) copied to s3://smoke-backups/app/') && inBucket().includes(`pre-${r2.release}.${ext}`) && !r2.warnings, `with the values of .env.production in quotes ('…' and "…", export, a comment), the copy before a deploy goes to the bucket too (${JSON.stringify({ offsite: r2.offsite, warnings: r2.warnings, bucket: inBucket() })})`)
@@ -1443,7 +1455,10 @@ async function flySection() {
     const live = session(port)
     const health = async () => (await fetchAgain(`http://127.0.0.1:${port}/api/health`)).json()
     ok((await health()).release === r1.release, 'the machine answers the first release')
-    await live('POST', '/auth/setup', { email: 'boss@fly.test', password: 'secret123', name: 'Boss' })
+    const flyCode = setupCodeOf(fapp)
+    const flyThief = await live('POST', '/auth/setup', { email: 'thief@fly.test', password: 'secret123', name: 'Thief' })
+    const flyBoss = await live('POST', '/auth/setup', { email: 'boss@fly.test', password: 'secret123', name: 'Boss', setupCode: flyCode })
+    ok(flyCode && app.secrets.SETUP_CODE === flyCode && r1.firstAdmin?.includes(`/#/?setup=${flyCode}`) && flyThief.status === 403 && flyBoss.status === 200, `on Fly the first admin needs the setup code ship staged as a secret and printed (${JSON.stringify({ code: !!flyCode, secret: !!app.secrets.SETUP_CODE, firstAdmin: r1.firstAdmin, thief: flyThief.status, boss: flyBoss.status })})`)
     for (const name of ['One', 'Two', 'Three']) await live('POST', '/contacts', { name })
 
     // --memory: the default stays 512mb; given, it changes fly.toml's memory line; a size Fly has not is refused.
@@ -2760,6 +2775,16 @@ async function deeperBookingSection() {
   const reminder = dcli('add', 'reminder', 'appointments.startsAt', '--before', '1d', '--to', 'clientEmail', '--when', 'status=booked')
   ok(reminder.status === 0 && !readFileSync(join(dapp, 'app', 'jobs', 'appointmentsStartsAt1d.ts'), 'utf8').includes('recordLink'), `add reminder takes a booking table: the client gets an e-mail before the visit, with no staff link (${said(reminder).split('\n')[0]})`)
 
+  // Staff of a booking: a stylist sees the bookings of the staff row linked to their account (ROW_RULES), the desk every one;
+  // bookings of a resource with no link to accounts are all or nothing.
+  const stylist = dcli('add', 'role', 'stylist', '--can', 'appointments:write', '--can', 'staff:read:all', '--can', 'services:read:all')
+  const desk = dcli('add', 'role', 'desk', '--can', 'appointments:write:all', '--can', 'staff:read:all', '--can', 'services:read:all')
+  const guide = dcli('add', 'role', 'guide', '--can', 'tourBookings:read')
+  const rightsText = readFileSync(join(dapp, 'app', 'rights.ts'), 'utf8')
+  ok(
+    stylist.status === 0 && desk.status === 0 && rightsText.includes("appointments: { rows: 'myAppointments', can: WORK }") && rightsText.includes("appointments: { rows: 'all', can: WORK }") && readFileSync(join(dapp, 'app', 'api', '_rights.ts'), 'utf8').includes('myAppointments: (user) => inArray(schema.appointments.staffMemberId,') && guide.status !== 0 && guide.stderr.includes('tours has no link to accounts'),
+    `add role on bookings: rows of the staff row linked to the person (a rule), or every booking with :all; a resource without a link to accounts refuses own rows (${[stylist, desk, guide].map((r) => said(r).split('\n')[0]).join(' | ')})`,
+  )
   const deep = json(dcli('check'))
   ok(deep.ok && deep.tests.failed === 0 && deep.tests.passed >= 30, `the output of add booking passes its own check: salon, tour, rental, reminder (${JSON.stringify({ errors: deep.errors?.map((e) => `${e.file}: ${e.message}`), tests: deep.tests })})`)
 
@@ -2777,10 +2802,22 @@ async function deeperBookingSection() {
   writeFileSync(tourRules, tourOriginal)
 
   const salonRules = join(dapp, 'app', 'api', '_appointments.ts')
-  const salonOriginal = edit(salonRules, 'return mine.length ? mine.map((r) => r.id) : null', 'return null')
+  const salonOriginal = edit(salonRules, '  if (mine.length) return mine.map((r) => r.id)\n', '')
   const seesAll = json(dcli('check'))
   ok(seesAll.errors.some((e) => e.check === 'tests' && e.message.includes('who signs in sees only their own schedule')), `a staff member who sees everyone's bookings fails the generated test (${JSON.stringify(seesAll.errors.map((e) => e.message))})`)
   writeFileSync(salonRules, salonOriginal)
+  // As crmrails wrote it before 0.10: anyone no staff row links to (a stylist not linked yet) worked on every booking.
+  edit(salonRules, "  return rightOf(user.role, 'appointments')?.rows === 'all' ? null : []\n", '  return null\n')
+  const unlinked = json(dcli('check'))
+  ok(unlinked.errors.some((e) => e.check === 'rights' && e.file === 'app/api/appointments.ts' && e.message.includes('to the stylist role') && e.message.includes('rows by myAppointments')), `check fails when a stylist no staff row links to sees every booking (${JSON.stringify(unlinked.errors.map((e) => e.message)).slice(0, 600)})`)
+  writeFileSync(salonRules, salonOriginal)
+  // crmrails upgrade brings ownRows of each booking (linked, unlinked, by days) from the earlier text to a new app's.
+  const helpers = ['app/api/_appointments.ts', 'app/api/_tourBookings.ts', 'app/api/_rentals.ts']
+  const freshHelpers = Object.fromEntries(helpers.map((f) => [f, readFileSync(join(dapp, f), 'utf8')]))
+  for (const f of helpers) writeFileSync(join(dapp, f), ownRowsBefore010(freshHelpers[f]))
+  const upBook = dcli('upgrade')
+  const sameHelpers = helpers.filter((f) => readFileSync(join(dapp, f), 'utf8') === freshHelpers[f])
+  ok(upBook.status === 0 && sameHelpers.length === helpers.length && helpers.every((f) => ownRowsBefore010(freshHelpers[f]) !== freshHelpers[f]) && upBook.stdout.includes("works on every booking only with rows: 'all'"), `crmrails upgrade gives earlier bookings' ownRows the rows: 'all' rule, word for word (${sameHelpers.length}/${helpers.length}; ${upBook.stdout.split('\n').filter((l) => l.includes('booking')).join(' | ').slice(0, 500)}${upBook.stderr.slice(0, 200)})`)
 
   const rentRules = join(dapp, 'app', 'api', '_rentals.ts')
   const rentOriginal = edit(rentRules, '.where(eq(rentals.tokenHash, hashToken(token)))', '.where(token ? undefined : eq(rentals.tokenHash, hashToken(token)))')
@@ -4942,6 +4979,8 @@ async function paymentsSection() {
       existsSync(join(papp, 'app', 'api', 'parent-payments.ts')),
     `add payments: monthly fees paid by parents, a class pack used by visits, invoices; a tab on each record page (${[monthly, pack, invoice].map((r) => (r.stderr || r.stdout.split('\n')[0]).trim()).join(' | ')})`,
   )
+  // A role that reads invoices but has no payments line in app/rights.ts: the payments router refuses it (allow('payments')).
+  ok(pcli('add', 'role', 'clerk', '--can', 'invoices:read:all').status === 0 && file('app/api/payments.ts').includes(".use('*', requireUser, allow('payments'))"), 'a clerk who reads invoices, with no payments rights; the payments router answers through allow()')
   const green = checkOf()
   ok(green.ok && ['memberships', 'packs', 'invoices'].every((t) => green.probe.payments?.includes(t)) && green.tests.failed === 0 && green.probe.accounts?.includes('parent'), `check is green; the payments probe ran on every payable table (${brief(green)} ${JSON.stringify(green.probe?.payments)} ${JSON.stringify(green.warnings).slice(0, 300)})`)
   const tried = pcli('try')
@@ -4972,6 +5011,9 @@ async function paymentsSection() {
     ['a parent pays a charge of another family', [['app/api/parent-payments.ts', 'where(and(eq(payments.id, id), mine(account, payments.familyId), ofTheirRows(account)))', 'where(eq(payments.id, id))']], /let parent B start a payment/],
     ['a webhook with another amount marks the charge paid', [['app/api/_billing.ts', 'else if (r.amountCents !== payment.amountCents || r.currency.toUpperCase() !== payment.currency) {', 'else if (Number(r.amountCents) < 0) {']], /paid 1 \w+ instead of 4321/],
   ]
+  // Before 0.10 the router had no allow(): a role without payments rights charged a row it reads and got the charge back.
+  const openCharge = broken([['app/api/payments.ts', ".use('*', requireUser, allow('payments'))", ".use('*', requireUser)"]])
+  ok(!openCharge.ok && openCharge.errors.some((e) => e.check === 'rights' && e.file === 'app/api/payments.ts' && /POST \/payments\/charge answers \d+ to the clerk role, which may not create payments/.test(e.message)), `check fails when the payments router lets a role without payments rights charge (${brief(openCharge)})`)
   for (const [what, edits, expect] of cases) {
     const c = broken(edits)
     ok(!c.ok && c.errors.some((e) => e.check === 'payments' && expect.test(e.message)), `check fails when ${what} (${brief(c)})`)
@@ -6964,6 +7006,8 @@ async function leaksSection() {
     ['add', 'role', 'intern', '--can', 'quotes:read:all', '--can', 'deals:read:all', '--can', 'tasks:write'],
     ['add', 'role', 'lead', '--can', 'contacts:write:all'],
     ['add', 'role', 'accountant', '--can', 'invoices:read:all'],
+    // The desk changes every deal and its lines but hands nothing to another person (no reassign).
+    ['add', 'role', 'desk', '--can', 'deals:write:all', '--can', 'lines:write:all', '--can', 'products:read:all'],
     ['add', 'accounts', 'client', '--record', 'companies', '--sees', 'tickets', '--by', 'company'],
     ['add', 'job', 'monthly', '--every', '1mo'],
   ]
@@ -6976,7 +7020,7 @@ async function leaksSection() {
   // The lead changes contacts but deletes none (a delete clears the link of other people's deals).
   rightsText = rightsText
     .replace("  support: {\n    tickets: { rows: 'all', can: WORK },\n    deals: { rows: 'all', can: LOOK },", "  support: {\n    tickets: { rows: 'all', can: WORK },\n    deals: { rows: 'all', can: LOOK, hide: ['amountCents'] },")
-    .replace("    invoices: { rows: 'all', can: LOOK },\n  },\n  // crmrails:rights", "    invoices: { rows: 'all', can: LOOK, hide: ['dealId'] },\n  },\n  // crmrails:rights")
+    .replace("  accountant: {\n    invoices: { rows: 'all', can: LOOK },", "  accountant: {\n    invoices: { rows: 'all', can: LOOK, hide: ['dealId'] },")
     .replace("  lead: {\n    contacts: { rows: 'all', can: WORK },", "  lead: {\n    contacts: { rows: 'all', can: ['read', 'create', 'update'] },")
   writeFileSync(rightsPath, rightsText)
   ok(rightsText.includes("deals: { rows: 'all', can: LOOK, hide: ['amountCents'] },\n    companies") && rightsText.includes("contacts: { rows: 'all', can: ['read', 'create', 'update'] }") && rightsText.includes("hide: ['dealId']") && rightsText.includes("'quotes.number',") && rightsText.includes("tickets: { rows: 'own', can: EVERYTHING }"), `app/rights.ts: hidden amounts and deals by design; quotes.number unique for everyone (GLOBAL_UNIQUE); managers hand tickets on (${rightsText.slice(rightsText.indexOf('RIGHTS:'), rightsText.indexOf('ACCOUNT_RIGHTS')).replace(/\n\s*/g, ' ').slice(0, 900)})`)
@@ -7213,6 +7257,38 @@ export const monthly: Job = {
   const acc = rightsText.match(/ {2}client: \{ record: 'companies', rights: \{[^\n]*\n/)[0]
   const hiddenAcc = tryCase({ 'app/rights.ts': [[acc, acc.replace("tickets: { rows: 'companyId', can: LOOK }", "tickets: { rows: 'companyId', can: LOOK, hide: ['subject'] }")]] })
   ok(hiddenAcc.ok, `ACCOUNT_RIGHTS hide drops a column from the client's own routes without code changes (${brief(hiddenAcc)})`)
+
+  // Reassign through the parent (A): a line takes its owner from its deal; moving it under another manager's deal hands it over.
+  const handLine = "    if (handsOver(user, 'lines', { ...data, ...owner }, before) && !can(user, 'lines', 'reassign')) throw new HTTPException(403, { message: 'your role may not hand rows to another person' })\n"
+  const moveFree = tryCase({ 'app/api/lines.ts': [[handLine, '']] })
+  ok(has(moveFree, 'rights', 'app/api/lines.ts', 'PATCH /lines/:id', 'the desk role', "under another person's row of deals (dealId)", 'reassign'), `reassign: a desk that moves its line under another manager's deal (the owner follows the deal) without reassign is flagged (${brief(moveFree)})`)
+  const unseen = tryCase({ 'app/api/lines.ts': [[handLine, ''], ['    .where(and(eq(deals.id, id), visibleTo(user, deals.ownerId)))', '    .where(eq(deals.id, id))']] })
+  ok(unseen.errors.some((e) => e.file === 'app/api/lines.ts' && e.message.includes('PATCH /lines/:id') && !!e.fix), `a PATCH that moves a row under a deal its caller may not see is flagged (${brief(unseen)})`)
+
+  // F: My account (password, two-factor sign-in) opens for every role, not only admins and managers.
+  const opens = spawnSync('bun', ['-e', "import { pageOpens } from './app/rights'; console.log(JSON.stringify([pageOpens('support', '/account'), pageOpens('support', '/quotes'), pageOpens('support', '/tickets')]))"], { cwd: lapp, encoding: 'utf8' })
+  ok(opens.stdout.trim() === '[true,false,true]', `My account opens for a role beyond admin and manager; a table it may not read does not (${opens.stdout.trim()}${opens.stderr.slice(0, 200)})`)
+
+  // The upgrade of these fixes: lines.ts, quotes.ts and invoices.ts (owner from the deal), the setup code of the first admin
+  // and My account, each as crmrails wrote it before 0.10, come back word for word.
+  {
+    const files = ['app/api/lines.ts', 'app/api/quotes.ts', 'app/api/invoices.ts', 'app/api/auth.ts', 'app/ui/App.tsx', 'app/rights.ts']
+    const fresh = Object.fromEntries(files.map((f) => [f, readFileSync(file(f), 'utf8')]))
+    const older = Object.fromEntries(files.map((f) => [f, genFixesBefore010(f, fresh[f])]))
+    const downgraded = files.filter((f) => older[f] !== fresh[f])
+    for (const f of files) writeFileSync(file(f), older[f])
+    const up = lcli('upgrade')
+    const same = files.filter((f) => readFileSync(file(f), 'utf8') === fresh[f])
+    const diff = files.filter((f) => !same.includes(f)).map((f) => { const a = readFileSync(file(f), 'utf8').split('\n'), b = fresh[f].split('\n'), i = a.findIndex((l, n) => l !== b[n]); return ` ${f}:${i + 1} ${JSON.stringify(a[i])} vs ${JSON.stringify(b[i])}` }).join('')
+    for (const f of files) writeFileSync(file(f), fresh[f])
+    ok(up.status === 0 && downgraded.length === files.length && same.length === files.length && ['needs reassign', 'the first admin of a deployed app needs the setup code', 'My account opens for every role'].every((x) => up.stdout.includes(x)), `crmrails upgrade gives these generated files of an earlier app the fixes, word for word (${downgraded.length} downgraded, ${same.length}/${files.length} the same${diff}; ${up.stdout.split('\n').filter((l) => l.includes('generated code')).join(' | ').slice(0, 600)}${up.stderr.slice(0, 200)})`)
+    // A hand-edited auth.ts is left as it is, with what to do by hand.
+    writeFileSync(file('app/api/auth.ts'), genFixesBefore010('app/api/auth.ts', fresh['app/api/auth.ts']))
+    writeFileSync(file('app/ui/App.tsx'), genFixesBefore010('app/ui/App.tsx', fresh['app/ui/App.tsx']).replace('<SignIn setup={me.data.needsSetup} onDone={me.reload} />', '<SignIn setup={!!me.data.needsSetup} onDone={me.reload} />'))
+    const hand = lcli('upgrade')
+    ok(hand.status === 1 && hand.stdout.includes('by hand: app/api/auth.ts and app/ui/App.tsx: while SETUP_CODE is set') && !readFileSync(file('app/api/auth.ts'), 'utf8').includes('setupCodeOk'), `a changed first-admin form leaves both files as they are, with what to do by hand (${hand.status} ${hand.stdout.split('\n').filter((l) => l.includes('by hand')).join(' | ').slice(0, 300)})`)
+    for (const f of files) writeFileSync(file(f), fresh[f])
+  }
 
   const t1 = Date.now()
   const after = checkOf()
@@ -8362,6 +8438,42 @@ function swapAll(text, pairs, what) {
   return text
 }
 
+/** Generated files as crmrails wrote them before the fixes of 0.10 (ensureGenFixes in src/lib/upgrade.mjs undoes this). */
+function genFixesBefore010(rel, now) {
+  if (rel === 'app/rights.ts') return swapAll(now, [["  return !table || table === 'account' || !!", '  return !table || !!'], ['other roles Home, My account and the tables', 'other roles Home and the tables']], rel)
+  if (rel === 'app/ui/App.tsx')
+    return swapAll(now, [
+      [' setupCode={me.data.setupCode}', ''],
+      ["function SignIn({ setup, setupCode, onDone }: { setup: boolean; setupCode?: boolean; onDone: () => void }) {\n  // The setup code of a server comes in the link crmrails ship prints (#/?setup=…), or is typed in.\n  const [form, setForm] = useState({ name: '', email: '', password: '', code: '', setupCode: new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('setup') ?? '' })\n", "function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {\n  const [form, setForm] = useState({ name: '', email: '', password: '', code: '' })\n"],
+      ["          {setup && setupCode && (\n            <Field label={t('Setup code')} help={t('Shown when the app was put online (SETUP_CODE in .env.production).')}>\n              <Input value={form.setupCode} onChange={set('setupCode')} autoComplete=\"off\" required />\n            </Field>\n          )}\n", ''],
+    ], rel)
+  if (rel === 'app/api/auth.ts') {
+    const at = now.indexOf('/**\n * SETUP_CODE')
+    return swapAll(now, [
+      [now.slice(at, now.indexOf('\n}\n', at) + 4), ''],
+      ["import { createHash, timingSafeEqual } from 'node:crypto'\n", ''],
+      ['  // Current user, and whether the app still needs its first (admin) account (and its setup code).', '  // Current user, and whether the app still needs its first (admin) account.'],
+      [', setupCode: total === 0 && !!process.env.SETUP_CODE })', ' })'],
+      ['creates the first admin. On a server, with the setup code ship printed.', 'creates the first admin.'],
+      [", setupCode: z.string().max(200).optional() })), async (c) => {", ' })), async (c) => {'],
+      ["    if (!setupCodeOk(c.req.valid('json').setupCode)) throw new HTTPException(403, { message: 'the setup code is wrong' })\n", ''],
+    ], rel)
+  }
+  // A router whose rows take their owner from a link: no reassign check on a move.
+  return now
+    .replace(/(\n {4}\/\/ Moved to another ([^\n:]*): it now belongs to that \2's owner); a move that hands it to another person needs reassign\.\n( {4}const owner = [^\n]*\n) {4}if \(handsOver\(user, '\w+', \{ \.\.\.data, \.\.\.owner \}, before\)[^\n]*\n/, '$1.\n$3')
+    .replace(/^import \{ allow, can, handsOver \} from '\.\/_rights'$/m, "import { allow } from './_rights'")
+}
+
+/** app/api/_<booking>.ts as crmrails wrote it before 0.10: ownRows gave every booking to anyone no resource row links to. */
+function ownRowsBefore010(now) {
+  return now
+    .replace(/  if \(mine\.length\) return mine\.map\(\(r\) => r\.id\)\n  \/\/ No [^\n]*\n  return rightOf\(user\.role, '\w+'\)\?\.rows === 'all' \? null : \[\]\n/, '  return mine.length ? mine.map((r) => r.id) : null\n')
+    .replace(/  \/\/ (.*) have no link to accounts: a role with rows: 'all' on \w+ in app\/rights\.ts \(the front desk\) works on every\n  \/\/ one, any other on none\. With a user:ref:users field on (\w+), each linked person gets their own:\n  \/\/   const mine = ([^\n]*)\n  \/\/   if \(mine\.length\) return mine\.map\(\(r\) => r\.id\)\n  return rightOf[^\n]*\n/, (_, name, R, mine) => `  // ${name} have no link to accounts: everyone signed in works on every one. With a user:ref:users field on ${R}:\n  //   if (user.role === 'admin') return null\n  //   const mine = ${mine}\n  //   return mine.length ? mine.map((r) => r.id) : null\n  return null\n`)
+    .replace(/null = every one \(admins, and the front desk: rows: 'all' on \w+ in app\/rights\.ts(, whose account no ([^)]*) links to)?\)\./, (_, x, who) => `null = every one (admins, and the front desk${who ? ` — everyone whose account no ${who} links to` : ''}).`)
+    .replace("import { rightOf } from './_rights'\n", '')
+}
+
 /** ofVisibleRows as crmrails 0.9.1 wrote it in app/api/payments.ts. */
 function ofVisible091() {
   return "/** Charges whose paid row this user may see (whatever the row's status: a paid invoice too). */\nfunction ofVisibleRows(user: SessionUser) {\n  const parts = Object.entries(PAYABLE).map(([table, p]) => and(eq(payments.paidTable, table), inArray(payments.paidId, db.select({ id: p.id }).from(p.id.table).where(visibleTo(user, p.owner)))))\n  return parts.length ? or(...parts) : sql`1 = 0`\n}\n\n"
@@ -8382,7 +8494,8 @@ function paymentsTs091(now) {
       ['rows: await markGone(rows), total', 'rows, total'],
       ['livePayment(', 'visiblePayment('],
       [', sql, notInArray }', ', sql }'],
-      ["import { rightOf } from './_rights'\n", ''],
+      ["import { allow, rightOf } from './_rights'\n", ''],
+      ["  // app/rights.ts: a role without payments (or with read only) gets 403 on what it may not do: charge, pay, mark paid.\n  .use('*', requireUser, allow('payments'))\n", "  .use('*', requireUser)\n"],
     ],
     'app/api/payments.ts',
   )

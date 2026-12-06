@@ -1181,8 +1181,9 @@ async function main() {
       return false
     }
   }
-  // The routers of tables made by crmrails add entity / add booking / add classes: each one serves its table through allow().
-  const roleTables = new Set([...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {})])
+  // The routers of tables made by crmrails add entity / add booking / add classes (and the payments router of add payments):
+  // each one serves its table through allow().
+  const roleTables = new Set([...Object.keys(config.entities ?? {}), ...Object.keys(config.bookings ?? {}), ...Object.keys(config.classes ?? {}), ...((config as { payments?: Record<string, unknown> }).payments ? ['payments'] : [])])
 
   // ---- accounts (crmrails add accounts): account B of each kind never reads, changes or adds to account A's rows ----
   /** A body for a new row of table t: every column a form would send, links to planted rows, then `overrides`. */

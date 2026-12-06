@@ -15,7 +15,7 @@ import { makeTransport, parseHost } from '../deploy/transport.mjs'
 import * as plan from '../deploy/plan.mjs'
 import { dialectOf } from '../lib/dialect.mjs'
 import { ensureDeployFiles } from '../lib/upgrade.mjs'
-import { appName, errorsReport, log, newProblems, ownerNotice, postgresProblem, print, problemSummary, problemsWarning, productionEnv, releaseId } from '../deploy/common.mjs'
+import { appName, errorsReport, log, newProblems, ownerNotice, postgresProblem, print, problemSummary, problemsWarning, productionEnv, releaseId, ensureSetupCode, firstAdmin } from '../deploy/common.mjs'
 import { FLY_MEMORY, backupFly, deployFly, errorsFly, flyMemory, flyTarget, initFly, isFly, restoreFly, rollbackFly, statusFly } from '../deploy/fly.mjs'
 import { PROVIDER_NAMES, provisionServer } from '../deploy/providers.mjs'
 
@@ -155,9 +155,12 @@ async function init(root, o) {
     print({ ok: false, target: o.name, steps, error: r.error })
     return 1
   }
+  // The first admin account of the new app needs a code only the person shipping it has (SETUP_CODE).
+  const setupCode = ensureSetupCode(root, { dry: o.dry })
   const secret = uploadSecrets(root, t, tr)
   if (secret) steps.push(secret)
   else steps.push('no .env.production here: shared/.env is empty; put server secrets (API keys) in .env.production and run ship')
+  if (setupCode) steps.push(firstAdmin(t.domain ? `https://${t.domain}` : t.local ? `http://127.0.0.1:${t.port}` : `http://<server>:${t.port}`, setupCode))
   print({ ok: true, target: o.name, host: tr.describe, dir: t.dir, steps, next: o.dry ? 'dry run: nothing was changed' : 'crmrails ship' })
   return 0
 }
@@ -195,12 +198,15 @@ async function deploy(root, o) {
   const fail = (step, error) => Object.assign(out, { ok: false, step, error })
   let prev = ''
   let switched = false
+  // The first admin account needs a code only the person shipping it has (SETUP_CODE in .env.production).
+  let setupCode = null
   try {
     // 3. RELEASE
     out.step = 'release'
     log(`upload to ${tr.describe}:${t.dir}/releases/${id}`)
     const up = tr.upload(root, `${t.dir}/releases/${id}`)
     if (up.status !== 0) throw Object.assign(new Error(`upload failed: ${(up.stderr ?? '').trim()}`), { step: 'release' })
+    setupCode = ensureSetupCode(root, { dry: o.dry })
     const secret = uploadSecrets(root, t, tr)
     if (secret) log(secret)
     const rel = exec(tr, plan.releaseScript(t, id), 'release')
@@ -281,6 +287,7 @@ async function deploy(root, o) {
   if (prev) out.previous = prev
   if (snap) out.snapshot = snap
   out.url = t.domain ? `https://${t.domain}` : t.local ? `http://127.0.0.1:${t.port}` : `http://<server>:${t.port} (no domain: Caddy is not set up)`
+  if (setupCode) out.firstAdmin = firstAdmin(out.url.replace(/ \(.*$/, ''), setupCode)
   if (o.dry) out.note = 'dry run: nothing was uploaded, nothing changed'
   print(out)
   return 0
