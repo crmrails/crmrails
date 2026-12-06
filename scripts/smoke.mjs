@@ -3074,6 +3074,14 @@ async function tenantsSection() {
     ok((await anonT('POST', `/forms/contact-us/${slugA}`, { name: 'Visitor' })).body.ok === true, 'a public form names its organization in the path')
     ok((await a('GET', '/contacts')).body.rows.some((c) => c.name === 'Visitor') && !(await b('GET', '/contacts')).body.rows.some((c) => c.name === 'Visitor'), 'the visitor became a contact of that organization only')
     ok((await anonT('POST', '/forms/contact-us/no-such-org', { name: 'Lost' })).status === 404, 'a form with an unknown organization answers 404')
+    // Ann, the app's first user, ends up in Bob's organization (moved there in the database): the app's first user is no
+    // longer in its first organization. The Changes page still answers the admins of the first organization (Acme: Max),
+    // never Bob.
+    const maxAdmin = await a('PATCH', `/users/${maxMe.user.id}`, { role: 'admin' })
+    sqlite(join(tapp, 'data.db'), `(db) => db.run('UPDATE users SET org_id = ${Number(meB.user.orgId)} WHERE id = ${Number(meA.user.id)}')`)
+    const bobNow = await b('GET', '/changes')
+    const maxNow = await am('GET', '/changes')
+    ok(maxAdmin.status === 200 && bobNow.status === 403 && maxNow.status === 200, `with the app's first user in another organization, the Changes page answers an admin of the first organization, not the admin of the organization that signed up next (max ${maxAdmin.status}; bob ${bobNow.status}, max ${maxNow.status})`)
   } finally {
     await stopServer()
   }
@@ -5055,8 +5063,38 @@ async function paymentsSection() {
   await new Promise((r) => stripeApi.listen(SP, '127.0.0.1', r))
   const PPORT = await freePort()
   const WHSEC = 'whsec_smoke_test'
+  const payEnv = { PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}`, TRUST_PROXY: '1', PROBLEMS_QUIET: 'off' }
+  const payDb = join(papp, 'data.db')
+  const signatureRows = () => sqlite(payDb, "(db) => db.query(\"SELECT level, cause, count FROM errors WHERE kind = 'payment' ORDER BY id\").all()")
+  const signatureMail = () => sqlite(payDb, "(db) => db.query(\"SELECT subject FROM mail_outbox WHERE subject LIKE 'A problem in the app%' OR subject LIKE 'Problems in the app%'\").all()")
+  const settle = async (cond) => {
+    for (let i = 0; i < 30 && !cond(); i++) await new Promise((r) => setTimeout(r, 100))
+  }
+  // The app's webhook secret is not the provider's (rotated at Stripe, or mistyped here): every webhook is refused, each
+  // from another of Stripe's addresses, right after a start, when no address is known yet. Nothing was verified in the last
+  // hour, so it is one error and the owner is told.
+  await startServer({ ...payEnv, STRIPE_WEBHOOK_SECRET: 'whsec_before_rotation' }, { cwd: papp, port: PPORT })
+  try {
+    await session(PPORT)('POST', '/auth/setup', { email: 'boss@pay.test', password: 'secret123', name: 'Boss' })
+    const rotated = []
+    for (let i = 0; i < 6; i++) {
+      const body = JSON.stringify({ id: `evt_rotated_${i}`, type: 'checkout.session.completed', data: { object: {} } })
+      const t = Math.floor(Date.now() / 1000)
+      rotated.push((await fetchAgain(`http://localhost:${PPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': `t=${t},v1=${createHmac('sha256', WHSEC).update(`${t}.${body}`).digest('hex')}`, 'x-forwarded-for': `198.51.100.${20 + i}` }, body })).status)
+    }
+    await settle(() => signatureMail().length > 0)
+    await new Promise((r) => setTimeout(r, 300))
+    const rotatedSeen = { rows: signatureRows(), mail: signatureMail() }
+    ok(
+      rotated.every((st) => st === 400) && rotatedSeen.rows.some((r) => r.level === 'error' && r.cause === 'signature') && rotatedSeen.mail.length === 1 && rotatedSeen.mail[0].subject.includes('signature does not match'),
+      `a webhook secret that is not the provider's refuses every webhook from any address after a fresh start, and reaches the owner as one error (${JSON.stringify(rotatedSeen)})`,
+    )
+  } finally {
+    await stopServer()
+  }
+  sqlite(payDb, "(db) => { db.run('DELETE FROM errors'); db.run('DELETE FROM mail_outbox'); return true }")
   // TRUST_PROXY: the pay-link requests of the later cases come from addresses of their own (X-Forwarded-For), past the rate limit the earlier ones use up.
-  await startServer({ PAYMENTS_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_smoke', STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_API_URL: `http://127.0.0.1:${SP}`, APP_URL: `http://localhost:${PPORT}`, TRUST_PROXY: '1', PROBLEMS_QUIET: 'off' }, { cwd: papp, port: PPORT })
+  await startServer(payEnv, { cwd: papp, port: PPORT })
   const hook = async (event, { secret = WHSEC, signature } = {}) => {
     const body = JSON.stringify(event)
     const t = Math.floor(Date.now() / 1000)
@@ -5071,7 +5109,7 @@ async function paymentsSection() {
     const m = session(PPORT)
     const m2 = session(PPORT)
     const visitor = session(PPORT)
-    await admin('POST', '/auth/setup', { email: 'boss@pay.test', password: 'secret123', name: 'Boss' })
+    await admin('POST', '/auth/login', { email: 'boss@pay.test', password: 'secret123' })
     for (const [who, email] of [
       [m, 'mia@pay.test'],
       [m2, 'max@pay.test'],
@@ -5081,18 +5119,20 @@ async function paymentsSection() {
     }
     const statusOf = async (id) => (await m('GET', `/payments/${id}`)).body.status
 
-    // Unsigned webhooks from one address, before the provider ever delivered a verified one: anyone can post them, so they
-    // stay warnings in the error log and never reach the owner (nor use up the owner's once-a-day message).
+    // Unsigned webhooks from one stranger's address while the provider's own keep passing: anyone can post them, so they stay
+    // warnings in the error log and never reach the owner (nor use up the owner's once-a-day message).
     const anonymous = []
-    for (let i = 0; i < 20; i++) anonymous.push((await fetchAgain(`http://localhost:${PPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.77' }, body: JSON.stringify({ id: `evt_anon_${i}`, type: 'checkout.session.completed', data: { object: {} } }) })).status)
-    const anonDb = join(papp, 'data.db')
-    const anonRows = () => sqlite(anonDb, "(db) => db.query(\"SELECT level, cause, count FROM errors WHERE kind = 'payment' ORDER BY id\").all()")
-    for (let i = 0; i < 30 && (anonRows()[0]?.count ?? 0) < 20 && !anonRows().some((r) => r.level === 'error'); i++) await new Promise((r) => setTimeout(r, 100))
+    const genuine = []
+    for (let i = 0; i < 20; i++) {
+      if (i % 5 === 0) genuine.push(await hook({ id: `evt_hello_${i}`, type: 'customer.created', data: { object: {} } }))
+      anonymous.push((await fetchAgain(`http://localhost:${PPORT}/api/pay/webhook/stripe`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.77' }, body: JSON.stringify({ id: `evt_anon_${i}`, type: 'checkout.session.completed', data: { object: {} } }) })).status)
+    }
+    for (let i = 0; i < 30 && (signatureRows()[0]?.count ?? 0) < 20 && !signatureRows().some((r) => r.level === 'error'); i++) await new Promise((r) => setTimeout(r, 100))
     await new Promise((r) => setTimeout(r, 500))
-    const anonSeen = { rows: anonRows(), mail: sqlite(anonDb, "(db) => db.query(\"SELECT subject FROM mail_outbox WHERE subject LIKE 'A problem in the app%' OR subject LIKE 'Problems in the app%'\").all()") }
+    const anonSeen = { rows: signatureRows(), mail: signatureMail() }
     ok(
-      anonymous.every((st) => st === 400) && anonSeen.rows.length === 1 && anonSeen.rows[0].level === 'warning' && anonSeen.rows[0].cause === 'signature-once' && anonSeen.rows[0].count === 20 && anonSeen.mail.length === 0,
-      `20 unsigned webhooks from one address before any verified one are warnings only; the owner gets no message (${JSON.stringify(anonSeen)})`,
+      genuine.every((st) => st === 200) && anonymous.every((st) => st === 400) && anonSeen.rows.length === 1 && anonSeen.rows[0].level === 'warning' && anonSeen.rows[0].cause === 'signature-once' && anonSeen.rows[0].count === 20 && anonSeen.mail.length === 0,
+      `20 unsigned webhooks from a stranger's address while verified ones keep passing are warnings only; the owner gets no message (${genuine.join(',')}; ${JSON.stringify(anonSeen)})`,
     )
 
     // A dance school: monthly fees per family, each parent pays their own.
@@ -5159,12 +5199,6 @@ async function paymentsSection() {
     await visitor('GET', `/pay/link/${token}?status=paid&session_id=${linkSession}`)
     const event = completed(linkSession, invCharge.id, 25000)
     // The error log: one refused webhook (anyone can post one) is a warning; the owner hears only when they repeat, once.
-    const payDb = join(papp, 'data.db')
-    const signatureRows = () => sqlite(payDb, "(db) => db.query(\"SELECT level, cause, count FROM errors WHERE kind = 'payment' ORDER BY id\").all()")
-    const signatureMail = () => sqlite(payDb, "(db) => db.query(\"SELECT subject FROM mail_outbox WHERE subject LIKE 'A problem in the app%' OR subject LIKE 'Problems in the app%'\").all()")
-    const settle = async (cond) => {
-      for (let i = 0; i < 30 && !cond(); i++) await new Promise((r) => setTimeout(r, 100))
-    }
     const forged = await hook(event, { secret: 'whsec_not_the_one' })
     await settle(() => signatureRows().length > 0)
     await new Promise((r) => setTimeout(r, 300))
@@ -5183,6 +5217,15 @@ async function paymentsSection() {
     let limited = false
     for (let i = 0; i < 12 && !limited; i++) limited = (await visitor('POST', `/pay/link/${token}`)).status === 429
     ok(limited, 'paying by link is rate-limited')
+    // Behind the proxy (TRUST_PROXY) the caller is the last X-Forwarded-For entry, the one the proxy added: entries the caller
+    // put before it, and a Fly-Client-IP header off Fly, change neither the address nor its rate limit.
+    const spoofed = []
+    for (let i = 0; i < 12; i++) spoofed.push((await visitor('POST', `/pay/link/${'y'.repeat(32)}`, undefined, { 'x-forwarded-for': `198.51.100.${i}, 203.0.113.99`, 'fly-client-ip': `198.51.100.${i}` })).status)
+    const ipOf = spawnSync('bun', ['-e', `import { clientIp } from './app/api/_guard.ts'; const c = (h) => ({ req: { header: (n) => h[n] }, env: { ip: '10.0.0.5' } }); console.log(JSON.stringify([clientIp(c({ 'fly-client-ip': '192.0.2.7', 'x-forwarded-for': '198.51.100.1, 192.0.2.7' })), clientIp(c({ 'x-forwarded-for': '198.51.100.1, 192.0.2.8' }))]))`], { cwd: papp, encoding: 'utf8', env: { ...process.env, TRUST_PROXY: '1', FLY_APP_NAME: 'smoke' } })
+    ok(
+      spoofed.slice(0, 10).every((st) => st === 404) && spoofed.slice(10).every((st) => st === 429) && ipOf.stdout.trim().split('\n').pop() === '["192.0.2.7","192.0.2.8"]',
+      `a caller who writes other addresses before the proxy's in X-Forwarded-For (or a Fly-Client-IP off Fly) keeps one address and one rate limit; on Fly, Fly-Client-IP names the caller (${spoofed.join(',')}; ${ipOf.stdout.trim().slice(-200)} ${ipOf.stderr.trim().slice(-200)})`,
+    )
 
     // Bank transfer: staff mark it paid by hand, and refunded.
     const inv2 = (await m('POST', '/invoices', { title: 'Costumes', amountCents: 4000 })).body
@@ -6283,6 +6326,17 @@ process.exit(0)`
     cleaned.length === 4 && !['abc', 'x1', 'yz', 'key=k', 'hunter2', "'ab'", 'Acme', 'Main St'].some((v) => cleaned.join('\n').includes(v)) && cleaned[0] === 'login failed: password=<secret>' && cleaned[3].startsWith('Key (name, address)=(') && cleaned[3].includes('already exists'),
     `cleanMessage masks password=, token=, secret=, key= values of any length and quoted, and the values of Key (columns)=(values), keeping the columns (${JSON.stringify(cleaned)})`,
   )
+  // A long message costs no more than a short one: only its first 4000 characters go through the patterns (500 are kept);
+  // a quoted value of a failed query that the cut leaves open goes whole.
+  const longRun = spawnSync('bun', ['-e', `import { cleanMessage } from './app/api/_clean.ts'; const t = performance.now(); const out = [cleanMessage('a'.repeat(100000)), cleanMessage("Failed query: insert into notes values ('" + 'q'.repeat(5000) + " the note')\\nparams: 1")]; console.log(JSON.stringify({ ms: Math.round(performance.now() - t), out }))`], { cwd: P.dir, encoding: 'utf8', timeout: 60000 })
+  const longOut = (() => {
+    try {
+      return JSON.parse(longRun.stdout.trim().split('\n').pop())
+    } catch {
+      return { ms: Infinity, out: [longRun.stderr.slice(-300)] }
+    }
+  })()
+  ok(longOut.ms < 1500 && longOut.out[0].length <= 500 && longOut.out[1].startsWith('Failed query: insert into notes values') && !/q{10}/.test(longOut.out[1]) && !longOut.out[1].includes('the note'), `cleanMessage of a 100 000-character message takes as long as of a short one (${longOut.ms} ms; ${JSON.stringify(longOut.out).slice(0, 200)})`)
   writeFileSync(P.file('app/jobs/index.ts'), jobsNow)
   const again = P.run('upgrade')
   const afterUp = P.checkOf()
@@ -7964,6 +8018,7 @@ async function everydaySection() {
 
   // A role that reads everyone's Activity but may not see amounts of money or prices (nor e-mails: the team is admins').
   const auditorRole = run('add', 'role', 'auditor', '--can', 'clients:read:all')
+  const checkerRole = run('add', 'role', 'checker', '--can', 'clients:read:all')
   const rightsPath = x.file('app/rights.ts')
   const rightsText = readFileSync(rightsPath, 'utf8')
   const auditorAt = rightsText.indexOf('  auditor: {\n')
@@ -7971,6 +8026,13 @@ async function everydaySection() {
   const auditorLines = rightsText.slice(auditorAt, auditorEnd).split('\n').filter((l) => !/^\s+(activities|payments|invoices|invoiceLines):/.test(l))
   auditorLines.splice(1, 0, "    activities: { rows: 'all', can: LOOK },", "    payments: { rows: 'all', can: LOOK, hide: ['amountCents'] },", "    invoices: { rows: 'all', can: LOOK, hide: ['paidCents'] },", "    invoiceLines: { rows: 'all', can: LOOK, hide: ['unitCents'] },")
   if (auditorAt >= 0 && auditorEnd > auditorAt) writeFileSync(rightsPath, rightsText.slice(0, auditorAt) + auditorLines.join('\n') + rightsText.slice(auditorEnd))
+  // A role that reads everyone's Activity and its own payments, invoices and prices in full (rows 'own', nothing hidden).
+  const checkerText = readFileSync(rightsPath, 'utf8')
+  const checkerAt = checkerText.indexOf('  checker: {\n')
+  const checkerEnd = checkerText.indexOf('\n  },', checkerAt)
+  const checkerLines = checkerText.slice(checkerAt, checkerEnd).split('\n').filter((l) => !/^\s+(activities|payments|invoices|invoiceLines):/.test(l))
+  checkerLines.splice(1, 0, "    activities: { rows: 'all', can: LOOK },", "    payments: { rows: 'own', can: LOOK },", "    invoices: { rows: 'own', can: LOOK },", "    invoiceLines: { rows: 'own', can: LOOK },")
+  if (checkerAt >= 0 && checkerEnd > checkerAt) writeFileSync(rightsPath, checkerText.slice(0, checkerAt) + checkerLines.join('\n') + checkerText.slice(checkerEnd))
 
   // The server as `bun run start` runs it (production), APP_TZ Moscow, the server's own clock in Toronto.
   const envNow = existsSync(x.file('.env')) ? readFileSync(x.file('.env'), 'utf8') : ''
@@ -8028,6 +8090,16 @@ async function everydaySection() {
       auditRead.some((r) => /^Olga Owner: Price changed on INV-[^:]*: Massage$/.test(r)) && !auditRead.some((r) => r.includes('@everyday.test') || /\$\d/.test(r) || r.includes('\u001e') || r.includes('\u001f')) &&
       invitedLine?.entity === 'invite' && (after.body ?? []).some?.((a) => a.entity === 'invite' && a.summary === 'Invited Sam Staff (sam@everyday.test) as manager'),
     `a role that reads all of Activity but hides amounts and prices sees the admin's payment, price change, invitation and removal without them or the e-mails; invitations are logged as invites (${auditorRole.stderr.trim().slice(-200)} ${JSON.stringify(auditRead).slice(0, 700)})`,
+  )
+  // The checker reads only its own rows of payments and invoices: in lines someone else wrote, the amounts and prices stay out.
+  const checker = session(port)
+  await addPerson(admin, { email: 'chen@everyday.test', name: 'Chen', role: 'checker', port })
+  await checker('POST', '/auth/login', { email: 'chen@everyday.test', password: 'secret123' })
+  const checked = await checker('GET', '/activity')
+  const checkRead = (checked.body ?? []).map?.((a) => `${a.userName}: ${a.summary}`) ?? []
+  ok(
+    checkerRole.status === 0 && checkerAt >= 0 && checked.status === 200 && checkRead.some((r) => r.startsWith('Olga Owner: Payment recorded for INV-')) && checkRead.some((r) => /^Olga Owner: Price changed on INV-[^:]*: Massage$/.test(r)) && !checkRead.some((r) => /\$\d/.test(r)) && !(checked.body ?? []).some?.((a) => 'by' in a),
+    `a role that reads all of Activity but only its own payments and invoices sees the admin's payment and price change without the amounts (${checkerRole.stderr.trim().slice(-200)} ${JSON.stringify(checkRead).slice(0, 500)})`,
   )
   // (the rights as add role wrote them again: the hand-written lines were only for this case)
   if (auditorAt >= 0) writeFileSync(rightsPath, rightsText)
@@ -8120,6 +8192,8 @@ async function everydaySection() {
   }
   await stopServer()
 
+  // (the history of a record, as crmrails add comments writes it, for the upgrade case below)
+  const commented = run('add', 'comments', 'clients')
   // An app made before: crmrails upgrade brings the days and times, the reload after an action and the time zone to it.
   const kitPath = x.file('app/ui/kit.tsx')
   const legacy = readFileSync(join(ROOT, 'src', 'lib', 'legacy', 'kit-0.9.tsx'), 'utf8')
@@ -8130,16 +8204,41 @@ async function everydaySection() {
   writeFileSync(kitPath, kitNow.replace(piece('// ---- days and times ----', '/** A stored file:'), part('times')).replace(piece('/** A text field; type="date"', 'export function Select('), part('input')).replace(piece('/** What useQuery reloads after an action', '/**\n * primary: the one main action'), part('queries')))
   writeFileSync(x.file('app/ui/main.tsx'), readFileSync(join(ROOT, 'src', 'lib', 'legacy', 'main-0.9.tsx'), 'utf8'))
   edit(x.file('app/api/health.ts'), ', tz: process.env.APP_TZ || undefined })', ' })')
-  rmSync(x.file('app/api/_events.ts'))
+  // app/api/_events.ts as an earlier 0.10 build wrote it: logEvent and amount, no onlyFor or forReader.
+  const eventsNow = readFileSync(x.file('app/api/_events.ts'), 'utf8')
+  writeFileSync(x.file('app/api/_events.ts'), eventsNow.replace("import { rightOf } from './_rights'\n", '').replace(eventsNow.slice(eventsNow.indexOf('// A guarded part as stored:'), eventsNow.indexOf('/** An amount of money')), ''))
   // GET /api/activity as crmrails wrote it before lines were rendered for their reader
   const activityNow = readFileSync(x.file('app/api/activity.ts'), 'utf8')
-  writeFileSync(x.file('app/api/activity.ts'), activityNow.replace("import { forReader } from './_events'\n", '').replace("    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))\n", '    return c.json(rows)\n'))
+  writeFileSync(x.file('app/api/activity.ts'), activityNow.replace("import { forReader } from './_events'\n", '').replace('        by: activities.userId,\n', '').replace("    return c.json(rows.map(({ by, ...r }) => ({ ...r, summary: forReader(c.get('user'), r.summary, by) })))\n", '    return c.json(rows)\n'))
+  // The team's and the invoices' Activity lines as those builds wrote them: the e-mail and the amounts for every reader;
+  // clientIp of _guard.ts taking the first X-Forwarded-For entry; the history of a record without forReader.
+  const { ACTIVITY_LINES, OLD_CLIENT_IP, TIMELINE_LINES } = await import(pathToFileURL(join(ROOT, 'src', 'lib', 'upgrade.mjs')).href)
+  const linesNow = {}
+  for (const rel of ['app/api/users.ts', 'app/api/invoices.ts', 'app/api/payments.ts', 'app/api/clients.ts', 'app/api/_guard.ts']) {
+    if (!existsSync(x.file(rel))) continue
+    let text = (linesNow[rel] = readFileSync(x.file(rel), 'utf8'))
+    for (const [file, was, now] of ACTIVITY_LINES) if (file === rel) text = text.split(now).join(was)
+    for (const [was, now] of rel === 'app/api/clients.ts' ? TIMELINE_LINES : []) text = text.split(now).join(was)
+    if (rel === 'app/api/_guard.ts') text = text.replace(text.slice(text.indexOf("/**\n * Caller's IP."), text.indexOf('\n}\n', text.indexOf("/**\n * Caller's IP.")) + 2), `/** Caller's IP. Behind a proxy (nginx, Cloudflare) set TRUST_PROXY=1 to use X-Forwarded-For. */\n${OLD_CLIENT_IP}`)
+    writeFileSync(x.file(rel), text.replace(/^(import \{[^}\n]*), onlyFor( \} from '\.\/_events')$/m, '$1$2').replace(/^(import \{[^}\n]*), forReader( \} from '\.\/_events')$/m, '$1$2').replace("import { forReader } from './_events'\n", ''))
+  }
+  const oldLines = ['app/api/users.ts', 'app/api/invoices.ts'].map((rel) => readFileSync(x.file(rel), 'utf8')).join('\n')
+  const oldTimeline = readFileSync(x.file('app/api/clients.ts'), 'utf8')
+  const oldGuard = readFileSync(x.file('app/api/_guard.ts'), 'utf8')
   const old = readFileSync(kitPath, 'utf8')
   const up = run('upgrade')
   const green = x.checkOf()
+  // (the import of forReader may land on another line than add comments put it: clients.ts is compared line by line, sorted)
+  const sorted = (text) => text.split('\n').sort().join('\n')
+  const linesAfter = Object.keys(linesNow).filter((rel) => (rel === 'app/api/clients.ts' ? sorted(readFileSync(x.file(rel), 'utf8')) !== sorted(linesNow[rel]) : readFileSync(x.file(rel), 'utf8') !== linesNow[rel]))
   ok(
-    !old.includes('DayInput') && up.status === 0 && up.stdout.includes('days and times of crmrails') && readFileSync(kitPath, 'utf8') === kitNow && readFileSync(x.file('app/ui/main.tsx'), 'utf8').includes('loadTimeZone') && readFileSync(x.file('app/api/health.ts'), 'utf8').includes('APP_TZ') && existsSync(x.file('app/api/_events.ts')) && readFileSync(x.file('app/api/activity.ts'), 'utf8') === activityNow && activityNow.includes('forReader') && green.ok,
+    !old.includes('DayInput') && up.status === 0 && up.stdout.includes('days and times of crmrails') && readFileSync(kitPath, 'utf8') === kitNow && readFileSync(x.file('app/ui/main.tsx'), 'utf8').includes('loadTimeZone') && readFileSync(x.file('app/api/health.ts'), 'utf8').includes('APP_TZ') && readFileSync(x.file('app/api/_events.ts'), 'utf8').includes('export function forReader(') && readFileSync(x.file('app/api/activity.ts'), 'utf8') === activityNow && activityNow.includes('forReader') && green.ok,
     `crmrails upgrade gives an app made before these days and times in APP_TZ, the date input, the reload after an action, Activity lines for their reader (${up.stdout.split('\n').filter((l) => l.includes('days and times') || l.includes('by hand')).join(' | ')}) ${x.brief(green)}`,
+  )
+  ok(
+    commented.status === 0 && /\(\{email\}\) as \{role\}', \{ name: data\.name, email: data\.email, role: t\(data\.role\) \}\)\)/.test(oldLines) && !oldLines.includes('onlyFor(') && !oldTimeline.includes('forReader') && oldGuard.includes(".split(',')[0]") &&
+      linesAfter.length === 0 && linesNow['app/api/clients.ts']?.includes('text: forReader(user, a.summary, a.by)') && up.stdout.includes('app/api/_events.ts (onlyFor, forReader)') && !up.stdout.includes('by hand'),
+    `crmrails upgrade gives an earlier 0.10 build onlyFor and forReader in _events.ts, the team's and invoices' Activity lines with the e-mail and amounts only for readers allowed them, the history of a record per reader, clientIp from the proxy's entry (${commented.stderr.trim().slice(-200)} still old: ${linesAfter.join(', ')}; ${up.stdout.split('\n').filter((l) => /Activity|clientIp|history|_events|by hand/.test(l)).join(' | ').slice(0, 900)})`,
   )
 }
 

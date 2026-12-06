@@ -18,7 +18,7 @@ import { asc } from 'drizzle-orm'
 import { body } from './_validate'
 import { requireRole, type Env } from './_guard'
 import { db } from '../db/client'
-import { users } from '../db/schema'
+import * as schema from '../db/schema'
 
 type Item = { group: string; risk: 'risky' | 'attention' | 'info'; text: string }
 type Entry = { snapshot: string; at: string; note: string; items: Item[]; created?: boolean }
@@ -79,14 +79,15 @@ const onlyHere = createMiddleware<Env>(async (c, next) => {
 })
 
 /**
- * With organizations: only the app's operator, an admin of its first organization (the one of the app's first user), never
- * the admin of an organization that signed up, whatever happens to the first admin's role.
+ * With organizations: only the app's operator, an admin of its first organization (the lowest id in organizations), never
+ * the admin of an organization that signed up, whatever happens to the first admin's role or account.
  */
 const operatorOnly = createMiddleware<Env>(async (c, next) => {
   const user = c.get('user')
   if ('orgId' in user) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const [first] = await db.select({ orgId: (users as any).orgId }).from(users).orderBy(asc(users.id)).limit(1)
+    const organizations = (schema as Record<string, any>).organizations
+    const [first] = organizations ? await db.select({ orgId: organizations.id }).from(organizations).orderBy(asc(organizations.id)).limit(1) : []
     if (first?.orgId == null || first.orgId !== (user as { orgId: unknown }).orgId) throw new HTTPException(403, { message: 'only the first admin of the app sees its changes' })
   }
   await next()

@@ -40,19 +40,24 @@ const GUARDED = /\u001e([^\u001e\u001f]*)\u001f([^\u001e\u001f]*)\u001f([^\u001e
  */
 export const onlyFor = (need: string, full: string, without: string) => `${MARK}${plain(need)}${PART}${plain(full)}${PART}${plain(without)}${MARK}`
 
-/** Whether this reader may see what `need` names (see onlyFor). */
-function mayRead(user: { role: string }, need: string) {
+/**
+ * Whether this reader may see what `need` names (see onlyFor): the role reads the table and the field, and reads its rows
+ * as the line needs: every row ('all'), or, under any other rows rule ('own', a team…), only lines of the reader's own
+ * doing (`by`, who wrote the line; unknown: not theirs).
+ */
+function mayRead(user: { id?: number; role: string }, need: string, by?: number | null) {
   return need.split(',').every((n) => {
     const [table = '', field] = n.trim().split('.')
     const right = rightOf(user.role, table)
-    return !!right && right.rows !== 'none' && right.can.includes('read') && !(field && right.hide?.includes(field))
+    if (!right || right.rows === 'none' || !right.can.includes('read') || (field && right.hide?.includes(field))) return false
+    return right.rows === 'all' || (by != null && by === user.id)
   })
 }
 
-/** A stored line as this reader may read it: each onlyFor part in full or without. */
-export function forReader(user: { role: string }, summary: string): string {
+/** A stored line as this reader may read it: each onlyFor part in full or without. by: who wrote the line (activities.userId). */
+export function forReader(user: { id?: number; role: string }, summary: string, by?: number | null): string {
   if (!summary.includes(MARK)) return summary
-  return plain(summary.replace(GUARDED, (_all, need: string, full: string, without: string) => (mayRead(user, need) ? full : without)))
+  return plain(summary.replace(GUARDED, (_all, need: string, full: string, without: string) => (mayRead(user, need, by) ? full : without)))
 }
 
 /** An amount of money as people read it: amount(12345) → '$123.45' (LOCALE, CURRENCY of app/i18n.ts). */

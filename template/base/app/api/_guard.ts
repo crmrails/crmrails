@@ -48,10 +48,16 @@ export const requireRole = (role: Role) =>
 //   .post('/', rateLimit({ max: 5, windowSec: 600 }), body(schema), (c) => ...)
 // `crmrails check` fails when a public file has post/patch/put/delete without rateLimit.
 
-/** Caller's IP. Behind a proxy (nginx, Cloudflare) set TRUST_PROXY=1 to use X-Forwarded-For. */
+/**
+ * Caller's IP. Behind a proxy (Caddy of crmrails ship, nginx, Fly) set TRUST_PROXY=1 (ship and the Dockerfile do): on Fly
+ * its Fly-Client-IP, elsewhere the LAST X-Forwarded-For entry, the one the proxy in front of the app added. The entries
+ * before it are whatever the caller sent, so they never name the caller here (nor its rate limit).
+ */
 export function clientIp(c: { req: { header(name: string): string | undefined }; env: unknown }): string {
   if (process.env.TRUST_PROXY) {
-    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+    const fly = process.env.FLY_APP_NAME ? c.req.header('fly-client-ip')?.trim() : undefined
+    if (fly) return fly
+    const forwarded = c.req.header('x-forwarded-for')?.split(',').pop()?.trim()
     if (forwarded) return forwarded
   }
   return (c.env as { ip?: string } | undefined)?.ip || 'unknown'

@@ -14,9 +14,14 @@ const SECRET_KEYS = /KEY|TOKEN|SECRET|PASSWORD|PASS|DATABASE_URL|DSN/i
 export function cleanMessage(text: string): string {
   // drizzle: 'Failed query: <sql>\nparams: <values>' keeps the query's shape only.
   const failed = /^Failed query: ([\s\S]*?)\nparams: [\s\S]*$/.exec(text)
-  let out = failed ? `Failed query: ${sqlShape(failed[1])}` : text
+  // At most 4000 characters go through the patterns below (500 are kept), so a long message is cleaned as fast as a short
+  // one; a quoted value the cut opened and did not close goes whole.
+  let query = failed ? failed[1].slice(0, 4000) : ''
+  if ((query.match(/'/g)?.length ?? 0) % 2) query = query.slice(0, query.lastIndexOf("'"))
+  let out = failed ? `Failed query: ${sqlShape(query)}` : text
   for (const [k, v] of Object.entries(process.env)) if (v && v.length >= 6 && SECRET_KEYS.test(k)) out = out.split(v).join('<secret>')
   return out
+    .slice(0, 4000)
     // drizzle / Postgres: 'Key (name, address)=(Acme, 1 Main St) already exists': the columns stay, the values go.
     .replace(/\bKey \(([^()]*)\)=\((?:[^()]|\([^()]*\))*\)/g, 'Key ($1)=(<value>)')
     // password=…, token: …, "secret":"…", api_key='…': the value after such a name, of any length, quoted or not.

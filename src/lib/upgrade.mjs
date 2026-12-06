@@ -608,6 +608,7 @@ export function ensureDates(root) {
   const kitPath = join(ui, 'kit.tsx')
   if (!existsSync(kitPath)) return out
   if (existsSync(join(root, 'app', 'api', '_guard.ts'))) out.changed.push(...ensureTemplateFiles(root, ['app/api/_events.ts']))
+  ensureActivityLines(root, out)
   ensureActivityReader(root, out)
   let kit = readFileSync(kitPath, 'utf8')
   if (!kit.includes('export function DayInput(')) {
@@ -661,29 +662,156 @@ export function ensureDates(root) {
 /**
  * GET /api/activity of an older app showed every line as written. Lines of payments, prices and the team now keep the
  * amount or e-mail in a part only some readers see (onlyFor in app/api/_events.ts), so the route renders each line for
- * the reader (forReader). Patched where the file is as crmrails wrote it; otherwise a by-hand line.
+ * the reader (forReader), knowing who wrote it. Patched where the file is as crmrails wrote it; otherwise a by-hand line.
  */
 function ensureActivityReader(root, out) {
   const path = join(root, 'app', 'api', 'activity.ts')
   const events = join(root, 'app', 'api', '_events.ts')
   if (!existsSync(path) || !existsSync(events)) return
   const text = readFileSync(path, 'utf8')
-  if (text.includes('forReader') || !text.includes('activities.summary')) return
+  if (text.includes('forReader(c.get(\'user\'), r.summary, by)') || !text.includes('activities.summary')) return
   const why = 'parts of a line only some readers may see (an amount, an e-mail) are shown as the reader\'s rights allow'
+  const want = "rows.map(({ by, ...r }) => ({ ...r, summary: forReader(c.get('user'), r.summary, by) })) with by: activities.userId in the select"
   if (!readFileSync(events, 'utf8').includes('export function forReader(')) {
-    out.byHand.push(`app/api/_events.ts: take onlyFor and forReader from a new app's _events.ts, then in app/api/activity.ts answer rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })): ${why}`)
+    out.byHand.push(`app/api/_events.ts: take onlyFor and forReader from a new app's _events.ts, then in app/api/activity.ts answer ${want}: ${why}`)
     return
   }
   const imp = "import { visibleTo } from './_owned'\n"
-  const ret = '    return c.json(rows)\n'
-  if (text.includes(imp) && text.split(ret).length === 2) {
-    writeFileSync(path, text.replace(imp, `${imp}import { forReader } from './_events'\n`).replace(ret, "    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))\n"))
+  const sel = '        summary: activities.summary,\n'
+  const rets = ['    return c.json(rows)\n', "    return c.json(rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })))\n"]
+  const ret = rets.find((r) => text.split(r).length === 2)
+  if (ret && text.split(sel).length === 2 && (text.includes("import { forReader } from './_events'\n") || text.includes(imp))) {
+    let next = (text.includes(`${sel}        by: activities.userId,\n`) ? text : text.replace(sel, `${sel}        by: activities.userId,\n`)).replace(ret, "    return c.json(rows.map(({ by, ...r }) => ({ ...r, summary: forReader(c.get('user'), r.summary, by) })))\n")
+    if (!next.includes("import { forReader } from './_events'\n")) next = next.replace(imp, `${imp}import { forReader } from './_events'\n`)
+    writeFileSync(path, next)
     out.changed.push('app/api/activity.ts (each line as its reader may read it)')
-  } else out.byHand.push(`app/api/activity.ts: answer rows.map((r) => ({ ...r, summary: forReader(c.get('user'), r.summary) })) with forReader from './_events': ${why}`)
+  } else out.byHand.push(`app/api/activity.ts: answer ${want}, forReader from './_events': ${why}`)
+}
+
+/**
+ * The part of a line only some readers see, as a new app's _events.ts has it (onlyFor, forReader), added to an
+ * _events.ts of an earlier 0.10 build that wrote every line in full. Returns false when the file was changed by hand.
+ */
+function ensureReaderHelper(root, out) {
+  const path = join(root, 'app', 'api', '_events.ts')
+  if (!existsSync(path)) return false
+  let text = readFileSync(path, 'utf8')
+  if (text.includes('export function forReader(') && text.includes('export const onlyFor =')) return true
+  if (/\b(const|let|var|function)\s+(MARK|PART|GUARDED|plain|mayRead|onlyFor|forReader)\b/.test(text)) {
+    out.byHand.push("app/api/_events.ts: take onlyFor and forReader (with MARK, PART, plain, GUARDED, mayRead) from a new app's _events.ts: lines with an amount or an e-mail are then shown only to readers whose rights allow it")
+    return false
+  }
+  const tpl = readFileSync(join(TEMPLATE_DIR, 'app', 'api', '_events.ts'), 'utf8')
+  const helper = tpl.slice(tpl.indexOf('// A guarded part as stored:'), tpl.indexOf('/** An amount of money'))
+  const before = '/** An amount of money'
+  text = text.includes(before) ? text.replace(before, `${helper}${before}`) : `${text.trimEnd()}\n\n${helper.trimEnd()}\n`
+  writeFileSync(path, withImport(text, 'rightOf', './_rights'))
+  out.changed.push('app/api/_events.ts (onlyFor, forReader)')
+  return true
+}
+
+/** Lines of the Activity log earlier 0.10 builds wrote with the e-mail or amount in full for every reader: [file, old, new]. */
+export const ACTIVITY_LINES = [
+  ['app/api/users.ts', "t('Invited {name} ({email}) as {role}', { name: data.name, email: data.email, role: t(data.role) }))", "onlyFor('users', t('Invited {name} ({email}) as {role}', { name: data.name, email: data.email, role: t(data.role) }), t('Invited {name} as {role}', { name: data.name, role: t(data.role) })))"],
+  ['app/api/users.ts', "t('Removed {name} ({email}) from the team', { name: removed.name, email: removed.email }))", "onlyFor('users', t('Removed {name} ({email}) from the team', { name: removed.name, email: removed.email }), t('Removed {name} from the team', { name: removed.name })))"],
+  [
+    'app/api/payments.ts',
+    "/** The Activity line of a payment: the amount only for a role app/rights.ts does not hide it from. */\nfunction paidLine(user: SessionUser, p: { amountCents: number; currency: string; paidTable: string; paidId: number; period: string }, refunded = false) {\n  const what = paidWhat(p)\n  if (rightOf(user.role, 'payments')?.hide?.includes('amountCents')) return refunded ? t('Payment refunded for {what}', { what }) : t('Payment recorded for {what}', { what })\n  const sum = amount(p.amountCents, p.currency)\n  return refunded ? t('Payment refunded: {amount} for {what}', { amount: sum, what }) : t('Payment recorded: {amount} for {what}', { amount: sum, what })\n}\n",
+    "/** The Activity line of a payment: the amount only for readers app/rights.ts lets see it (onlyFor in ./_events). */\nfunction paidLine(p: { amountCents: number; currency: string; paidTable: string; paidId: number; period: string }, refunded = false) {\n  const what = paidWhat(p)\n  const sum = amount(p.amountCents, p.currency)\n  return refunded\n    ? onlyFor('payments.amountCents', t('Payment refunded: {amount} for {what}', { amount: sum, what }), t('Payment refunded for {what}', { what }))\n    : onlyFor('payments.amountCents', t('Payment recorded: {amount} for {what}', { amount: sum, what }), t('Payment recorded for {what}', { what }))\n}\n",
+  ],
+  ['app/api/payments.ts', "paidLine(user, done))", 'paidLine(done))'],
+  ['app/api/payments.ts', 'paidLine(user, done, true))', 'paidLine(done, true))'],
+  [
+    'app/api/invoices.ts',
+    "      const shown = !hiddenOf(c.get('user')).line.includes('unitCents')\n      await logEvent(c.get('user'), 'invoice', doc.id, 'updated', shown ? t('Price changed on {what}: {line}, {from} → {to}', { what, line: line.description, from: amount(before.unitCents), to: amount(line.unitCents) }) : t('Price changed on {what}: {line}', { what, line: line.description }))\n",
+    "      // The prices only for readers app/rights.ts lets see them (onlyFor in ./_events), whoever changed them.\n      await logEvent(c.get('user'), 'invoice', doc.id, 'updated', onlyFor('invoiceLines.unitCents', t('Price changed on {what}: {line}, {from} → {to}', { what, line: line.description, from: amount(before.unitCents), to: amount(line.unitCents) }), t('Price changed on {what}: {line}', { what, line: line.description })))\n",
+  ],
+  [
+    'app/api/invoices.ts',
+    "    // The amount only for a role that sees what was paid (app/rights.ts hide).\n    const shown = !hiddenOf(user).doc.includes('paidCents') && !rightOf(user.role, 'payments')?.hide?.includes('amountCents')\n    await logEvent(user, 'invoice', doc.id, 'updated', shown ? t('Payment recorded: {amount} for {what}', { amount: amount(paid.amountCents, paid.currency), what: doc.number }) : t('Payment recorded for {what}', { what: doc.number }))\n",
+    "    // The amount only for readers who see what was paid (app/rights.ts hide), whoever recorded it.\n    await logEvent(user, 'invoice', doc.id, 'updated', onlyFor('invoices.paidCents,payments.amountCents', t('Payment recorded: {amount} for {what}', { amount: amount(paid.amountCents, paid.currency), what: doc.number }), t('Payment recorded for {what}', { what: doc.number })))\n",
+  ],
+]
+/** The shorter lines readers who may not see the amount or e-mail read, for the dictionary of an app not in English. */
+const ACTIVITY_TEXTS = ['Invited {name} as {role}', 'Removed {name} from the team', 'Payment recorded for {what}', 'Payment refunded for {what}', 'Price changed on {what}: {line}']
+/** A text of an Activity line that names an e-mail, an amount or a price; on a line without onlyFor, every reader reads it. */
+const FULL_LINE = /\bt\('[^']*(\{email\}|\{amount\}|\{line\}, \{from\})/
+
+/**
+ * The Activity lines of the team (users.ts), payments (payments.ts) and invoices (invoices.ts) as earlier 0.10 builds
+ * wrote them: the e-mail or amount for every reader. Where a line is as crmrails wrote it, it keeps that part for readers
+ * allowed to see it (onlyFor); a file whose lines were changed by hand is named. _events.ts gets onlyFor first.
+ */
+function ensureActivityLines(root, out) {
+  const files = [...new Set(ACTIVITY_LINES.map(([rel]) => rel))].filter((rel) => existsSync(join(root, rel)) && readFileSync(join(root, rel), 'utf8').includes('logEvent('))
+  if (!files.length) return
+  const helper = ensureReaderHelper(root, out)
+  for (const rel of files) {
+    const path = join(root, rel)
+    const was = readFileSync(path, 'utf8')
+    let text = was
+    if (helper) {
+      for (const [file, old, now] of ACTIVITY_LINES) if (file === rel) text = text.split(old).join(now)
+      if (text !== was) text = withImport(text, 'onlyFor', './_events')
+    }
+    if (text !== was) {
+      writeFileSync(path, text)
+      out.changed.push(`${rel} (amounts and e-mails in Activity only for readers allowed to see them)`)
+      ensureTexts(root, ACTIVITY_TEXTS)
+    }
+    if (text.split('\n').some((l) => FULL_LINE.test(l) && !l.includes('onlyFor('))) out.byHand.push(`${rel}: write the Activity line's e-mail or amount as onlyFor(need, full, without) from './_events' (as a new app's ${rel} does), so only readers allowed to see it read it`)
+  }
 }
 
 /** The texts of DayInput, for the dictionary of an app not in English. */
 export const DATE_TEXTS = ['Write a date like {example}', 'Pick a date', 'Time']
+
+// ---- review before release (crmrails 0.10) ----
+export const OLD_CLIENT_IP = `export function clientIp(c: { req: { header(name: string): string | undefined }; env: unknown }): string {
+  if (process.env.TRUST_PROXY) {
+    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+    if (forwarded) return forwarded
+  }
+  return (c.env as { ip?: string } | undefined)?.ip || 'unknown'
+}`
+export const TIMELINE_LINES = [
+  ['      .select({ id: activities.id, at: activities.createdAt, action: activities.action, summary: activities.summary, who: users.name })\n', '      .select({ id: activities.id, at: activities.createdAt, action: activities.action, summary: activities.summary, by: activities.userId, who: users.name })\n'],
+  ['      ...changes.map((a) => ({ key: `a${a.id}`, kind: a.action, commentId: null, at: a.at, who: a.who, text: a.summary, removable: false })),\n', "      // Parts of a line only some readers may see (an amount, an e-mail: onlyFor in ./_events), as this reader's rights allow.\n      ...changes.map((a) => ({ key: `a${a.id}`, kind: a.action, commentId: null, at: a.at, who: a.who, text: forReader(user, a.summary, a.by), removable: false })),\n"],
+]
+
+/**
+ * Fixes of the review before 0.10 for files as crmrails wrote them: clientIp of app/api/_guard.ts takes the address the
+ * proxy in front of the app added (Fly-Client-IP on Fly, else the last X-Forwarded-For entry), not the first one, which
+ * the caller writes; the history of a record (crmrails add comments, GET /:id/timeline) shows each Activity line as its
+ * reader may read it (forReader). A file changed by hand is named. Returns { changed, byHand }.
+ */
+export function ensureReviewFixes(root) {
+  const out = { changed: [], byHand: [] }
+  const guard = join(root, 'app', 'api', '_guard.ts')
+  if (existsSync(guard)) {
+    const text = readFileSync(guard, 'utf8')
+    if (text.includes(OLD_CLIENT_IP)) {
+      const tpl = readFileSync(join(TEMPLATE_DIR, 'app', 'api', '_guard.ts'), 'utf8')
+      const from = tpl.indexOf('/**\n * Caller\'s IP.')
+      const now = tpl.slice(from, tpl.indexOf('\n}\n', from) + 2)
+      writeFileSync(guard, text.replace(/\/\*\* Caller's IP\.[^\n]*\*\/\n/, '').replace(OLD_CLIENT_IP, now))
+      out.changed.push('app/api/_guard.ts (clientIp: the address the proxy added, not one the caller wrote)')
+    } else if (/x-forwarded-for'\)\?\.split\(','\)\[0\]/.test(text)) out.byHand.push("app/api/_guard.ts: in clientIp take Fly-Client-IP on Fly (FLY_APP_NAME set), else the LAST X-Forwarded-For entry (.split(',').pop()): the first one is whatever the caller sent, so anyone could pick their own rate limit")
+  }
+  const api = join(root, 'app', 'api')
+  for (const name of existsSync(api) ? readdirSync(api).filter((f) => f.endsWith('.ts')) : []) {
+    const path = join(api, name)
+    const text = readFileSync(path, 'utf8')
+    if (!text.includes(".get('/:id/timeline'") || text.includes('forReader(user, a.summary')) continue
+    if (TIMELINE_LINES.every(([old]) => text.split(old).length === 2) && existsSync(join(api, '_events.ts')) && readFileSync(join(api, '_events.ts'), 'utf8').includes('export function forReader(')) {
+      let next = text
+      for (const [old, now] of TIMELINE_LINES) next = next.replace(old, now)
+      writeFileSync(path, withImport(next, 'forReader', './_events'))
+      out.changed.push(`app/api/${name} (the history of a record: each Activity line as its reader may read it)`)
+    } else out.byHand.push(`app/api/${name}: in GET /:id/timeline select by: activities.userId and answer text: forReader(user, a.summary, a.by) (from './_events'), so an amount or e-mail in an Activity line shows only to readers allowed to see it`)
+  }
+  return out
+}
 
 // ---- sessions stored hashed (crmrails 0.10): a copy of the database (a backup) no longer signs anyone in ----
 /** An import of `name` from `from` at the end of the imports at the top of `text`, unless the file imports `name` already. */
